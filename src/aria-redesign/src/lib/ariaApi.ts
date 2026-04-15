@@ -3,6 +3,8 @@ export interface ApiRuntimeConfig {
   timeoutSeconds: number
   retryCount: number
   initialBackoffMs: number
+  enableStreaming: boolean
+  streamEndpointTemplate: string
   autoImportBundleOnEmptySessions: boolean
   sessionBundlePath: string
   sessionImportStrictCheck: boolean
@@ -167,6 +169,8 @@ export const DEFAULT_API_RUNTIME_CONFIG: ApiRuntimeConfig = {
   timeoutSeconds: 20,
   retryCount: 2,
   initialBackoffMs: 250,
+  enableStreaming: true,
+  streamEndpointTemplate: 'sessions/{sessionId}/message',
   autoImportBundleOnEmptySessions: true,
   sessionBundlePath: '',
   sessionImportStrictCheck: true,
@@ -205,6 +209,9 @@ export const normalizeApiRuntimeConfig = (
     timeoutSeconds: Math.max(5, Number(merged.timeoutSeconds) || DEFAULT_API_RUNTIME_CONFIG.timeoutSeconds),
     retryCount: Math.max(0, Number(merged.retryCount) || DEFAULT_API_RUNTIME_CONFIG.retryCount),
     initialBackoffMs: Math.max(100, Number(merged.initialBackoffMs) || DEFAULT_API_RUNTIME_CONFIG.initialBackoffMs),
+    enableStreaming: merged.enableStreaming ?? DEFAULT_API_RUNTIME_CONFIG.enableStreaming,
+    streamEndpointTemplate:
+      merged.streamEndpointTemplate?.trim() || DEFAULT_API_RUNTIME_CONFIG.streamEndpointTemplate,
     bootstrapCaptureFile:
       merged.bootstrapCaptureFile?.trim() || DEFAULT_API_RUNTIME_CONFIG.bootstrapCaptureFile,
     sessionBundlePath: merged.sessionBundlePath?.trim() || '',
@@ -363,7 +370,21 @@ export class AriaApiClient {
     },
     signal?: AbortSignal,
   ): Promise<SendMessageStreamingResult> {
-    const route = `sessions/${encodeURIComponent(sessionId)}/message`
+    if (!this.config.enableStreaming) {
+      const response = await this.sendMessage(sessionId, request, signal)
+      const text = resolveAssistantText(response) || ''
+      if (text) {
+        handlers?.onTextDelta?.(text)
+      }
+
+      return {
+        response,
+        text,
+        streamed: false,
+      }
+    }
+
+    const route = this.resolveStreamRoute(sessionId)
     const init: RequestInit = {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -403,6 +424,25 @@ export class AriaApiClient {
     }
 
     throw new Error('No se pudo completar la solicitud en streaming.')
+  }
+
+  private resolveStreamRoute(sessionId: string) {
+    const encodedSessionId = encodeURIComponent(sessionId)
+    const template = this.config.streamEndpointTemplate
+
+    if (!template) {
+      return `sessions/${encodedSessionId}/message`
+    }
+
+    if (template.includes('{sessionId}')) {
+      return template.replace(/\{sessionId\}/g, encodedSessionId)
+    }
+
+    if (template.includes(':sessionId')) {
+      return template.replace(/:sessionId/g, encodedSessionId)
+    }
+
+    return template
   }
 
   private async requestStream(

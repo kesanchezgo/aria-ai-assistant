@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, desktopCapturer, ipcMain, session } from 'electron'
+import { normalizeTranscript } from '../../src/lib/transcriptNormalizer'
 
 interface AppSettings {
   Api?: {
@@ -12,6 +13,8 @@ interface AppSettings {
     TimeoutSeconds?: number
     RetryCount?: number
     InitialBackoffMs?: number
+    EnableStreaming?: boolean
+    StreamEndpointTemplate?: string
     AutoImportBundleOnEmptySessions?: boolean
     SessionBundlePath?: string
     SessionImportStrictCheck?: boolean
@@ -38,6 +41,101 @@ interface AppSettings {
     Prompt?: string
     TimeoutSeconds?: number
   }
+  Overlay?: {
+    Opacity?: number
+    MessageFontSize?: number
+    MaxMessages?: number
+    EnableAnimations?: boolean
+    EnableRoleColors?: boolean
+    ShowWaitingIndicator?: boolean
+    DockSide?: string
+  }
+  SessionHealth?: {
+    WarnBeforeSeconds?: number
+    CheckIntervalSeconds?: number
+    MinHealthySecondsLeft?: number
+    AutoRecover?: boolean
+  }
+}
+
+interface ApiRuntimeUpdatePayload {
+  baseUrl?: string
+  timeoutSeconds?: number
+  retryCount?: number
+  initialBackoffMs?: number
+  enableStreaming?: boolean
+  streamEndpointTemplate?: string
+  autoImportBundleOnEmptySessions?: boolean
+  sessionBundlePath?: string
+  sessionImportStrictCheck?: boolean
+  bootstrapCaptureFile?: string
+}
+
+interface AudioRuntimeUpdatePayload {
+  silenceToCloseMs?: number
+  maxTurnSeconds?: number
+  speechDbThreshold?: number
+  minTurnDurationMs?: number
+  targetSource?: 'SystemLoopback' | 'Microphone'
+}
+
+interface OverlayRuntimeUpdatePayload {
+  opacity?: number
+  messageFontSize?: number
+  maxMessages?: number
+  enableAnimations?: boolean
+  enableRoleColors?: boolean
+  showWaitingIndicator?: boolean
+  dockSide?: 'Right' | 'Left'
+}
+
+interface SessionHealthRuntimeUpdatePayload {
+  warnBeforeSeconds?: number
+  checkIntervalSeconds?: number
+  minHealthySecondsLeft?: number
+  autoRecover?: boolean
+}
+
+interface TranscriptionRuntimeUpdatePayload {
+  enabled?: boolean
+  engine?: 'WhisperLocal' | 'OpenAiCompatible'
+  whisperExecutablePath?: string
+  whisperModelPath?: string
+  whisperThreads?: number
+  baseUrl?: string
+  endpoint?: string
+  apiKey?: string
+  model?: string
+  language?: string
+  prompt?: string
+  timeoutSeconds?: number
+}
+
+interface RuntimeConfigUpdatePayload {
+  api?: ApiRuntimeUpdatePayload
+  audio?: AudioRuntimeUpdatePayload
+  transcription?: TranscriptionRuntimeUpdatePayload
+  overlay?: OverlayRuntimeUpdatePayload
+  sessionHealth?: SessionHealthRuntimeUpdatePayload
+}
+
+interface RuntimeConfigSaveResult {
+  ok: boolean
+  settingsPath?: string | null
+  error?: string
+}
+
+interface RuntimeApiProbeResult {
+  ok: boolean
+  statusCode?: number
+  activeSessions?: number
+  error?: string
+}
+
+interface RuntimeTranscriptionProbeResult {
+  ok: boolean
+  engine?: string
+  error?: string
 }
 
 interface TranscriptionRuntimeOptions {
@@ -175,6 +273,8 @@ const buildRuntimeConfig = (settings: AppSettings | null) => {
   const api = settings?.Api
   const audio = settings?.Audio
   const transcription = settings?.Transcription
+  const overlay = settings?.Overlay
+  const sessionHealth = settings?.SessionHealth
 
   return {
     api: {
@@ -182,6 +282,8 @@ const buildRuntimeConfig = (settings: AppSettings | null) => {
       timeoutSeconds: api?.TimeoutSeconds,
       retryCount: api?.RetryCount,
       initialBackoffMs: api?.InitialBackoffMs,
+      enableStreaming: api?.EnableStreaming,
+      streamEndpointTemplate: api?.StreamEndpointTemplate,
       autoImportBundleOnEmptySessions: api?.AutoImportBundleOnEmptySessions,
       sessionBundlePath: api?.SessionBundlePath,
       sessionImportStrictCheck: api?.SessionImportStrictCheck,
@@ -207,6 +309,21 @@ const buildRuntimeConfig = (settings: AppSettings | null) => {
       language: transcription?.Language,
       prompt: transcription?.Prompt,
       timeoutSeconds: transcription?.TimeoutSeconds,
+    },
+    overlay: {
+      opacity: overlay?.Opacity,
+      messageFontSize: overlay?.MessageFontSize,
+      maxMessages: overlay?.MaxMessages,
+      enableAnimations: overlay?.EnableAnimations,
+      enableRoleColors: overlay?.EnableRoleColors,
+      showWaitingIndicator: overlay?.ShowWaitingIndicator,
+      dockSide: overlay?.DockSide,
+    },
+    sessionHealth: {
+      warnBeforeSeconds: sessionHealth?.WarnBeforeSeconds,
+      checkIntervalSeconds: sessionHealth?.CheckIntervalSeconds,
+      minHealthySecondsLeft: sessionHealth?.MinHealthySecondsLeft,
+      autoRecover: sessionHealth?.AutoRecover,
     },
   }
 }
@@ -241,6 +358,390 @@ const normalizeTranscriptionOptions = (
     language: (section?.Language || 'es').trim(),
     prompt: (section?.Prompt || 'Transcribe de forma clara y breve.').trim(),
     timeoutSeconds: Math.max(5, Number(section?.TimeoutSeconds) || 40),
+  }
+}
+
+const DEFAULT_API_BASE_URL = 'http://127.0.0.1:8010/'
+const DEFAULT_API_TIMEOUT_SECONDS = 20
+const DEFAULT_API_RETRY_COUNT = 2
+const DEFAULT_API_BACKOFF_MS = 250
+const DEFAULT_STREAM_ENDPOINT_TEMPLATE = 'sessions/{sessionId}/message'
+
+const asObject = (value: unknown) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return {} as Record<string, unknown>
+  }
+
+  return value as Record<string, unknown>
+}
+
+const readString = (value: unknown, fallback: string, allowEmpty = false) => {
+  if (typeof value !== 'string') {
+    return fallback
+  }
+
+  const trimmed = value.trim()
+  if (!allowEmpty && !trimmed) {
+    return fallback
+  }
+
+  return trimmed
+}
+
+const readBoolean = (value: unknown, fallback: boolean) => {
+  return typeof value === 'boolean' ? value : fallback
+}
+
+const readNumber = (
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+) => {
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) {
+    return fallback
+  }
+
+  return Math.max(min, Math.min(max, parsed))
+}
+
+const readInteger = (
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+) => {
+  return Math.trunc(readNumber(value, fallback, min, max))
+}
+
+const normalizeOverlayOpacity = (value: unknown, fallback: number) => {
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) {
+    return fallback
+  }
+
+  const normalized = parsed > 1 ? parsed / 100 : parsed
+  return Math.max(0.3, Math.min(1, normalized))
+}
+
+const normalizeOverlaySide = (value: unknown, fallback: 'Right' | 'Left') => {
+  if (typeof value === 'string' && value.trim().toLowerCase() === 'left') {
+    return 'Left'
+  }
+
+  if (typeof value === 'string' && value.trim().toLowerCase() === 'right') {
+    return 'Right'
+  }
+
+  return fallback
+}
+
+const loadSettingsForWrite = async () => {
+  const settingsPath = await resolveSettingsPath()
+  if (!settingsPath) {
+    return {
+      settingsPath: null,
+      raw: null as Record<string, unknown> | null,
+    }
+  }
+
+  try {
+    return {
+      settingsPath,
+      raw: await readJsonObject(settingsPath),
+    }
+  } catch {
+    return {
+      settingsPath,
+      raw: {} as Record<string, unknown>,
+    }
+  }
+}
+
+const applyRuntimeUpdateToSettings = (
+  rawSettings: Record<string, unknown>,
+  payload: RuntimeConfigUpdatePayload,
+) => {
+  const nextSettings: Record<string, unknown> = {
+    ...rawSettings,
+  }
+
+  if (payload.api) {
+    const currentApi = asObject(rawSettings.Api)
+    nextSettings.Api = {
+      ...currentApi,
+      BaseUrl: ensureTrailingSlash(
+        readString(
+          payload.api.baseUrl,
+          readString(currentApi.BaseUrl, DEFAULT_API_BASE_URL),
+        ),
+      ),
+      TimeoutSeconds: readInteger(
+        payload.api.timeoutSeconds,
+        readInteger(currentApi.TimeoutSeconds, DEFAULT_API_TIMEOUT_SECONDS, 5, 240),
+        5,
+        240,
+      ),
+      RetryCount: readInteger(
+        payload.api.retryCount,
+        readInteger(currentApi.RetryCount, DEFAULT_API_RETRY_COUNT, 0, 8),
+        0,
+        8,
+      ),
+      InitialBackoffMs: readInteger(
+        payload.api.initialBackoffMs,
+        readInteger(currentApi.InitialBackoffMs, DEFAULT_API_BACKOFF_MS, 100, 10_000),
+        100,
+        10_000,
+      ),
+      EnableStreaming: readBoolean(
+        payload.api.enableStreaming,
+        readBoolean(currentApi.EnableStreaming, true),
+      ),
+      StreamEndpointTemplate: readString(
+        payload.api.streamEndpointTemplate,
+        readString(
+          currentApi.StreamEndpointTemplate,
+          DEFAULT_STREAM_ENDPOINT_TEMPLATE,
+        ),
+      ),
+      AutoImportBundleOnEmptySessions: readBoolean(
+        payload.api.autoImportBundleOnEmptySessions,
+        readBoolean(currentApi.AutoImportBundleOnEmptySessions, true),
+      ),
+      SessionBundlePath: readString(
+        payload.api.sessionBundlePath,
+        readString(currentApi.SessionBundlePath, '', true),
+        true,
+      ),
+      SessionImportStrictCheck: readBoolean(
+        payload.api.sessionImportStrictCheck,
+        readBoolean(currentApi.SessionImportStrictCheck, true),
+      ),
+      BootstrapCaptureFile: readString(
+        payload.api.bootstrapCaptureFile,
+        readString(currentApi.BootstrapCaptureFile, 'capture.ndjson'),
+      ),
+    }
+  }
+
+  if (payload.audio) {
+    const currentAudio = asObject(rawSettings.Audio)
+    nextSettings.Audio = {
+      ...currentAudio,
+      SilenceToCloseMs: readInteger(
+        payload.audio.silenceToCloseMs,
+        readInteger(currentAudio.SilenceToCloseMs, 900, 250, 20_000),
+        250,
+        20_000,
+      ),
+      MaxTurnSeconds: readInteger(
+        payload.audio.maxTurnSeconds,
+        readInteger(currentAudio.MaxTurnSeconds, 25, 4, 120),
+        4,
+        120,
+      ),
+      SpeechDbThreshold: readNumber(
+        payload.audio.speechDbThreshold,
+        readNumber(currentAudio.SpeechDbThreshold, -38, -80, 0),
+        -80,
+        0,
+      ),
+      MinTurnDurationMs: readInteger(
+        payload.audio.minTurnDurationMs,
+        readInteger(currentAudio.MinTurnDurationMs, 600, 150, 20_000),
+        150,
+        20_000,
+      ),
+      TargetSource:
+        payload.audio.targetSource === 'Microphone'
+          ? 'Microphone'
+          : payload.audio.targetSource === 'SystemLoopback'
+            ? 'SystemLoopback'
+            : readString(currentAudio.TargetSource, 'SystemLoopback'),
+    }
+  }
+
+  if (payload.transcription) {
+    const currentTranscription = asObject(rawSettings.Transcription)
+    nextSettings.Transcription = {
+      ...currentTranscription,
+      Enabled: readBoolean(
+        payload.transcription.enabled,
+        readBoolean(currentTranscription.Enabled, true),
+      ),
+      Engine:
+        payload.transcription.engine === 'OpenAiCompatible'
+          ? 'OpenAiCompatible'
+          : payload.transcription.engine === 'WhisperLocal'
+            ? 'WhisperLocal'
+            : readString(currentTranscription.Engine, 'WhisperLocal'),
+      WhisperExecutablePath: readString(
+        payload.transcription.whisperExecutablePath,
+        readString(currentTranscription.WhisperExecutablePath, '', true),
+        true,
+      ),
+      WhisperModelPath: readString(
+        payload.transcription.whisperModelPath,
+        readString(currentTranscription.WhisperModelPath, '', true),
+        true,
+      ),
+      WhisperThreads: readInteger(
+        payload.transcription.whisperThreads,
+        readInteger(currentTranscription.WhisperThreads, 8, 1, 32),
+        1,
+        32,
+      ),
+      BaseUrl: ensureTrailingSlash(
+        readString(
+          payload.transcription.baseUrl,
+          readString(currentTranscription.BaseUrl, 'https://api.openai.com/v1/'),
+        ),
+      ),
+      Endpoint: readString(
+        payload.transcription.endpoint,
+        readString(currentTranscription.Endpoint, 'audio/transcriptions'),
+      ),
+      ApiKey: readString(
+        payload.transcription.apiKey,
+        readString(currentTranscription.ApiKey, '', true),
+        true,
+      ),
+      Model: readString(
+        payload.transcription.model,
+        readString(currentTranscription.Model, 'gpt-4o-mini-transcribe'),
+      ),
+      Language: readString(
+        payload.transcription.language,
+        readString(currentTranscription.Language, 'es'),
+      ),
+      Prompt: readString(
+        payload.transcription.prompt,
+        readString(currentTranscription.Prompt, 'Transcribe de forma clara y breve.'),
+        true,
+      ),
+      TimeoutSeconds: readInteger(
+        payload.transcription.timeoutSeconds,
+        readInteger(currentTranscription.TimeoutSeconds, 40, 5, 240),
+        5,
+        240,
+      ),
+    }
+  }
+
+  if (payload.overlay) {
+    const currentOverlay = asObject(rawSettings.Overlay)
+    nextSettings.Overlay = {
+      ...currentOverlay,
+      Opacity: normalizeOverlayOpacity(
+        payload.overlay.opacity,
+        normalizeOverlayOpacity(currentOverlay.Opacity, 0.9),
+      ),
+      MessageFontSize: readInteger(
+        payload.overlay.messageFontSize,
+        readInteger(currentOverlay.MessageFontSize, 17, 10, 24),
+        10,
+        24,
+      ),
+      MaxMessages: readInteger(
+        payload.overlay.maxMessages,
+        readInteger(currentOverlay.MaxMessages, 12, 1, 60),
+        1,
+        60,
+      ),
+      EnableAnimations: readBoolean(
+        payload.overlay.enableAnimations,
+        readBoolean(currentOverlay.EnableAnimations, true),
+      ),
+      EnableRoleColors: readBoolean(
+        payload.overlay.enableRoleColors,
+        readBoolean(currentOverlay.EnableRoleColors, true),
+      ),
+      ShowWaitingIndicator: readBoolean(
+        payload.overlay.showWaitingIndicator,
+        readBoolean(currentOverlay.ShowWaitingIndicator, true),
+      ),
+      DockSide: normalizeOverlaySide(
+        payload.overlay.dockSide,
+        normalizeOverlaySide(currentOverlay.DockSide, 'Right'),
+      ),
+    }
+  }
+
+  if (payload.sessionHealth) {
+    const currentSessionHealth = asObject(rawSettings.SessionHealth)
+    nextSettings.SessionHealth = {
+      ...currentSessionHealth,
+      WarnBeforeSeconds: readInteger(
+        payload.sessionHealth.warnBeforeSeconds,
+        readInteger(currentSessionHealth.WarnBeforeSeconds, 900, 30, 86_400),
+        30,
+        86_400,
+      ),
+      CheckIntervalSeconds: readInteger(
+        payload.sessionHealth.checkIntervalSeconds,
+        readInteger(currentSessionHealth.CheckIntervalSeconds, 45, 15, 1_800),
+        15,
+        1_800,
+      ),
+      MinHealthySecondsLeft: readInteger(
+        payload.sessionHealth.minHealthySecondsLeft,
+        readInteger(currentSessionHealth.MinHealthySecondsLeft, 120, 15, 86_400),
+        15,
+        86_400,
+      ),
+      AutoRecover: readBoolean(
+        payload.sessionHealth.autoRecover,
+        readBoolean(currentSessionHealth.AutoRecover, true),
+      ),
+    }
+  }
+
+  return nextSettings
+}
+
+const getApiRuntimeForNetworkCalls = (
+  settings: AppSettings | null,
+  apiOverride?: ApiRuntimeUpdatePayload,
+) => {
+  const baseUrl = ensureTrailingSlash(
+    readString(apiOverride?.baseUrl, (settings?.Api?.BaseUrl || DEFAULT_API_BASE_URL).trim()),
+  )
+  const timeoutSeconds = readInteger(
+    apiOverride?.timeoutSeconds,
+    Math.max(5, Number(settings?.Api?.TimeoutSeconds) || DEFAULT_API_TIMEOUT_SECONDS),
+    5,
+    240,
+  )
+
+  return {
+    baseUrl,
+    timeoutSeconds,
+  }
+}
+
+const applyTranscriptionOverride = (
+  baseOptions: TranscriptionRuntimeOptions,
+  override?: TranscriptionRuntimeUpdatePayload,
+) => {
+  if (!override) {
+    return baseOptions
+  }
+
+  return {
+    enabled: readBoolean(override.enabled, baseOptions.enabled),
+    engine: override.engine === 'OpenAiCompatible' ? 'OpenAiCompatible' : override.engine === 'WhisperLocal' ? 'WhisperLocal' : baseOptions.engine,
+    whisperExecutablePath: readString(override.whisperExecutablePath, baseOptions.whisperExecutablePath, true),
+    whisperModelPath: readString(override.whisperModelPath, baseOptions.whisperModelPath, true),
+    whisperThreads: readInteger(override.whisperThreads, baseOptions.whisperThreads, 1, 32),
+    baseUrl: ensureTrailingSlash(readString(override.baseUrl, baseOptions.baseUrl)),
+    endpoint: readString(override.endpoint, baseOptions.endpoint),
+    apiKey: readString(override.apiKey, baseOptions.apiKey, true),
+    model: readString(override.model, baseOptions.model),
+    language: readString(override.language, baseOptions.language),
+    prompt: readString(override.prompt, baseOptions.prompt, true),
+    timeoutSeconds: readInteger(override.timeoutSeconds, baseOptions.timeoutSeconds, 5, 240),
   }
 }
 
@@ -620,6 +1121,197 @@ app.whenReady().then(async () => {
     }
   })
 
+  ipcMain.handle(
+    'aria:save-runtime-config',
+    async (
+      _event,
+      payload: RuntimeConfigUpdatePayload,
+    ): Promise<RuntimeConfigSaveResult> => {
+      try {
+        const writable = await loadSettingsForWrite()
+        if (!writable.settingsPath) {
+          return {
+            ok: false,
+            settingsPath: null,
+            error: 'No se encontro appsettings.json para guardar cambios.',
+          }
+        }
+
+        const safePayload = asObject(payload) as RuntimeConfigUpdatePayload
+        const current = writable.raw || {}
+        const next = applyRuntimeUpdateToSettings(current, safePayload)
+
+        await writeFile(
+          writable.settingsPath,
+          `${JSON.stringify(next, null, 2)}\n`,
+          'utf-8',
+        )
+
+        return {
+          ok: true,
+          settingsPath: writable.settingsPath,
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          settingsPath: null,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      }
+    },
+  )
+
+  ipcMain.handle(
+    'aria:probe-api',
+    async (
+      _event,
+      payload?: { api?: ApiRuntimeUpdatePayload },
+    ): Promise<RuntimeApiProbeResult> => {
+      try {
+        const { settings } = await loadSettings()
+        const apiRuntime = getApiRuntimeForNetworkCalls(settings, payload?.api)
+
+        const healthResponse = await withTimeout(
+          (signal) =>
+            fetch(new URL('health', apiRuntime.baseUrl).toString(), {
+              method: 'GET',
+              signal,
+            }),
+          apiRuntime.timeoutSeconds * 1000,
+        )
+
+        if (!healthResponse.ok) {
+          const body = await healthResponse.text()
+          return {
+            ok: false,
+            statusCode: healthResponse.status,
+            error: body || `HTTP ${healthResponse.status}`,
+          }
+        }
+
+        const sessionsResponse = await withTimeout(
+          (signal) =>
+            fetch(new URL('sessions', apiRuntime.baseUrl).toString(), {
+              method: 'GET',
+              signal,
+            }),
+          apiRuntime.timeoutSeconds * 1000,
+        )
+
+        let activeSessions = 0
+        if (sessionsResponse.ok) {
+          try {
+            const payloadJson = (await sessionsResponse.json()) as Record<string, unknown>
+            if (Array.isArray(payloadJson.sessions)) {
+              activeSessions = payloadJson.sessions.length
+            } else {
+              activeSessions = Math.max(0, Number(payloadJson.count) || 0)
+            }
+          } catch {
+            activeSessions = 0
+          }
+        }
+
+        return {
+          ok: true,
+          statusCode: healthResponse.status,
+          activeSessions,
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          statusCode: 0,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      }
+    },
+  )
+
+  ipcMain.handle(
+    'aria:probe-transcription',
+    async (
+      _event,
+      payload?: { transcription?: TranscriptionRuntimeUpdatePayload },
+    ): Promise<RuntimeTranscriptionProbeResult> => {
+      try {
+        const { settingsPath, settings } = await loadSettings()
+        const base = normalizeTranscriptionOptions(settings, settingsPath)
+        const options = applyTranscriptionOverride(base, payload?.transcription)
+
+        if (!options.enabled) {
+          return {
+            ok: false,
+            engine: options.engine,
+            error: 'STT deshabilitado en configuracion.',
+          }
+        }
+
+        if (options.engine === 'WhisperLocal') {
+          if (!options.whisperExecutablePath || !(await isAccessible(options.whisperExecutablePath))) {
+            return {
+              ok: false,
+              engine: options.engine,
+              error: `Whisper executable no encontrado: ${options.whisperExecutablePath || '(vacio)'}`,
+            }
+          }
+
+          if (!options.whisperModelPath || !(await isAccessible(options.whisperModelPath))) {
+            return {
+              ok: false,
+              engine: options.engine,
+              error: `Whisper model no encontrado: ${options.whisperModelPath || '(vacio)'}`,
+            }
+          }
+
+          return {
+            ok: true,
+            engine: options.engine,
+          }
+        }
+
+        if (!options.apiKey) {
+          return {
+            ok: false,
+            engine: options.engine,
+            error: 'API key vacia para STT OpenAI-compatible.',
+          }
+        }
+
+        const modelsUrl = new URL('models', options.baseUrl).toString()
+        const response = await withTimeout(
+          (signal) =>
+            fetch(modelsUrl, {
+              method: 'GET',
+              headers: {
+                Authorization: `Bearer ${options.apiKey}`,
+              },
+              signal,
+            }),
+          Math.max(5000, options.timeoutSeconds * 1000),
+        )
+
+        if (!response.ok) {
+          const body = await response.text()
+          return {
+            ok: false,
+            engine: options.engine,
+            error: `STT API fallo (${response.status}): ${body || 'sin detalle'}`,
+          }
+        }
+
+        return {
+          ok: true,
+          engine: options.engine,
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      }
+    },
+  )
+
   ipcMain.handle('aria:api-request', async (_event, payload: ApiProxyRequest): Promise<ApiProxyResponse> => {
     try {
       const { settings } = await loadSettings()
@@ -824,8 +1516,10 @@ app.whenReady().then(async () => {
           ? await transcribeWithOpenAiCompatible(waveBytes, options)
           : await transcribeWithWhisperLocal(waveBytes, options)
 
+      const normalizedText = normalizeTranscript(text)
+
       return {
-        text: text.trim(),
+        text: normalizedText,
         engine: options.engine,
       }
     } catch (error) {

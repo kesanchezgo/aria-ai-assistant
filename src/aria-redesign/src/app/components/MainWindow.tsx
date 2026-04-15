@@ -1,0 +1,2107 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+} from 'react'
+import {
+  Briefcase,
+  Check,
+  ChevronRight,
+  Clock3,
+  Copy,
+  Database,
+  Download,
+  Eye,
+  Globe,
+  Hash,
+  Menu,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Monitor,
+  MonitorOff,
+  Network,
+  Play,
+  Plus,
+  RadioTower,
+  RefreshCw,
+  Send,
+  Settings,
+  Sparkles,
+  Square,
+  Terminal,
+  Trash2,
+  Zap,
+  type LucideIcon,
+} from 'lucide-react'
+import { AnimatePresence, LayoutGroup, motion } from 'motion/react'
+import { HUD_EASE, MOTION_TEMPO } from '../motionTokens'
+import { useTheme } from '../ThemeContext'
+import { ApiRequestError, type AriaApiClient } from '../../lib/ariaApi'
+import {
+  DEFAULT_AUDIO_RUNTIME_OPTIONS,
+  DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
+  transcribeWaveBytes,
+  type AudioRuntimeOptions,
+  type RuntimeConfigResult,
+  type TranscriptionRuntimeOptions,
+} from '../../lib/runtimeBridge'
+import {
+  checkBackendSessionHealth,
+  ensureBackendSession,
+  formatBackendStatus,
+  getBackendWatchdogSnapshot,
+  getCachedBackendSession,
+  resetCachedBackendSession,
+  subscribeBackendWatchdog,
+} from '../../lib/backendSession'
+import {
+  buildFallbackReply,
+  buildPromptFromUiMode,
+  setSharedPromptMode,
+} from '../../lib/promptPolicy'
+import { normalizeTranscript } from '../../lib/transcriptNormalizer'
+import SettingsPanel from './SettingsPanel'
+
+interface MainWindowProps {
+  onSwitchToOverlay: () => void
+}
+
+type ModeId = 'interview' | 'english' | 'meeting' | 'code'
+type PresetId = 'Efficient' | 'Warm' | 'No Headers' | 'No Emoji' | 'Concise'
+
+type MessageRole = 'audio' | 'ai'
+type ApiConnectionState = 'connecting' | 'online' | 'offline'
+
+interface ChatMessage {
+  id: number
+  role: MessageRole
+  content: string
+  time: string
+}
+
+interface ModeInfo {
+  id: ModeId
+  label: string
+  icon: LucideIcon
+  accent: 'primary' | 'secondary' | 'success' | 'warning'
+  lang: 'ES' | 'EN'
+  badge?: string
+  disabled?: boolean
+  subtitle: string
+}
+
+interface ActiveCaptureRuntime {
+  streams: MediaStream[]
+  audioContext: AudioContext
+  analyser: AnalyserNode
+  destination: MediaStreamAudioDestinationNode
+  monitorTimer: number | null
+  recorder: MediaRecorder | null
+  chunks: Blob[]
+  speaking: boolean
+  lastSpeechAt: number
+  turnStartedAt: number
+}
+
+const MODE_INFOS: ModeInfo[] = [
+  {
+    id: 'interview',
+    label: 'Interview Assistant',
+    icon: Briefcase,
+    accent: 'primary',
+    lang: 'ES',
+    subtitle: 'Respuestas tecnicas en real-time',
+  },
+  {
+    id: 'english',
+    label: 'English Practice',
+    icon: Globe,
+    accent: 'secondary',
+    lang: 'EN',
+    subtitle: 'Fluency y grammar coaching',
+  },
+  {
+    id: 'meeting',
+    label: 'Meeting Notes',
+    icon: MessageSquare,
+    accent: 'success',
+    lang: 'ES',
+    badge: 'New',
+    subtitle: 'Resumen y action items',
+  },
+  {
+    id: 'code',
+    label: 'Code Review',
+    icon: Network,
+    accent: 'warning',
+    lang: 'EN',
+    badge: 'Soon',
+    subtitle: 'Code quality and suggestions',
+    disabled: true,
+  },
+]
+
+const PRESETS: PresetId[] = ['Efficient', 'Warm', 'No Headers', 'No Emoji', 'Concise']
+
+const formatElapsed = (seconds: number) => {
+  const mm = Math.floor(seconds / 60)
+  const ss = seconds % 60
+  return `${mm.toString().padStart(2, '0')}:${ss.toString().padStart(2, '0')}`
+}
+
+const nowClock = () => {
+  return new Date().toLocaleTimeString('en', {
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  })
+}
+
+const parseRichSegments = (value: string) => {
+  return value.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).filter(Boolean)
+}
+
+const dbToAmplitude = (dbThreshold: number) => Math.pow(10, dbThreshold / 20)
+
+const chooseRecorderMimeType = () => {
+  if (typeof MediaRecorder === 'undefined') {
+    return ''
+  }
+
+  const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus']
+  for (const candidate of candidates) {
+    if (MediaRecorder.isTypeSupported(candidate)) {
+      return candidate
+    }
+  }
+
+  return ''
+}
+
+const mixToMono = (buffer: AudioBuffer) => {
+  if (buffer.numberOfChannels === 1) {
+    return buffer.getChannelData(0)
+  }
+
+  const channelData = Array.from({ length: buffer.numberOfChannels }, (_, index) =>
+    buffer.getChannelData(index),
+  )
+
+  const mono = new Float32Array(buffer.length)
+  for (let sample = 0; sample < buffer.length; sample += 1) {
+    let acc = 0
+    for (const channel of channelData) {
+      acc += channel[sample]
+    }
+
+    mono[sample] = acc / channelData.length
+  }
+
+  return mono
+}
+
+const resampleLinear = (source: Float32Array, sourceRate: number, targetRate: number) => {
+  if (sourceRate === targetRate) {
+    return source
+  }
+
+  const ratio = sourceRate / targetRate
+  const outputLength = Math.max(1, Math.floor(source.length / ratio))
+  const output = new Float32Array(outputLength)
+
+  for (let index = 0; index < outputLength; index += 1) {
+    const position = index * ratio
+    const leftIndex = Math.floor(position)
+    const rightIndex = Math.min(leftIndex + 1, source.length - 1)
+    const weight = position - leftIndex
+    output[index] = source[leftIndex] * (1 - weight) + source[rightIndex] * weight
+  }
+
+  return output
+}
+
+const encodeWavePcm16 = (samples: Float32Array, sampleRate: number) => {
+  const bytesPerSample = 2
+  const dataLength = samples.length * bytesPerSample
+  const buffer = new ArrayBuffer(44 + dataLength)
+  const view = new DataView(buffer)
+
+  const writeAscii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i += 1) {
+      view.setUint8(offset + i, text.charCodeAt(i))
+    }
+  }
+
+  writeAscii(0, 'RIFF')
+  view.setUint32(4, 36 + dataLength, true)
+  writeAscii(8, 'WAVE')
+  writeAscii(12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * bytesPerSample, true)
+  view.setUint16(32, bytesPerSample, true)
+  view.setUint16(34, 16, true)
+  writeAscii(36, 'data')
+  view.setUint32(40, dataLength, true)
+
+  let offset = 44
+  for (let i = 0; i < samples.length; i += 1) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]))
+    const value = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff
+    view.setInt16(offset, Math.round(value), true)
+    offset += 2
+  }
+
+  return new Uint8Array(buffer)
+}
+
+const decodeBlobToWaveBytes = async (blob: Blob, targetSampleRate = 16000) => {
+  const arrayBuffer = await blob.arrayBuffer()
+  const AudioContextCtor = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+
+  if (!AudioContextCtor) {
+    throw new Error('AudioContext no disponible en este runtime.')
+  }
+
+  const context = new AudioContextCtor()
+  try {
+    const decoded = await context.decodeAudioData(arrayBuffer.slice(0))
+    const mono = mixToMono(decoded)
+    const resampled = resampleLinear(mono, decoded.sampleRate, targetSampleRate)
+    return encodeWavePcm16(resampled, targetSampleRate)
+  } finally {
+    await context.close()
+  }
+}
+
+const messageWords = (value: string) => {
+  return value.trim().split(/\s+/).filter(Boolean).length
+}
+
+const messageTokens = (value: string) => {
+  return Math.max(1, Math.ceil(value.length / 4))
+}
+
+const looksLikeMissingSession = (error: unknown) => {
+  if (error instanceof ApiRequestError) {
+    if (error.statusCode === 404) {
+      return true
+    }
+
+    return /session\s*not\s*found/i.test(error.body)
+  }
+
+  if (error instanceof Error) {
+    return /session\s*not\s*found/i.test(error.message)
+  }
+
+  return false
+}
+
+const copyWithExecCommand = (text: string) => {
+  const el = document.createElement('textarea')
+  el.value = text
+  el.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0'
+  document.body.appendChild(el)
+  el.select()
+  document.execCommand('copy')
+  document.body.removeChild(el)
+}
+
+const downloadTextFile = (fileName: string, content: string, mimeType: string) => {
+  const blob = new Blob([content], { type: mimeType })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = fileName
+  document.body.appendChild(anchor)
+  anchor.click()
+  document.body.removeChild(anchor)
+  URL.revokeObjectURL(url)
+}
+
+const toCsvCell = (value: string) => {
+  const escaped = value.replace(/"/g, '""')
+  return `"${escaped}"`
+}
+
+function Corners({ color, size = 10, op = 0.5 }: { color: string; size?: number; op?: number }) {
+  const edge: CSSProperties = { backgroundColor: color, opacity: op }
+  return (
+    <>
+      <span className="absolute left-0 top-0 h-px" style={{ ...edge, width: size }} />
+      <span className="absolute left-0 top-0 w-px" style={{ ...edge, height: size }} />
+      <span className="absolute right-0 top-0 h-px" style={{ ...edge, width: size }} />
+      <span className="absolute right-0 top-0 w-px" style={{ ...edge, height: size }} />
+      <span className="absolute bottom-0 left-0 h-px" style={{ ...edge, width: size }} />
+      <span className="absolute bottom-0 left-0 w-px" style={{ ...edge, height: size }} />
+      <span className="absolute bottom-0 right-0 h-px" style={{ ...edge, width: size }} />
+      <span className="absolute bottom-0 right-0 w-px" style={{ ...edge, height: size }} />
+    </>
+  )
+}
+
+function LiveClock({ color }: { color: string }) {
+  const [clock, setClock] = useState(nowClock)
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(nowClock()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  return (
+    <span className="mono text-[11px]" style={{ color }}>
+      {clock}
+    </span>
+  )
+}
+
+function ConnectionQuality({ color }: { color: string }) {
+  const bars = [3, 5, 7, 9]
+
+  return (
+    <div className="flex items-end gap-1">
+      {bars.map((height, index) => (
+        <motion.span
+          key={`signal-${index}`}
+          className="w-1 rounded-sm"
+          style={{
+            height,
+            backgroundColor: index < 3 ? color : `${color}22`,
+          }}
+          animate={{ opacity: [0.55, 1, 0.55] }}
+          transition={{ duration: 1.8, repeat: Number.POSITIVE_INFINITY, delay: index * 0.28 }}
+        />
+      ))}
+    </div>
+  )
+}
+
+function Toggle({ on, color }: { on: boolean; color: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="relative h-4 w-7 rounded-full border"
+      style={{
+        backgroundColor: on ? `${color}90` : '#ffffff0d',
+        borderColor: on ? color : '#ffffff12',
+        boxShadow: on ? `0 0 8px ${color}` : 'none',
+      }}
+    >
+      <motion.span
+        className="absolute top-[1px] h-3 w-3 rounded-full bg-white"
+        animate={{ x: on ? 12 : 2 }}
+        transition={{ type: 'spring', stiffness: 500, damping: 30 }}
+      />
+    </span>
+  )
+}
+
+function StatBar({
+  label,
+  value,
+  max,
+  color,
+}: {
+  label: string
+  value: number
+  max: number
+  color: string
+}) {
+  const pct = Math.max(0, Math.min(100, Math.round((value / max) * 100)))
+  const highlight = pct > 75
+
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between">
+        <span className="orbitron text-[7px] tracking-[0.22em]" style={{ color: 'var(--aria-text-vghost)' }}>
+          {label}
+        </span>
+        <span className="mono text-[8px]" style={{ color: highlight ? color : `${color}bb` }}>
+          {value}ms
+        </span>
+      </div>
+      <div className="h-px w-full rounded-full" style={{ backgroundColor: `${color}14` }}>
+        <motion.div
+          className="h-px rounded-full"
+          style={{ backgroundColor: color, boxShadow: `0 0 5px ${color}90` }}
+          animate={{ width: `${pct}%` }}
+          transition={{ duration: 0.7, ease: 'easeOut' }}
+        />
+      </div>
+    </div>
+  )
+}
+
+function Waveform({ active, color }: { active: boolean; color: string }) {
+  return (
+    <div className="relative flex h-7 flex-1 items-end justify-center gap-[2px]">
+      {Array.from({ length: 40 }).map((_, i) => (
+        <motion.span
+          key={`wf-${i}`}
+          className="inline-block w-[2px] rounded-full"
+          style={{ backgroundColor: active ? color : `${color}15` }}
+          animate={
+            active
+              ? {
+                  height: [2, 4 + Math.abs(Math.sin(i * 0.85)) * 18, 2],
+                  opacity: [0.35, 1, 0.35],
+                }
+              : {
+                  height: 2,
+                  opacity: 0.1,
+                }
+          }
+          transition={
+            active
+              ? {
+                  duration: 0.32 + (i % 6) * 0.08,
+                  delay: i * 0.025,
+                  repeat: Number.POSITIVE_INFINITY,
+                  ease: 'easeInOut',
+                }
+              : { duration: 0.2 }
+          }
+        />
+      ))}
+
+      {active
+        ? [0, 1].map((ring) => (
+            <motion.span
+              key={`ring-${ring}`}
+              className="pointer-events-none absolute rounded-full border"
+              style={{
+                width: 30,
+                height: 30,
+                borderColor: `${color}55`,
+              }}
+              animate={{ scale: [0.3, 2.0], opacity: [0.8, 0] }}
+              transition={{ duration: 1.7, repeat: Number.POSITIVE_INFINITY, delay: ring * 0.85 }}
+            />
+          ))
+        : null}
+    </div>
+  )
+}
+
+function RichText({ content, primary }: { content: string; primary: string }) {
+  const segments = parseRichSegments(content)
+
+  return (
+    <>
+      {segments.map((segment, idx) => {
+        if (segment.startsWith('**') && segment.endsWith('**')) {
+          return (
+            <strong key={`bold-${idx}`} style={{ color: primary }}>
+              {segment.slice(2, -2)}
+            </strong>
+          )
+        }
+
+        if (segment.startsWith('`') && segment.endsWith('`')) {
+          return (
+            <code
+              key={`code-${idx}`}
+              className="mono rounded px-1 py-[1px] text-[11px]"
+              style={{ backgroundColor: `${primary}12`, color: primary }}
+            >
+              {segment.slice(1, -1)}
+            </code>
+          )
+        }
+
+        return <span key={`text-${idx}`}>{segment}</span>
+      })}
+    </>
+  )
+}
+
+function MsgBubble({
+  msg,
+  primary,
+  secondary,
+  copied,
+  onCopy,
+}: {
+  msg: ChatMessage
+  primary: string
+  secondary: string
+  copied: boolean
+  onCopy: (id: number, content: string) => void
+}) {
+  const isAi = msg.role === 'ai'
+  const accent = isAi ? primary : secondary
+  const tokens = messageTokens(msg.content)
+  const words = messageWords(msg.content)
+
+  return (
+    <motion.article
+      layout
+      initial={{ opacity: 0, y: 8, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: -6, scale: 0.98 }}
+      transition={{ duration: MOTION_TEMPO.panelEntry, ease: HUD_EASE }}
+      className="group"
+    >
+      <div className="mb-1 ml-1 flex items-center gap-2">
+        <span className="flex h-4 w-4 items-center justify-center rounded-md" style={{ backgroundColor: `${accent}16` }}>
+          {isAi ? <Zap size={9} style={{ color: accent }} /> : <Mic size={9} style={{ color: accent }} />}
+        </span>
+        <span className="orbitron text-[7px] tracking-[0.2em]" style={{ color: `${accent}bb` }}>
+          {isAi ? 'ARIA' : 'AUDIO IN'}
+        </span>
+        <span className="mono ml-auto text-[7px]" style={{ color: 'var(--aria-text-vghost)' }}>
+          {msg.time}
+        </span>
+      </div>
+
+      <div
+        className="relative ml-6 overflow-hidden border px-3.5 py-2.5 text-xs"
+        style={{
+          clipPath: 'polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px))',
+          lineHeight: 1.72,
+          backgroundColor: isAi ? `${primary}06` : `${secondary}05`,
+          borderColor: isAi ? `${primary}18` : `${secondary}14`,
+          boxShadow: isAi ? `0 0 22px ${primary}07` : 'none',
+          color: isAi ? 'var(--aria-text-sec)' : 'var(--aria-text-audio)',
+        }}
+      >
+        <span className="absolute bottom-3 left-0 top-3 w-px" style={{ backgroundColor: `${accent}35` }} />
+        <span className="absolute right-[8px] top-0 h-px w-[8px]" style={{ backgroundColor: accent, opacity: 0.5 }} />
+        <span className="absolute right-0 top-0 h-[8px] w-px" style={{ backgroundColor: accent, opacity: 0.5 }} />
+        <span className="absolute bottom-0 left-[8px] h-px w-[8px]" style={{ backgroundColor: accent, opacity: 0.2 }} />
+
+        <RichText content={msg.content} primary={primary} />
+
+        <button
+          type="button"
+          onClick={() => onCopy(msg.id, msg.content)}
+          className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-md border opacity-0 transition group-hover:opacity-100"
+          style={{ backgroundColor: 'var(--aria-bg-deep)dd', borderColor: `${accent}24` }}
+        >
+          {copied ? <Check size={12} style={{ color: 'var(--aria-success)' }} /> : <Copy size={11} style={{ color: 'var(--aria-text-ghost)' }} />}
+        </button>
+
+        {isAi ? (
+          <div className="mt-2 flex items-center justify-between border-t pt-1" style={{ borderColor: `${primary}0c` }}>
+            <span className="mono text-[7px]" style={{ color: 'var(--aria-text-vghost)' }}>
+              ~{tokens} tokens · {words} words
+            </span>
+            <span className="orbitron text-[7px] tracking-[0.18em]" style={{ color: `${primary}65` }}>
+              ARIA · GPT-4
+            </span>
+          </div>
+        ) : null}
+      </div>
+    </motion.article>
+  )
+}
+
+export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
+  const initialBackendSession = getCachedBackendSession()
+  const initialMicEnabled =
+    initialBackendSession?.runtime.audio.targetSource === 'Microphone'
+
+  const { theme } = useTheme()
+  const [activeMode, setActiveMode] = useState<ModeId>('interview')
+  const [listening, setListening] = useState(false)
+  const [micOn, setMicOn] = useState(initialMicEnabled)
+  const [sysAudio, setSysAudio] = useState(!initialMicEnabled)
+  const [preset, setPreset] = useState<PresetId>('Efficient')
+  const [inputText, setInputText] = useState('')
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [showSettings, setShowSettings] = useState(false)
+  const [copiedId, setCopiedId] = useState<number | null>(null)
+  const [elapsed, setElapsed] = useState(0)
+  const [stats, setStats] = useState({ stt: 0, api: 0, p95: 0, tokens: 0, words: 0 })
+  const [audioRuntime, setAudioRuntime] = useState<AudioRuntimeOptions>(
+    initialBackendSession?.runtime.audio ?? DEFAULT_AUDIO_RUNTIME_OPTIONS,
+  )
+  const [transcriptionRuntime, setTranscriptionRuntime] =
+    useState<TranscriptionRuntimeOptions>(
+      initialBackendSession?.runtime.transcription ??
+        DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
+    )
+  const [apiLatencySamples, setApiLatencySamples] = useState<number[]>([])
+  const [apiConnection, setApiConnection] = useState<ApiConnectionState>(
+    initialBackendSession ? 'online' : 'connecting',
+  )
+  const [watchdogSnapshot, setWatchdogSnapshot] = useState(() =>
+    getBackendWatchdogSnapshot(),
+  )
+  const [apiStatusText, setApiStatusText] = useState(() =>
+    initialBackendSession
+      ? formatBackendStatus(
+          initialBackendSession.sessionId,
+          initialBackendSession.conversationId,
+        )
+      : 'Conectando con API...',
+  )
+  const [backendSessionId, setBackendSessionId] = useState(
+    initialBackendSession?.sessionId || '',
+  )
+  const [conversationId, setConversationId] = useState(
+    initialBackendSession?.conversationId || '',
+  )
+  const [compactUi, setCompactUi] = useState(() => {
+    if (typeof window === 'undefined') {
+      return false
+    }
+
+    return window.innerWidth < 1180
+  })
+  const [sidebarOpen, setSidebarOpen] = useState(() => {
+    if (typeof window === 'undefined') {
+      return true
+    }
+
+    return window.innerWidth >= 1180
+  })
+
+  const endRef = useRef<HTMLDivElement | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+  const apiClientRef = useRef<AriaApiClient | null>(
+    initialBackendSession?.client ?? null,
+  )
+  const sessionIdRef = useRef(initialBackendSession?.sessionId || '')
+  const conversationIdRef = useRef(initialBackendSession?.conversationId || '')
+  const captureRuntimeRef = useRef<ActiveCaptureRuntime | null>(null)
+  const turnProcessingQueueRef = useRef(Promise.resolve())
+
+  const activeModeInfo = useMemo(
+    () => MODE_INFOS.find((m) => m.id === activeMode) ?? MODE_INFOS[0],
+    [activeMode],
+  )
+
+  useEffect(() => {
+    setSharedPromptMode(activeMode)
+  }, [activeMode])
+
+  useEffect(() => {
+    return subscribeBackendWatchdog((snapshot) => {
+      setWatchdogSnapshot(snapshot)
+    })
+  }, [])
+
+  const p95LatencyMs = useMemo(() => {
+    if (apiLatencySamples.length === 0) {
+      return stats.p95
+    }
+
+    const sorted = [...apiLatencySamples].sort((a, b) => a - b)
+    const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * 0.95) - 1))
+    return sorted[index]
+  }, [apiLatencySamples, stats.p95])
+  const shownSessionId = useMemo(
+    () => (backendSessionId || '0aeb0285-cbff').slice(0, 12).toUpperCase(),
+    [backendSessionId],
+  )
+  const connectionColor =
+    apiConnection === 'online'
+      ? theme.success
+      : apiConnection === 'connecting'
+        ? theme.warning
+        : theme.danger
+  const connectionLabel =
+    apiConnection === 'online'
+      ? compactUi
+        ? 'ON'
+        : 'ONLINE'
+      : apiConnection === 'connecting'
+        ? compactUi
+          ? '...'
+          : 'CONNECTING'
+        : compactUi
+          ? 'OFF'
+          : 'OFFLINE'
+  const sidebarVisible = !compactUi || sidebarOpen
+    const resolveModeColor = (mode: ModeInfo) => {
+      if (mode.accent === 'secondary') {
+        return theme.secondary
+      }
+
+      if (mode.accent === 'success') {
+        return theme.success
+      }
+
+      if (mode.accent === 'warning') {
+        return theme.warning
+      }
+
+      return theme.primary
+    }
+
+    const activeModeColor = resolveModeColor(activeModeInfo)
+
+  const tickerItems = useMemo(
+    () => [
+      { key: 'stt', label: 'STT', value: `${stats.stt}ms`, color: theme.secondary },
+      { key: 'api', label: 'API', value: `${stats.api}ms`, color: theme.success },
+      { key: 'p95', label: 'p95', value: `${Math.round(p95LatencyMs)}ms`, color: theme.primary },
+      { key: 'session', label: 'SESSION', value: shownSessionId.toLowerCase(), color: `${theme.primary}55` },
+      { key: 'tokens', label: 'TOKENS', value: String(stats.tokens), color: theme.primary },
+      { key: 'words', label: 'WORDS', value: String(stats.words), color: theme.secondary },
+      {
+        key: 'uptime',
+        label: 'UPTIME',
+        value: formatElapsed(elapsed),
+        color: listening ? theme.danger : `${theme.primary}40`,
+      },
+      {
+        key: 'mode',
+        label: 'MODE',
+        value: activeMode.toUpperCase(),
+        color: activeModeColor,
+      },
+      { key: 'preset', label: 'PRESET', value: preset.toUpperCase(), color: `${theme.primary}60` },
+      {
+        key: 'sys',
+        label: 'SYS',
+        value: sysAudio ? 'ACTIVE' : 'MUTED',
+        color: sysAudio ? theme.success : `${theme.primary}30`,
+      },
+      {
+        key: 'mic',
+        label: 'MIC',
+        value: micOn ? 'ACTIVE' : 'MUTED',
+        color: micOn ? theme.secondary : `${theme.primary}30`,
+      },
+      { key: 'msgs', label: 'MSGS', value: String(messages.length), color: `${theme.primary}55` },
+    ],
+    [
+      activeMode,
+      activeModeColor,
+      elapsed,
+      listening,
+      messages.length,
+      micOn,
+      preset,
+      shownSessionId,
+      stats,
+      sysAudio,
+      theme,
+      p95LatencyMs,
+    ],
+  )
+
+  useEffect(() => {
+    if (!listening) {
+      return
+    }
+
+    const timer = window.setInterval(() => setElapsed((prev) => prev + 1), 1000)
+    return () => window.clearInterval(timer)
+  }, [listening])
+
+  useEffect(() => {
+    const onResize = () => {
+      const compact = window.innerWidth < 1180
+      setCompactUi(compact)
+      if (!compact) {
+        setSidebarOpen(true)
+      }
+    }
+
+    onResize()
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  }, [messages])
+
+  const pushApiSample = (value: number) => {
+    setApiLatencySamples((prev) => [...prev.slice(-49), value])
+  }
+
+  const releaseCaptureRuntime = useCallback(async () => {
+    const runtime = captureRuntimeRef.current
+    if (!runtime) {
+      return
+    }
+
+    captureRuntimeRef.current = null
+
+    if (runtime.monitorTimer !== null) {
+      window.clearInterval(runtime.monitorTimer)
+      runtime.monitorTimer = null
+    }
+
+    if (runtime.recorder && runtime.recorder.state !== 'inactive') {
+      try {
+        runtime.recorder.stop()
+      } catch {
+        // no-op
+      }
+    }
+
+    for (const stream of runtime.streams) {
+      for (const track of stream.getTracks()) {
+        track.stop()
+      }
+    }
+
+    try {
+      await runtime.audioContext.close()
+    } catch {
+      // no-op
+    }
+  }, [])
+
+  const waitUntilAbort = (signal: AbortSignal) =>
+    new Promise<void>((resolve) => {
+      if (signal.aborted) {
+        resolve()
+        return
+      }
+
+      signal.addEventListener('abort', () => resolve(), { once: true })
+    })
+
+  const stopListening = useCallback(() => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    void releaseCaptureRuntime()
+    setListening(false)
+  }, [releaseCaptureRuntime])
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort()
+      void releaseCaptureRuntime()
+    }
+  }, [releaseCaptureRuntime])
+
+  const addMessage = (msg: Omit<ChatMessage, 'id'>) => {
+    const id = Date.now() + Math.floor(Math.random() * 999)
+    setMessages((prev) => [...prev, { ...msg, id }])
+    return id
+  }
+
+  const appendMessageDelta = (id: number, delta: string) => {
+    setMessages((prev) =>
+      prev.map((entry) =>
+        entry.id === id
+          ? {
+              ...entry,
+              content: `${entry.content}${delta}`,
+            }
+          : entry,
+      ),
+    )
+  }
+
+  const syncSessionState = useCallback((sessionId: string, currentConversationId: string) => {
+    sessionIdRef.current = sessionId
+    conversationIdRef.current = currentConversationId
+    setBackendSessionId(sessionId)
+    setConversationId(currentConversationId)
+  }, [])
+
+  const initializeBackend = useCallback(async (forceRefresh = false) => {
+    const cached = getCachedBackendSession()
+
+    if (!cached || forceRefresh) {
+      setApiConnection('connecting')
+      setApiStatusText('Conectando con API...')
+    }
+
+    try {
+      const backend = await ensureBackendSession(forceRefresh)
+      apiClientRef.current = backend.client
+
+      setAudioRuntime(backend.runtime.audio)
+      setTranscriptionRuntime(backend.runtime.transcription)
+
+      const targetMic = backend.runtime.audio.targetSource === 'Microphone'
+      setSysAudio(!targetMic)
+      setMicOn(targetMic)
+
+      syncSessionState(backend.sessionId, backend.conversationId)
+      setApiConnection('online')
+      setApiStatusText(
+        formatBackendStatus(backend.sessionId, backend.conversationId),
+      )
+      return true
+    } catch {
+      setApiConnection('offline')
+      setApiStatusText('Backend no disponible. Fallback activo.')
+      return false
+    }
+  }, [syncSessionState])
+
+  useEffect(() => {
+    void initializeBackend()
+  }, [initializeBackend])
+
+  const sendPromptWithBackend = async (
+    prompt: string,
+    fallbackText: string,
+    signal?: AbortSignal,
+    allowRecovery = true,
+  ) => {
+    const startedAt = performance.now()
+
+    try {
+      if (!apiClientRef.current || !sessionIdRef.current) {
+        const ready = await initializeBackend()
+        if (!ready) {
+          throw new Error('No hay sesion activa en backend')
+        }
+      }
+
+      const client = apiClientRef.current
+      const activeSessionId = sessionIdRef.current
+      if (!client || !activeSessionId) {
+        throw new Error('No hay cliente API activo')
+      }
+
+      const health = await checkBackendSessionHealth()
+      if (!health.healthy) {
+        setApiStatusText(health.message)
+      }
+
+      let streamMessageId: number | null = null
+      let streamedText = ''
+
+      const response = await client.sendMessageStreaming(
+        activeSessionId,
+        {
+          text: prompt,
+          auto_recover: true,
+        },
+        {
+          onTextDelta: (deltaText) => {
+            if (!deltaText) {
+              return
+            }
+
+            if (!streamMessageId) {
+              streamMessageId = addMessage({ role: 'ai', content: '', time: nowClock() })
+            }
+
+            streamedText += deltaText
+            appendMessageDelta(streamMessageId, deltaText)
+          },
+        },
+        signal,
+      )
+
+      const finalText = response.text || fallbackText
+      if (!streamMessageId) {
+        addMessage({ role: 'ai', content: finalText, time: nowClock() })
+      } else if (finalText.startsWith(streamedText) && finalText.length > streamedText.length) {
+        appendMessageDelta(streamMessageId, finalText.slice(streamedText.length))
+      }
+
+      const apiMs = Math.max(1, Math.round(performance.now() - startedAt))
+      pushApiSample(apiMs)
+      setStats((prev) => ({
+        ...prev,
+        api: apiMs,
+        p95: Math.max(prev.p95, apiMs),
+        tokens: prev.tokens + messageTokens(finalText),
+        words: prev.words + messageWords(finalText),
+      }))
+
+      setApiConnection('online')
+      setApiStatusText(
+        formatBackendStatus(activeSessionId, conversationIdRef.current),
+      )
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        return
+      }
+
+      if (allowRecovery && looksLikeMissingSession(error)) {
+        const recovered = await initializeBackend(true)
+        if (recovered) {
+          await sendPromptWithBackend(prompt, fallbackText, signal, false)
+          return
+        }
+      }
+
+      addMessage({ role: 'ai', content: fallbackText, time: nowClock() })
+      setStats((prev) => ({
+        ...prev,
+        tokens: prev.tokens + messageTokens(fallbackText),
+        words: prev.words + messageWords(fallbackText),
+      }))
+      setApiConnection('offline')
+      setApiStatusText('Error de API. Respuesta temporal en modo fallback.')
+    }
+  }
+
+  const startRealAudioListening = async (signal: AbortSignal) => {
+    if (!sysAudio && !micOn) {
+      setApiStatusText('Activa Sistema o Mic para iniciar escucha real.')
+      return false
+    }
+
+    const streams: MediaStream[] = []
+    let systemCaptureFailed = false
+
+    if (sysAudio) {
+      try {
+        const systemStream = await navigator.mediaDevices.getDisplayMedia({
+          audio: true,
+          video: true,
+        })
+
+        if (systemStream.getAudioTracks().length === 0) {
+          systemCaptureFailed = true
+          for (const track of systemStream.getTracks()) {
+            track.stop()
+          }
+          setApiStatusText(
+            'La captura del sistema no trajo audio. Intentando respaldo por microfono...',
+          )
+        } else {
+          streams.push(systemStream)
+        }
+      } catch {
+        systemCaptureFailed = true
+        setApiStatusText(
+          'No se pudo capturar audio del sistema. Intentando respaldo por microfono...',
+        )
+      }
+    }
+
+    if (micOn || (systemCaptureFailed && !micOn)) {
+      try {
+        const micStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+          video: false,
+        })
+
+        streams.push(micStream)
+
+        if (systemCaptureFailed && !micOn) {
+          setMicOn(true)
+          setSysAudio(false)
+          setApiStatusText('SYS no disponible. Se activo MIC como respaldo.')
+        }
+      } catch {
+        if (systemCaptureFailed && !micOn) {
+          setApiStatusText(
+            'No se pudo capturar SYS ni MIC. Revisa permisos del sistema.',
+          )
+        } else {
+          setApiStatusText(
+            'No se pudo capturar microfono. Revisa permisos del dispositivo.',
+          )
+        }
+      }
+    }
+
+    if (streams.length === 0) {
+      return false
+    }
+
+    const AudioContextCtor =
+      window.AudioContext ||
+      (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+
+    if (!AudioContextCtor) {
+      setApiStatusText('AudioContext no disponible para captura real.')
+      return false
+    }
+
+    const audioContext = new AudioContextCtor()
+    const analyser = audioContext.createAnalyser()
+    analyser.fftSize = 2048
+    analyser.smoothingTimeConstant = 0.72
+
+    const destination = audioContext.createMediaStreamDestination()
+
+    for (const stream of streams) {
+      const source = audioContext.createMediaStreamSource(stream)
+      const gain = audioContext.createGain()
+      gain.gain.value = 1
+      source.connect(gain)
+      gain.connect(analyser)
+      gain.connect(destination)
+    }
+
+    const runtime: ActiveCaptureRuntime = {
+      streams,
+      audioContext,
+      analyser,
+      destination,
+      monitorTimer: null,
+      recorder: null,
+      chunks: [],
+      speaking: false,
+      lastSpeechAt: 0,
+      turnStartedAt: 0,
+    }
+
+    captureRuntimeRef.current = runtime
+
+    const thresholdAmplitude = dbToAmplitude(audioRuntime.speechDbThreshold)
+    const silenceToCloseMs = audioRuntime.silenceToCloseMs
+    const minTurnDurationMs = audioRuntime.minTurnDurationMs
+    const maxTurnDurationMs = audioRuntime.maxTurnSeconds * 1000
+    const mimeType = chooseRecorderMimeType()
+    const levelBuffer = new Float32Array(analyser.fftSize)
+
+    const beginTurnCapture = () => {
+      if (runtime.recorder && runtime.recorder.state !== 'inactive') {
+        return
+      }
+
+      const recorder = new MediaRecorder(
+        runtime.destination.stream,
+        mimeType ? { mimeType } : undefined,
+      )
+
+      runtime.recorder = recorder
+      runtime.chunks = []
+      runtime.speaking = true
+      runtime.turnStartedAt = performance.now()
+      runtime.lastSpeechAt = runtime.turnStartedAt
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          runtime.chunks.push(event.data)
+        }
+      }
+
+      recorder.onstop = () => {
+        const turnDurationMs = performance.now() - runtime.turnStartedAt
+        const turnBlob = new Blob(runtime.chunks, { type: recorder.mimeType || 'audio/webm' })
+
+        runtime.recorder = null
+        runtime.chunks = []
+        runtime.speaking = false
+
+        if (turnDurationMs < minTurnDurationMs || turnBlob.size < 1024) {
+          return
+        }
+
+        turnProcessingQueueRef.current = turnProcessingQueueRef.current
+          .then(async () => {
+            if (!transcriptionRuntime.enabled) {
+              setApiStatusText('Transcripcion deshabilitada en configuracion.')
+              return
+            }
+
+            const sttStartedAt = performance.now()
+            const waveBytes = await decodeBlobToWaveBytes(turnBlob, 16000)
+            const rawTranscript = await transcribeWaveBytes(waveBytes)
+            const sttMs = Math.max(1, Math.round(performance.now() - sttStartedAt))
+
+            setStats((prev) => ({
+              ...prev,
+              stt: sttMs,
+            }))
+
+            const transcript = normalizeTranscript(rawTranscript)
+            if (!transcript) {
+              return
+            }
+
+            addMessage({ role: 'audio', content: transcript, time: nowClock() })
+            const promptPayload = buildPromptFromUiMode(activeMode, transcript)
+            if (!promptPayload) {
+              return
+            }
+
+            await sendPromptWithBackend(
+              promptPayload,
+              buildFallbackReply(activeMode, transcript),
+              signal,
+            )
+          })
+          .catch((error) => {
+            console.error(error)
+          })
+      }
+
+      recorder.start(220)
+    }
+
+    runtime.monitorTimer = window.setInterval(() => {
+      if (signal.aborted) {
+        return
+      }
+
+      runtime.analyser.getFloatTimeDomainData(levelBuffer)
+
+      let energy = 0
+      for (let index = 0; index < levelBuffer.length; index += 1) {
+        const sample = levelBuffer[index]
+        energy += sample * sample
+      }
+
+      const rms = Math.sqrt(energy / levelBuffer.length)
+      const now = performance.now()
+
+      if (rms >= thresholdAmplitude) {
+        if (!runtime.speaking) {
+          beginTurnCapture()
+        }
+
+        runtime.lastSpeechAt = now
+        return
+      }
+
+      if (!runtime.speaking || !runtime.recorder) {
+        return
+      }
+
+      const silenceElapsed = now - runtime.lastSpeechAt
+      const turnElapsed = now - runtime.turnStartedAt
+
+      if (turnElapsed >= maxTurnDurationMs || (silenceElapsed >= silenceToCloseMs && turnElapsed >= minTurnDurationMs)) {
+        try {
+          runtime.recorder.stop()
+        } catch {
+          runtime.speaking = false
+          runtime.recorder = null
+        }
+      }
+    }, 90)
+
+    setApiStatusText(
+      `Escuchando audio real (${sysAudio ? 'SYS' : ''}${sysAudio && micOn ? '+' : ''}${micOn ? 'MIC' : ''})`,
+    )
+
+    await waitUntilAbort(signal)
+    return true
+  }
+
+  const startListening = () => {
+    if (listening) {
+      stopListening()
+      return
+    }
+
+    setMessages([])
+    setElapsed(0)
+    setListening(true)
+
+    const controller = new AbortController()
+    abortRef.current = controller
+
+    void (async () => {
+      try {
+        const started = await startRealAudioListening(controller.signal)
+        if (!started) {
+          setListening(false)
+          return
+        }
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === 'AbortError')) {
+          console.error(error)
+        }
+      } finally {
+        await releaseCaptureRuntime()
+
+        if (abortRef.current === controller) {
+          abortRef.current = null
+          setListening(false)
+        }
+      }
+    })()
+  }
+
+  const sendManualMessage = () => {
+    const clean = inputText.trim()
+    if (!clean) {
+      return
+    }
+
+    addMessage({ role: 'audio', content: clean, time: nowClock() })
+    setInputText('')
+
+    const promptPayload = buildPromptFromUiMode(activeMode, clean)
+    if (!promptPayload) {
+      return
+    }
+
+    const fallback = buildFallbackReply(activeMode, clean)
+    void sendPromptWithBackend(promptPayload, fallback)
+  }
+
+  const onInputKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      sendManualMessage()
+    }
+  }
+
+  const onCopy = (id: number, content: string) => {
+    copyWithExecCommand(content)
+    setCopiedId(id)
+    window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1200)
+  }
+
+  const exportConversation = (format: 'JSON' | 'CSV' | 'TXT') => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const baseName = `aria-conversation-${stamp}`
+
+    if (format === 'JSON') {
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        sessionId: sessionIdRef.current || backendSessionId,
+        conversationId: conversationIdRef.current || conversationId,
+        mode: activeMode,
+        messages,
+      }
+
+      downloadTextFile(`${baseName}.json`, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8')
+      return
+    }
+
+    if (format === 'CSV') {
+      const rows = [
+        ['id', 'role', 'time', 'content'],
+        ...messages.map((msg) => [String(msg.id), msg.role, msg.time, msg.content]),
+      ]
+
+      const csv = rows
+        .map((row) => row.map((cell) => toCsvCell(cell)).join(','))
+        .join('\n')
+
+      downloadTextFile(`${baseName}.csv`, csv, 'text/csv;charset=utf-8')
+      return
+    }
+
+    const lines = messages.map((msg) => `[${msg.time}] ${msg.role.toUpperCase()}: ${msg.content}`)
+    const txt = lines.join('\n\n')
+    downloadTextFile(`${baseName}.txt`, txt, 'text/plain;charset=utf-8')
+  }
+
+  const resetConversation = () => {
+    setMessages([])
+  }
+
+  const refreshStats = () => {
+    void initializeBackend(true)
+  }
+
+  const handleRuntimeSaved = useCallback((runtime: RuntimeConfigResult) => {
+    resetCachedBackendSession()
+
+    setAudioRuntime(runtime.audio)
+    setTranscriptionRuntime(runtime.transcription)
+
+    const targetMic = runtime.audio.targetSource === 'Microphone'
+    setSysAudio(!targetMic)
+    setMicOn(targetMic)
+
+    void initializeBackend(true)
+  }, [initializeBackend])
+
+  return (
+    <div className="relative flex h-full flex-col" style={{ backgroundColor: theme.bg }}>
+      <div className="pointer-events-none absolute inset-0 aria-ambient-gradient z-[6]" />
+      <div className="pointer-events-none absolute inset-0 aria-vignette z-[7]" />
+      <div className="pointer-events-none absolute inset-0 aria-scanlines z-10" />
+
+      <header
+        className="relative z-20 flex items-center gap-3 border-b px-4 py-2"
+        style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderDim }}
+      >
+        <motion.div
+          className="pointer-events-none absolute inset-x-0 top-0 h-px"
+          style={{
+            background: `linear-gradient(to right, transparent 5%, ${theme.primary}60 40%, ${theme.primary}60 60%, transparent 95%)`,
+          }}
+          animate={{ opacity: [0.2, 0.85, 0.2] }}
+          transition={{ duration: 4, repeat: Number.POSITIVE_INFINITY, ease: 'easeInOut' }}
+        />
+
+        <div className="flex min-w-0 items-center gap-2">
+          {compactUi ? (
+            <button
+              type="button"
+              onClick={() => setSidebarOpen((prev) => !prev)}
+              className="flex h-7 w-7 items-center justify-center rounded-md border"
+              style={{ borderColor: theme.borderDim, color: theme.primary, backgroundColor: `${theme.primary}0c` }}
+            >
+              <Menu size={12} />
+            </button>
+          ) : null}
+
+          <motion.div
+            className="relative flex h-8 w-8 items-center justify-center rounded-lg"
+            style={{ background: `linear-gradient(135deg, ${theme.primary}, ${theme.primaryDeep})` }}
+            animate={{ boxShadow: ['0 0 0 #00000000', `0 0 16px ${theme.primaryGlow}`, '0 0 0 #00000000'] }}
+            transition={{ duration: MOTION_TEMPO.pulseSlow, repeat: Number.POSITIVE_INFINITY, ease: 'easeInOut' }}
+          >
+            <motion.span
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background: 'linear-gradient(105deg, transparent 35%, #ffffff38 50%, transparent 65%)',
+              }}
+              animate={{ x: ['-100%', '200%'] }}
+              transition={{ duration: MOTION_TEMPO.sweep, repeat: Number.POSITIVE_INFINITY, repeatDelay: 1.5 }}
+            />
+            <Zap size={15} className="text-white" />
+          </motion.div>
+
+          <div className="min-w-0 leading-tight">
+            <div className="flex items-center gap-1">
+              <span className="orbitron text-sm tracking-[0.2em]" style={{ color: theme.textPrimary }}>
+                ARIA
+              </span>
+              <span
+                className="mono rounded-md border px-1 py-[1px] text-[7px]"
+                style={{ borderColor: `${theme.primary}35`, color: theme.primary }}
+              >
+                v2.1
+              </span>
+            </div>
+            <div className="flex items-center gap-1">
+              <Hash size={7} style={{ color: theme.textVGhost }} />
+              <span className="mono text-[7px]" style={{ color: theme.textVGhost }}>
+                {shownSessionId.toLowerCase()}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {!compactUi ? (
+          <>
+            <div className="h-6 w-px" style={{ backgroundColor: `${theme.primary}14` }} />
+
+            <div
+              className="relative h-[22px] min-w-0 flex-1 overflow-hidden"
+              style={{ maskImage: 'linear-gradient(to right, transparent 0%, black 6%, black 94%, transparent 100%)' }}
+            >
+              <div
+                className="aria-ticker-track"
+                style={{ '--ticker-duration': `${tickerItems.length * 4}s` } as CSSProperties}
+              >
+                {[...tickerItems, ...tickerItems].map((item, idx) => (
+                  <div key={`${item.key}-${idx}`} className="flex items-center px-2">
+                    <span className="orbitron text-[7px] tracking-[0.18em]" style={{ color: theme.textVGhost }}>
+                      {item.label}
+                    </span>
+                    <span className="mono ml-2 text-[9px]" style={{ color: item.color }}>
+                      {item.value}
+                    </span>
+                    <span className="ml-2 text-[8px]" style={{ color: `${theme.primary}20` }}>
+                      ◆
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="h-6 w-px" style={{ backgroundColor: `${theme.primary}14` }} />
+          </>
+        ) : (
+          <div className="ml-2 flex min-w-0 flex-1 items-center gap-2">
+            <span className="orbitron text-[7px] tracking-[0.2em]" style={{ color: `${theme.primary}55` }} title={apiStatusText}>
+              LIVE TELEMETRY
+            </span>
+            <span className="mono text-[9px]" style={{ color: connectionColor }}>
+              API {stats.api}ms
+            </span>
+          </div>
+        )}
+
+        <div className={`flex items-center ${compactUi ? 'gap-2' : 'gap-3'}`}>
+          {!compactUi ? <ConnectionQuality color={connectionColor} /> : null}
+          {!compactUi ? <LiveClock color={theme.primary} /> : null}
+          {compactUi && listening ? (
+            <span className="mono text-[9px]" style={{ color: theme.danger }}>
+              {formatElapsed(elapsed)}
+            </span>
+          ) : null}
+          <div className="flex items-center gap-1">
+            <motion.span
+              className="h-1.5 w-1.5 rounded-full"
+              style={{ backgroundColor: connectionColor }}
+              animate={{ opacity: [0.5, 1, 0.5] }}
+              transition={{ duration: MOTION_TEMPO.pulseFast, repeat: Number.POSITIVE_INFINITY }}
+            />
+            <span className="orbitron text-[8px] tracking-[0.2em]" style={{ color: `${connectionColor}55` }} title={`${apiStatusText} · ${watchdogSnapshot.message}`}>
+              {connectionLabel}
+            </span>
+          </div>
+        </div>
+      </header>
+
+      <div className="relative z-20 flex min-h-0 flex-1">
+        <aside
+          className={`aria-scrollbar-none overflow-y-auto border-r transition-all duration-200 ${
+            sidebarVisible
+              ? `${compactUi ? 'w-44' : 'w-52'} px-2.5 py-3 opacity-100`
+              : 'w-0 px-0 py-0 opacity-0 pointer-events-none'
+          }`}
+          style={{ backgroundColor: theme.bgDeep, borderColor: sidebarVisible ? theme.borderDim : 'transparent', scrollbarWidth: 'none' }}
+          aria-hidden={!sidebarVisible}
+        >
+          <div className="space-y-3">
+            <div className="flex items-center gap-1">
+              <RadioTower size={8} style={{ color: theme.textVGhost }} />
+              <span className="orbitron text-[7px] tracking-[0.22em]" style={{ color: theme.textVGhost }}>
+                MODOS ACTIVOS
+              </span>
+            </div>
+
+            <LayoutGroup>
+              <div className="space-y-1.5">
+                {MODE_INFOS.map((mode) => {
+                  const active = mode.id === activeMode
+                  const Icon = mode.icon
+                  const modeColor = resolveModeColor(mode)
+
+                  return (
+                    <motion.button
+                      key={mode.id}
+                      type="button"
+                      disabled={mode.disabled}
+                      whileHover={mode.disabled ? undefined : { x: 2 }}
+                      whileTap={mode.disabled ? undefined : { scale: 0.98 }}
+                      onClick={() => {
+                        if (!mode.disabled) {
+                          setActiveMode(mode.id)
+                        }
+                      }}
+                      className="relative w-full overflow-hidden rounded-xl border px-3 py-2 text-left"
+                      style={{
+                        opacity: mode.disabled ? 0.35 : 1,
+                        cursor: mode.disabled ? 'not-allowed' : 'pointer',
+                        clipPath: 'polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 0 100%)',
+                        borderColor: active ? `${modeColor}35` : '#ffffff0c',
+                        background: active
+                          ? `radial-gradient(ellipse at 0% 50%, ${modeColor}12, transparent 65%)`
+                          : '#ffffff05',
+                      }}
+                    >
+                      {active ? (
+                        <motion.span
+                          className="pointer-events-none absolute inset-x-0 bottom-0 h-px"
+                          style={{ background: `linear-gradient(to right, ${modeColor}70, ${modeColor}00)` }}
+                          animate={{ opacity: [0.35, 1, 0.35] }}
+                          transition={{ duration: MOTION_TEMPO.pulseMedium, repeat: Number.POSITIVE_INFINITY }}
+                        />
+                      ) : null}
+
+                      <span className="absolute right-[5px] top-0 h-px w-[5px]" style={{ backgroundColor: modeColor, opacity: active ? 0.8 : 0 }} />
+                      <span className="absolute right-0 top-0 h-[5px] w-px" style={{ backgroundColor: modeColor, opacity: active ? 0.8 : 0 }} />
+
+                      <div className="relative z-10 flex items-center gap-2">
+                        <span
+                          className="relative flex h-5 w-5 items-center justify-center rounded-md border"
+                          style={{ borderColor: `${modeColor}40`, backgroundColor: '#00000022' }}
+                        >
+                          {active ? (
+                            <motion.span
+                              layoutId="modeGlow"
+                              className="absolute inset-0 rounded-md"
+                              style={{ boxShadow: `0 0 16px ${modeColor}80` }}
+                            />
+                          ) : null}
+                          <Icon size={10} style={{ color: modeColor }} />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className="truncate text-[11px] font-medium"
+                            style={{ color: active ? modeColor : theme.textSec, textShadow: active ? `0 0 12px ${modeColor}55` : 'none' }}
+                          >
+                            {mode.label}
+                          </div>
+                          <div className="truncate text-[8px]" style={{ color: theme.textVGhost }}>
+                            {mode.subtitle}
+                          </div>
+                        </div>
+                        {mode.badge ? (
+                          <span
+                            className="orbitron rounded-md border px-1 py-[1px] text-[6px] tracking-[0.16em]"
+                            style={{ borderColor: `${modeColor}25`, color: `${modeColor}bb` }}
+                          >
+                            {mode.badge}
+                          </span>
+                        ) : null}
+                        <span
+                          className="orbitron rounded-md border px-1 py-[1px] text-[6px] tracking-[0.16em]"
+                          style={{ borderColor: `${modeColor}25`, color: `${modeColor}bb` }}
+                        >
+                          {mode.lang}
+                        </span>
+                      </div>
+                    </motion.button>
+                  )
+                })}
+
+                <motion.button
+                  type="button"
+                  whileHover={{ x: 2 }}
+                  whileTap={{ scale: 0.98 }}
+                  className="flex w-full items-center gap-2 rounded-xl border border-dashed px-3 py-2"
+                  style={{ borderColor: '#ffffff0d', color: theme.textGhost }}
+                >
+                  <Plus size={10} />
+                  <span className="text-[8px]">Nuevo modo</span>
+                </motion.button>
+              </div>
+            </LayoutGroup>
+
+            <div className="h-px" style={{ backgroundColor: `${theme.primary}08` }} />
+
+            <div className="flex items-center gap-1">
+              <Sparkles size={8} style={{ color: theme.textVGhost }} />
+              <span className="orbitron text-[7px] tracking-[0.22em]" style={{ color: theme.textVGhost }}>
+                RESPONSE PRESET
+              </span>
+            </div>
+
+            <div className="flex flex-wrap gap-1">
+              {PRESETS.map((item) => {
+                const active = item === preset
+                return (
+                  <motion.button
+                    key={item}
+                    type="button"
+                    whileTap={{ scale: 0.93 }}
+                    onClick={() => setPreset(item)}
+                    className="rounded-md border px-2 py-[5px] text-[7px]"
+                    style={{
+                      color: active ? theme.primary : theme.textGhost,
+                      borderColor: active ? `${theme.primary}28` : '#ffffff0c',
+                      backgroundColor: active ? `${theme.primary}12` : '#ffffff05',
+                      textShadow: active ? `0 0 10px ${theme.primary}50` : 'none',
+                    }}
+                  >
+                    {item}
+                  </motion.button>
+                )
+              })}
+            </div>
+
+            <div className="h-px" style={{ backgroundColor: `${theme.primary}08` }} />
+
+            <motion.button
+              type="button"
+              whileHover={{ x: 2 }}
+              whileTap={{ scale: 0.97 }}
+              onClick={onSwitchToOverlay}
+              className="relative flex w-full items-center justify-between overflow-hidden rounded-xl border px-3 py-2"
+              style={{
+                clipPath: 'polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%)',
+                background: `linear-gradient(135deg, ${theme.primary}09, ${theme.primaryDeep}05)`,
+                borderColor: `${theme.primary}18`,
+              }}
+            >
+              <span className="absolute right-[6px] top-0 h-px w-[6px]" style={{ backgroundColor: theme.primary, opacity: 0.8 }} />
+              <span className="absolute right-0 top-0 h-[6px] w-px" style={{ backgroundColor: theme.primary, opacity: 0.8 }} />
+              <span className="flex items-center gap-2">
+                <Eye size={12} style={{ color: theme.primary }} />
+                <span className="text-[11px] font-medium" style={{ color: theme.primary, textShadow: `0 0 8px ${theme.primary}55` }}>
+                  Vista Overlay
+                </span>
+              </span>
+              <ChevronRight size={12} style={{ color: `${theme.primary}70` }} />
+            </motion.button>
+
+            <div className="h-px" style={{ backgroundColor: `${theme.primary}08` }} />
+
+            <div className="flex items-center gap-1">
+              <Terminal size={8} style={{ color: theme.textVGhost }} />
+              <span className="orbitron text-[7px] tracking-[0.22em]" style={{ color: theme.textVGhost }}>
+                SYS METRICS
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              <StatBar label="STT" value={stats.stt} max={8000} color={theme.secondary} />
+              <StatBar label="API" value={stats.api} max={8000} color={theme.success} />
+              <StatBar label="p95" value={Math.round(p95LatencyMs)} max={15000} color={theme.primary} />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-md border px-2 py-1.5" style={{ backgroundColor: `${theme.primary}07`, borderColor: `${theme.primary}16` }}>
+                <div className="flex items-center gap-1">
+                  <Database size={8} style={{ color: theme.primary }} />
+                  <span className="orbitron text-[6px]" style={{ color: theme.textVGhost }}>
+                    TOKENS
+                  </span>
+                </div>
+                <div className="mono text-[9px]" style={{ color: theme.primary }}>
+                  {stats.tokens}
+                </div>
+              </div>
+              <div className="rounded-md border px-2 py-1.5" style={{ backgroundColor: `${theme.secondary}07`, borderColor: `${theme.secondary}16` }}>
+                <div className="flex items-center gap-1">
+                  <Terminal size={8} style={{ color: theme.secondary }} />
+                  <span className="orbitron text-[6px]" style={{ color: theme.textVGhost }}>
+                    WORDS
+                  </span>
+                </div>
+                <div className="mono text-[9px]" style={{ color: theme.secondary }}>
+                  {stats.words}
+                </div>
+              </div>
+              <div className="rounded-md border px-2 py-1.5" style={{ backgroundColor: `${theme.success}07`, borderColor: `${theme.success}16` }}>
+                <div className="flex items-center gap-1">
+                  <MessageSquare size={8} style={{ color: theme.success }} />
+                  <span className="orbitron text-[6px]" style={{ color: theme.textVGhost }}>
+                    MSGS
+                  </span>
+                </div>
+                <div className="mono text-[9px]" style={{ color: theme.success }}>
+                  {messages.length}
+                </div>
+              </div>
+              <div className="rounded-md border px-2 py-1.5" style={{ backgroundColor: `${theme.danger}07`, borderColor: `${theme.danger}16` }}>
+                <div className="flex items-center gap-1">
+                  <Clock3 size={8} style={{ color: listening ? theme.danger : theme.textGhost }} />
+                  <span className="orbitron text-[6px]" style={{ color: theme.textVGhost }}>
+                    UPTIME
+                  </span>
+                </div>
+                <div className="mono text-[9px]" style={{ color: listening ? theme.danger : theme.textGhost }}>
+                  {formatElapsed(elapsed)}
+                </div>
+              </div>
+            </div>
+
+            <div className="h-px" style={{ backgroundColor: `${theme.primary}08` }} />
+
+            <div className="flex items-center gap-1">
+              <Download size={8} style={{ color: theme.textVGhost }} />
+              <span className="orbitron text-[7px] tracking-[0.22em]" style={{ color: theme.textVGhost }}>
+                EXPORT
+              </span>
+            </div>
+
+            <div className="flex gap-1">
+              {['JSON', 'CSV', 'TXT'].map((item) => (
+                <motion.button
+                  key={item}
+                  type="button"
+                  whileTap={{ scale: 0.93 }}
+                  onClick={() => exportConversation(item as 'JSON' | 'CSV' | 'TXT')}
+                  className="flex-1 rounded-md border py-1.5 text-[7px]"
+                  style={{ borderColor: '#ffffff0c', color: theme.textGhost, backgroundColor: '#ffffff05' }}
+                >
+                  {item}
+                </motion.button>
+              ))}
+            </div>
+
+            <div className="mt-auto border-t pt-3" style={{ borderColor: theme.borderDim }}>
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.97 }}
+                onClick={() => setShowSettings(true)}
+                className="flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-[11px]"
+                style={{ borderColor: '#ffffff12', backgroundColor: '#ffffff05', color: theme.textSec }}
+              >
+                <Settings size={12} />
+                Configuracion
+              </motion.button>
+            </div>
+          </div>
+        </aside>
+
+        <main className="relative flex min-w-0 flex-1 flex-col">
+          <section className="relative border-b px-4 py-2.5" style={{ borderColor: theme.borderDim }}>
+            <div
+              className="pointer-events-none absolute inset-0"
+              style={{ background: `radial-gradient(ellipse at 50% -30%, ${activeModeColor}09, transparent 60%)` }}
+            />
+
+            <div className="relative flex flex-wrap items-center gap-2.5">
+              {compactUi ? (
+                <button
+                  type="button"
+                  onClick={() => setSidebarOpen((prev) => !prev)}
+                  className="flex h-8 w-8 items-center justify-center rounded-xl border"
+                  style={{ borderColor: `${theme.primary}20`, color: theme.primary, backgroundColor: `${theme.primary}10` }}
+                >
+                  <Menu size={12} />
+                </button>
+              ) : null}
+
+              <div
+                className="relative flex items-center gap-2 overflow-hidden rounded-xl border px-3 py-1.5"
+                style={{
+                  clipPath: 'polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%)',
+                  borderColor: `${activeModeColor}35`,
+                  backgroundColor: `${activeModeColor}10`,
+                }}
+              >
+                <span className="absolute right-[6px] top-0 h-px w-[6px]" style={{ backgroundColor: activeModeColor, opacity: 0.8 }} />
+                <span className="absolute right-0 top-0 h-[6px] w-px" style={{ backgroundColor: activeModeColor, opacity: 0.8 }} />
+                <activeModeInfo.icon size={12} style={{ color: activeModeColor }} />
+                <span className="text-[11px] font-semibold" style={{ color: activeModeColor }}>
+                  {activeModeInfo.label}
+                </span>
+                <span className="orbitron rounded-md border px-1 py-[1px] text-[7px]" style={{ borderColor: `${activeModeColor}30`, color: `${activeModeColor}bb` }}>
+                  {activeModeInfo.lang}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSysAudio((prev) => !prev)}
+                className="flex items-center gap-2 rounded-xl border px-3 py-1.5 text-[11px]"
+                aria-label="Alternar audio del sistema"
+                style={{
+                  borderColor: sysAudio ? `${theme.primary}22` : '#ffffff12',
+                  backgroundColor: sysAudio ? `${theme.primary}09` : '#ffffff05',
+                  color: sysAudio ? theme.primary : theme.textGhost,
+                }}
+              >
+                {sysAudio ? <Monitor size={12} /> : <MonitorOff size={12} />}
+                {!compactUi ? 'Sistema' : null}
+                <Toggle on={sysAudio} color={theme.primary} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMicOn((prev) => !prev)}
+                className="flex items-center gap-2 rounded-xl border px-3 py-1.5 text-[11px]"
+                aria-label="Alternar microfono"
+                style={{
+                  borderColor: micOn ? `${theme.secondary}22` : '#ffffff12',
+                  backgroundColor: micOn ? `${theme.secondary}09` : '#ffffff05',
+                  color: micOn ? theme.secondary : theme.textGhost,
+                }}
+              >
+                {micOn ? <Mic size={12} /> : <MicOff size={12} />}
+                {!compactUi ? 'Mic' : null}
+                <Toggle on={micOn} color={theme.secondary} />
+              </button>
+
+              {!compactUi ? <Waveform active={listening} color={theme.primary} /> : null}
+
+              <AnimatePresence>
+                {listening ? (
+                  <motion.div
+                    key="rec-timer"
+                    initial={{ opacity: 0, scale: 0.8 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0, scale: 0.8 }}
+                    className="flex items-center gap-2 rounded-xl border px-3 py-1.5"
+                    style={{ backgroundColor: `${theme.danger}0a`, borderColor: `${theme.danger}22` }}
+                  >
+                    <motion.span
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{ backgroundColor: theme.danger }}
+                      animate={{ opacity: [1, 0.15, 1] }}
+                      transition={{ duration: MOTION_TEMPO.blink, repeat: Number.POSITIVE_INFINITY }}
+                    />
+                    <span className="mono text-[9px]" style={{ color: theme.danger }}>
+                      {formatElapsed(elapsed)}
+                    </span>
+                  </motion.div>
+                ) : null}
+              </AnimatePresence>
+
+              <div className="ml-auto flex items-center gap-1.5">
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.97 }}
+                  onClick={startListening}
+                  className="relative overflow-hidden rounded-xl border px-4 py-2 text-[11px] font-semibold"
+                  style={{
+                    clipPath: !listening
+                      ? 'polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%)'
+                      : undefined,
+                    borderColor: listening ? `${theme.danger}44` : `${theme.primary}32`,
+                    background: listening
+                      ? `linear-gradient(135deg, ${theme.danger}16, ${theme.danger}0c)`
+                      : `linear-gradient(135deg, ${theme.primary}20, ${theme.primaryDeep}20)`,
+                    color: listening ? theme.danger : theme.textPrimary,
+                  }}
+                >
+                  {!listening ? (
+                    <motion.span
+                      className="pointer-events-none absolute inset-0"
+                      style={{ background: `linear-gradient(135deg, ${theme.primary}00, ${theme.primary}24, ${theme.primary}00)` }}
+                      animate={{ opacity: [0, 0.12, 0] }}
+                      transition={{ duration: MOTION_TEMPO.pulseMedium, repeat: Number.POSITIVE_INFINITY }}
+                    />
+                  ) : null}
+                  <span className="relative flex items-center gap-2">
+                    {listening ? <Square size={12} /> : <Play size={12} />}
+                    {listening ? 'Detener' : compactUi ? 'Escuchar' : 'Iniciar escucha'}
+                  </span>
+                </motion.button>
+
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.95 }}
+                  onClick={resetConversation}
+                  className="flex h-9 w-9 items-center justify-center rounded-xl border"
+                  style={{ borderColor: '#ffffff12', color: theme.textGhost, backgroundColor: '#ffffff05' }}
+                >
+                  <Trash2 size={12} />
+                </motion.button>
+
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.95 }}
+                  onClick={refreshStats}
+                  className="flex h-9 w-9 items-center justify-center rounded-xl border"
+                  style={{ borderColor: '#ffffff12', color: theme.textGhost, backgroundColor: '#ffffff05' }}
+                >
+                  <RefreshCw size={12} />
+                </motion.button>
+              </div>
+            </div>
+          </section>
+
+          <section className="relative min-h-0 flex-1 overflow-hidden">
+            <div className="absolute inset-0 aria-grid-28" />
+            <div
+              className="pointer-events-none absolute inset-0"
+              style={{ background: `radial-gradient(ellipse at 50% 100%, ${activeModeColor}05, transparent 55%)` }}
+            />
+
+            {!compactUi ? (
+              <>
+                <div className="absolute right-4 top-4">
+                  <div className="relative h-14 w-14">
+                    <Corners color={activeModeColor} size={14} op={0.14} />
+                  </div>
+                </div>
+
+                <div className="absolute bottom-4 left-4">
+                  <div className="relative h-14 w-14">
+                    <Corners color={activeModeColor} size={14} op={0.07} />
+                  </div>
+                </div>
+              </>
+            ) : null}
+
+            <div className={`aria-soft-scrollbar relative z-10 h-full overflow-y-auto ${compactUi ? 'p-3' : 'p-4'}`}>
+              <AnimatePresence mode="popLayout">
+                {messages.length === 0 ? (
+                  <motion.div
+                    key="empty"
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    className="flex h-full flex-col items-center justify-center"
+                  >
+                    <motion.div
+                      className="relative mb-6 flex h-16 w-16 items-center justify-center"
+                      style={{
+                        clipPath: 'polygon(12% 0, 88% 0, 100% 12%, 100% 88%, 88% 100%, 12% 100%, 0 88%, 0 12%)',
+                        backgroundColor: `${theme.primary}12`,
+                        border: `1px solid ${theme.primary}35`,
+                      }}
+                      animate={{ boxShadow: ['0 0 0 #00000000', `0 0 40px ${theme.primary}45`, '0 0 0 #00000000'] }}
+                      transition={{ duration: MOTION_TEMPO.pulseSlow, repeat: Number.POSITIVE_INFINITY }}
+                    >
+                      <Zap size={22} style={{ color: theme.primary }} />
+                    </motion.div>
+
+                    {[
+                      'SISTEMAS READY',
+                      'AGUARDANDO AUDIO INPUT',
+                      'STT PIPELINE STANDBY',
+                    ].map((line, idx) => (
+                      <div key={line} className="mb-2 flex items-center gap-2">
+                        <motion.span
+                          className="h-1 w-1 rounded-full"
+                          style={{ backgroundColor: theme.primary }}
+                          animate={{ opacity: [0.35, 1, 0.35] }}
+                          transition={{ duration: MOTION_TEMPO.pulseFast, repeat: Number.POSITIVE_INFINITY, delay: idx * 0.25 }}
+                        />
+                        <span className="orbitron text-[8px] tracking-[0.2em]" style={{ color: theme.textVGhost }}>
+                          {line}
+                        </span>
+                      </div>
+                    ))}
+                  </motion.div>
+                ) : (
+                  <div className="space-y-3">
+                    {messages.map((msg) => (
+                      <MsgBubble
+                        key={msg.id}
+                        msg={msg}
+                        primary={theme.primary}
+                        secondary={theme.secondary}
+                        copied={copiedId === msg.id}
+                        onCopy={onCopy}
+                      />
+                    ))}
+                  </div>
+                )}
+              </AnimatePresence>
+              <div ref={endRef} />
+            </div>
+          </section>
+
+          <section className={`border-t ${compactUi ? 'p-2.5' : 'p-3'}`} style={{ borderColor: theme.borderDim }}>
+            <div
+              className="relative overflow-hidden border p-3"
+              style={{
+                backgroundColor: '#ffffff05',
+                borderColor: `${theme.primary}0e`,
+                clipPath: 'polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%)',
+              }}
+            >
+              <span className="absolute right-[8px] top-0 h-px w-[8px]" style={{ backgroundColor: theme.primary, opacity: 0.35 }} />
+              <span className="absolute right-0 top-0 h-[8px] w-px" style={{ backgroundColor: theme.primary, opacity: 0.35 }} />
+
+              <div className="flex items-end gap-2">
+                <textarea
+                  rows={2}
+                  value={inputText}
+                  onChange={(event) => setInputText(event.target.value)}
+                  onKeyDown={onInputKeyDown}
+                  className="min-h-[52px] flex-1 bg-transparent text-xs outline-none"
+                  style={{ color: theme.textPrimary, caretColor: theme.primary }}
+                  placeholder="Escribe una pregunta o mensaje manual..."
+                />
+
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.97 }}
+                  onClick={sendManualMessage}
+                  disabled={!inputText.trim()}
+                  className="flex h-10 items-center gap-2 rounded-xl border px-4 text-[11px] font-semibold disabled:opacity-40"
+                  style={{
+                    borderColor: `${theme.primary}32`,
+                    background: inputText.trim()
+                      ? `linear-gradient(135deg, ${theme.primary}16, ${theme.primaryDeep}16)`
+                      : '#ffffff05',
+                    color: inputText.trim() ? theme.primary : theme.textGhost,
+                  }}
+                >
+                  <Send size={12} />
+                  Enviar
+                </motion.button>
+              </div>
+
+              <p className="mt-1 text-[7px]" style={{ color: theme.textVGhost }}>
+                → Enter enviar · Shift+Enter nueva linea{conversationId ? ` · conv ${conversationId.slice(0, 8)}` : ''}
+              </p>
+            </div>
+          </section>
+        </main>
+      </div>
+
+      <SettingsPanel
+        open={showSettings}
+        onClose={() => setShowSettings(false)}
+        onRuntimeSaved={handleRuntimeSaved}
+      />
+    </div>
+  )
+}

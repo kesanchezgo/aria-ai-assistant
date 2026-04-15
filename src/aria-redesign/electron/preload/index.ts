@@ -13,6 +13,19 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
   getRuntimeConfig: () => ipcRenderer.invoke('aria:get-runtime-config'),
   loadSessionBundle: (bundlePath?: string) =>
     ipcRenderer.invoke('aria:load-session-bundle', bundlePath),
+  saveRuntimeConfig: (payload: {
+    api?: Record<string, unknown>
+    audio?: Record<string, unknown>
+    transcription?: Record<string, unknown>
+    overlay?: Record<string, unknown>
+    sessionHealth?: Record<string, unknown>
+  }) => ipcRenderer.invoke('aria:save-runtime-config', payload),
+  probeApi: (payload?: {
+    api?: Record<string, unknown>
+  }) => ipcRenderer.invoke('aria:probe-api', payload),
+  probeTranscription: (payload?: {
+    transcription?: Record<string, unknown>
+  }) => ipcRenderer.invoke('aria:probe-transcription', payload),
   apiRequest: (payload: {
     route: string
     method: string

@@ -8,6 +8,16 @@ export interface AudioRuntimeOptions {
   targetSource: 'SystemLoopback' | 'Microphone'
 }
 
+export interface OverlayRuntimeOptions {
+  opacity: number
+  messageFontSize: number
+  maxMessages: number
+  enableAnimations: boolean
+  enableRoleColors: boolean
+  showWaitingIndicator: boolean
+  dockSide: 'Right' | 'Left'
+}
+
 export interface TranscriptionRuntimeOptions {
   enabled: boolean
   engine: 'WhisperLocal' | 'OpenAiCompatible'
@@ -21,6 +31,13 @@ export interface TranscriptionRuntimeOptions {
   language: string
   prompt: string
   timeoutSeconds: number
+}
+
+export interface SessionHealthRuntimeOptions {
+  warnBeforeSeconds: number
+  checkIntervalSeconds: number
+  minHealthySecondsLeft: number
+  autoRecover: boolean
 }
 
 export const DEFAULT_AUDIO_RUNTIME_OPTIONS: AudioRuntimeOptions = {
@@ -46,10 +63,56 @@ export const DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS: TranscriptionRuntimeOptions 
   timeoutSeconds: 40,
 }
 
+export const DEFAULT_OVERLAY_RUNTIME_OPTIONS: OverlayRuntimeOptions = {
+  opacity: 0.9,
+  messageFontSize: 17,
+  maxMessages: 12,
+  enableAnimations: true,
+  enableRoleColors: true,
+  showWaitingIndicator: true,
+  dockSide: 'Right',
+}
+
+export const DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS: SessionHealthRuntimeOptions = {
+  warnBeforeSeconds: 900,
+  checkIntervalSeconds: 45,
+  minHealthySecondsLeft: 120,
+  autoRecover: true,
+}
+
+export interface RuntimeConfigUpdatePayload {
+  api?: Partial<ApiRuntimeConfig>
+  audio?: Partial<AudioRuntimeOptions>
+  transcription?: Partial<TranscriptionRuntimeOptions>
+  overlay?: Partial<OverlayRuntimeOptions>
+  sessionHealth?: Partial<SessionHealthRuntimeOptions>
+}
+
+export interface RuntimeConfigSaveResult {
+  ok: boolean
+  settingsPath?: string | null
+  error?: string
+}
+
+export interface RuntimeApiProbeResult {
+  ok: boolean
+  statusCode?: number
+  activeSessions?: number
+  error?: string
+}
+
+export interface RuntimeTranscriptionProbeResult {
+  ok: boolean
+  engine?: string
+  error?: string
+}
+
 interface RuntimeBridgePayload {
   api?: Partial<ApiRuntimeConfig>
   audio?: Partial<AudioRuntimeOptions>
   transcription?: Partial<TranscriptionRuntimeOptions>
+  overlay?: Partial<OverlayRuntimeOptions>
+  sessionHealth?: Partial<SessionHealthRuntimeOptions>
   settingsPath?: string
 }
 
@@ -68,6 +131,15 @@ interface AriaDesktopBridge {
     error?: string
   }>
   transcribeAudio: (waveBytes: Uint8Array) => Promise<{ text?: string; engine?: string } | null>
+  saveRuntimeConfig?: (
+    payload: RuntimeConfigUpdatePayload,
+  ) => Promise<RuntimeConfigSaveResult>
+  probeApi?: (
+    payload?: { api?: Partial<ApiRuntimeConfig> },
+  ) => Promise<RuntimeApiProbeResult>
+  probeTranscription?: (
+    payload?: { transcription?: Partial<TranscriptionRuntimeOptions> },
+  ) => Promise<RuntimeTranscriptionProbeResult>
 }
 
 declare global {
@@ -80,6 +152,8 @@ export interface RuntimeConfigResult {
   config: ApiRuntimeConfig
   audio: AudioRuntimeOptions
   transcription: TranscriptionRuntimeOptions
+  overlay: OverlayRuntimeOptions
+  sessionHealth: SessionHealthRuntimeOptions
   settingsPath?: string
 }
 
@@ -99,6 +173,8 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfigResult> => {
       }),
       audio: DEFAULT_AUDIO_RUNTIME_OPTIONS,
       transcription: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
+      overlay: DEFAULT_OVERLAY_RUNTIME_OPTIONS,
+      sessionHealth: DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS,
     }
   }
 
@@ -112,6 +188,8 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfigResult> => {
       }),
       audio: normalizeAudioRuntimeOptions(payload.audio),
       transcription: normalizeTranscriptionRuntimeOptions(payload.transcription),
+      overlay: normalizeOverlayRuntimeOptions(payload.overlay),
+      sessionHealth: normalizeSessionHealthRuntimeOptions(payload.sessionHealth),
       settingsPath: payload.settingsPath,
     }
   } catch {
@@ -122,6 +200,8 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfigResult> => {
       }),
       audio: DEFAULT_AUDIO_RUNTIME_OPTIONS,
       transcription: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
+      overlay: DEFAULT_OVERLAY_RUNTIME_OPTIONS,
+      sessionHealth: DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS,
     }
   }
 }
@@ -148,6 +228,102 @@ export const transcribeWaveBytes = async (waveBytes: Uint8Array) => {
     return result?.text?.trim() ?? ''
   } catch {
     return ''
+  }
+}
+
+export const saveRuntimeConfig = async (
+  payload: RuntimeConfigUpdatePayload,
+): Promise<RuntimeConfigSaveResult> => {
+  if (!window.ariaDesktop?.saveRuntimeConfig) {
+    return {
+      ok: false,
+      error: 'Guardar configuracion requiere runtime desktop.',
+    }
+  }
+
+  try {
+    return await window.ariaDesktop.saveRuntimeConfig(payload)
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
+export const probeRuntimeApi = async (
+  api?: Partial<ApiRuntimeConfig>,
+): Promise<RuntimeApiProbeResult> => {
+  if (window.ariaDesktop?.probeApi) {
+    try {
+      return await window.ariaDesktop.probeApi({ api })
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
+  const runtimeConfig = normalizeApiRuntimeConfig({
+    ...DEFAULT_API_RUNTIME_CONFIG,
+    ...api,
+  })
+
+  const healthResult = await fetchJsonWithTimeout(
+    new URL('health', runtimeConfig.baseUrl).toString(),
+    runtimeConfig.timeoutSeconds,
+  )
+
+  if (!healthResult.ok) {
+    return {
+      ok: false,
+      statusCode: healthResult.statusCode,
+      error: healthResult.error,
+    }
+  }
+
+  const sessionsResult = await fetchJsonWithTimeout(
+    new URL('sessions', runtimeConfig.baseUrl).toString(),
+    runtimeConfig.timeoutSeconds,
+  )
+
+  let activeSessions = 0
+  if (sessionsResult.ok && sessionsResult.payload && typeof sessionsResult.payload === 'object') {
+    const payload = sessionsResult.payload as Record<string, unknown>
+    const sessionsValue = payload.sessions
+    if (Array.isArray(sessionsValue)) {
+      activeSessions = sessionsValue.length
+    } else {
+      const count = Number(payload.count)
+      activeSessions = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0
+    }
+  }
+
+  return {
+    ok: true,
+    statusCode: healthResult.statusCode,
+    activeSessions,
+  }
+}
+
+export const probeRuntimeTranscription = async (
+  transcription?: Partial<TranscriptionRuntimeOptions>,
+): Promise<RuntimeTranscriptionProbeResult> => {
+  if (!window.ariaDesktop?.probeTranscription) {
+    return {
+      ok: false,
+      error: 'Prueba STT disponible solo en runtime desktop.',
+    }
+  }
+
+  try {
+    return await window.ariaDesktop.probeTranscription({ transcription })
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    }
   }
 }
 
@@ -181,6 +357,108 @@ const normalizeTranscriptionRuntimeOptions = (
     language: raw?.language?.trim() || DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.language,
     prompt: raw?.prompt?.trim() || DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.prompt,
     timeoutSeconds: Math.max(5, Number(raw?.timeoutSeconds) || DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.timeoutSeconds),
+  }
+}
+
+const normalizeOverlayRuntimeOptions = (
+  raw: Partial<OverlayRuntimeOptions> | undefined,
+): OverlayRuntimeOptions => {
+  return {
+    opacity: clampNumber(raw?.opacity, DEFAULT_OVERLAY_RUNTIME_OPTIONS.opacity, 0.3, 1),
+    messageFontSize: clampNumber(
+      raw?.messageFontSize,
+      DEFAULT_OVERLAY_RUNTIME_OPTIONS.messageFontSize,
+      10,
+      24,
+    ),
+    maxMessages: Math.max(
+      1,
+      Math.trunc(Number(raw?.maxMessages) || DEFAULT_OVERLAY_RUNTIME_OPTIONS.maxMessages),
+    ),
+    enableAnimations: raw?.enableAnimations ?? DEFAULT_OVERLAY_RUNTIME_OPTIONS.enableAnimations,
+    enableRoleColors: raw?.enableRoleColors ?? DEFAULT_OVERLAY_RUNTIME_OPTIONS.enableRoleColors,
+    showWaitingIndicator:
+      raw?.showWaitingIndicator ?? DEFAULT_OVERLAY_RUNTIME_OPTIONS.showWaitingIndicator,
+    dockSide: raw?.dockSide === 'Left' ? 'Left' : 'Right',
+  }
+}
+
+const normalizeSessionHealthRuntimeOptions = (
+  raw: Partial<SessionHealthRuntimeOptions> | undefined,
+): SessionHealthRuntimeOptions => {
+  return {
+    warnBeforeSeconds: Math.max(
+      30,
+      Math.trunc(Number(raw?.warnBeforeSeconds) || DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS.warnBeforeSeconds),
+    ),
+    checkIntervalSeconds: Math.max(
+      15,
+      Math.trunc(Number(raw?.checkIntervalSeconds) || DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS.checkIntervalSeconds),
+    ),
+    minHealthySecondsLeft: Math.max(
+      15,
+      Math.trunc(Number(raw?.minHealthySecondsLeft) || DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS.minHealthySecondsLeft),
+    ),
+    autoRecover: raw?.autoRecover ?? DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS.autoRecover,
+  }
+}
+
+const clampNumber = (
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+) => {
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) {
+    return fallback
+  }
+
+  return Math.max(min, Math.min(max, parsed))
+}
+
+const fetchJsonWithTimeout = async (url: string, timeoutSeconds: number) => {
+  const controller = new AbortController()
+  const timeout = window.setTimeout(() => {
+    controller.abort(new Error(`Timeout de ${timeoutSeconds}s`))
+  }, Math.max(1, timeoutSeconds) * 1000)
+
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      signal: controller.signal,
+    })
+
+    const text = await response.text()
+    if (!response.ok) {
+      return {
+        ok: false,
+        statusCode: response.status,
+        error: text || `HTTP ${response.status}`,
+      }
+    }
+
+    try {
+      return {
+        ok: true,
+        statusCode: response.status,
+        payload: text ? (JSON.parse(text) as unknown) : null,
+      }
+    } catch {
+      return {
+        ok: true,
+        statusCode: response.status,
+        payload: null,
+      }
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      statusCode: 0,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  } finally {
+    window.clearTimeout(timeout)
   }
 }
 
