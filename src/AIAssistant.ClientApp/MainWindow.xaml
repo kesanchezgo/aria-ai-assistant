@@ -1,0 +1,235 @@
+﻿<Window x:Class="AIAssistant.ClientApp.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d"
+        Title="AI Assistant Cloud"
+        Height="760"
+        Width="980"
+    WindowStartupLocation="CenterScreen"
+        MinHeight="620"
+        MinWidth="900">
+    <Window.InputBindings>
+        <KeyBinding Modifiers="Control+Shift" Key="O" Command="{Binding ToggleOverlayCommand}" />
+        <KeyBinding Modifiers="Control+Shift" Key="L" Command="{Binding ClearHistoryCommand}" />
+    </Window.InputBindings>
+
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row="0"
+                Padding="12"
+                CornerRadius="10"
+            BorderBrush="{DynamicResource Brush.Border}"
+                BorderThickness="1"
+            Background="{DynamicResource Brush.Surface}"
+                Margin="0,0,0,12">
+            <StackPanel>
+                <TextBlock FontSize="18"
+                           FontWeight="SemiBold"
+                           Text="Asistente Cloud-First" />
+                <TextBlock Margin="0,6,0,0"
+                           TextWrapping="Wrap"
+                           Text="Estado API:"
+                           FontWeight="SemiBold" />
+                <TextBlock Text="{Binding ApiStatus}" />
+                <TextBlock Margin="0,6,0,0"
+                           Text="{Binding SessionId, StringFormat=Sesion: {0}}" />
+                <TextBlock Text="{Binding ConversationId, StringFormat=Conversacion: {0}}" />
+                <TextBlock Margin="0,4,0,0"
+                           Text="{Binding WatchdogStatus}" />
+                <TextBlock Margin="0,2,0,0"
+                           TextWrapping="Wrap"
+                           Text="{Binding LatencySummary}" />
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="1"
+                Padding="12"
+                CornerRadius="10"
+            BorderBrush="{DynamicResource Brush.Border}"
+                BorderThickness="1"
+            Background="{DynamicResource Brush.Surface}"
+                Margin="0,0,0,12">
+            <StackPanel>
+                <WrapPanel VerticalAlignment="Center">
+                    <TextBlock Text="Perfil activo:" VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <ComboBox Width="280"
+                              ItemsSource="{Binding ModeOptions}"
+                              DisplayMemberPath="Label"
+                              SelectedValuePath="Mode"
+                              SelectedValue="{Binding SelectedMode, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    <Button Margin="10,0,0,0"
+                            Padding="12,6"
+                            Content="Reiniciar sesion"
+                            Command="{Binding InitializeCommand}" />
+                        <Button Margin="8,0,0,0"
+                            Padding="12,6"
+                            Content="Configuracion"
+                            Click="OnOpenSettingsClick" />
+                </WrapPanel>
+                <TextBlock Margin="0,8,0,0"
+                           TextWrapping="Wrap"
+                           Foreground="{DynamicResource Brush.TextSecondary}"
+                           Text="{Binding ActiveToneSummary}" />
+
+                <WrapPanel Margin="0,10,0,0" VerticalAlignment="Center">
+                    <CheckBox Content="Capturar microfono"
+                          IsChecked="{Binding UseMicrophoneCapture, Mode=TwoWay}" />
+                    <Button Margin="12,0,0,0"
+                        Padding="12,6"
+                        Content="Iniciar escucha"
+                        Command="{Binding StartListeningCommand}" />
+                    <Button Margin="8,0,0,0"
+                        Padding="12,6"
+                        Content="Detener"
+                        Command="{Binding StopListeningCommand}" />
+                    <TextBlock Margin="12,0,0,0"
+                           VerticalAlignment="Center"
+                           FontWeight="SemiBold"
+                           Text="{Binding ListeningStatus}" />
+                </WrapPanel>
+
+                <WrapPanel Margin="0,10,0,0" VerticalAlignment="Center">
+                    <Button Padding="12,6"
+                            Content="Mostrar/Ocultar overlay"
+                            Command="{Binding ToggleOverlayCommand}" />
+                    <Button Margin="8,0,0,0"
+                            Padding="12,6"
+                            Content="Limpiar historial"
+                            Command="{Binding ClearHistoryCommand}" />
+                    <TextBlock Margin="12,0,0,0"
+                               VerticalAlignment="Center"
+                               FontWeight="SemiBold"
+                               Text="{Binding OverlayStatus}" />
+                </WrapPanel>
+
+                    <WrapPanel Margin="0,10,0,0" VerticalAlignment="Center">
+                        <Button Padding="12,6"
+                            Content="Exportar metricas JSON"
+                            Command="{Binding ExportMetricsJsonCommand}" />
+                        <Button Margin="8,0,0,0"
+                            Padding="12,6"
+                            Content="Exportar metricas CSV"
+                            Command="{Binding ExportMetricsCsvCommand}" />
+                        <TextBlock Margin="12,0,0,0"
+                               VerticalAlignment="Center"
+                               Text="{Binding LastExportPath, StringFormat=Ultima exportacion: {0}}" />
+                    </WrapPanel>
+
+                <TextBlock Margin="0,8,0,0"
+                           Foreground="{DynamicResource Brush.TextMuted}"
+                           TextWrapping="Wrap"
+                           Text="Atajos globales: Ctrl+Shift+O (overlay), Ctrl+Shift+S (iniciar/detener escucha)." />
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="2"
+                Padding="10"
+                CornerRadius="10"
+            BorderBrush="{DynamicResource Brush.Border}"
+                BorderThickness="1"
+            Background="{DynamicResource Brush.SurfaceMuted}"
+                Margin="0,0,0,12">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <ListBox Grid.Row="0" ItemsSource="{Binding Messages}" BorderThickness="0" Background="Transparent">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Border Padding="10"
+                                    Margin="0,0,0,8"
+                                    BorderBrush="{DynamicResource Brush.Border}"
+                                    BorderThickness="1"
+                                    CornerRadius="8">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Background" Value="{DynamicResource Brush.Surface}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Highlight}" Value="True">
+                                                <Setter Property="Background" Value="{DynamicResource Brush.HighlightSurface}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+
+                                <StackPanel>
+                                    <TextBlock FontWeight="Bold"
+                                               Text="{Binding Role}" />
+                                    <TextBlock Margin="0,2,0,0"
+                                               TextWrapping="Wrap"
+                                               Text="{Binding Text}" />
+                                    <TextBlock Margin="0,6,0,0"
+                                               HorizontalAlignment="Right"
+                                               Foreground="{DynamicResource Brush.TextMuted}"
+                                               FontSize="11"
+                                               Text="{Binding Timestamp, StringFormat={}{0:HH:mm:ss}}" />
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+
+                <Expander Grid.Row="1"
+                          Header="{Binding LatencySampleCount, StringFormat=Diagnostico de latencia ({0} muestras)}"
+                          Margin="0,8,0,0"
+                          IsExpanded="False">
+                    <DataGrid ItemsSource="{Binding RecentLatencies}"
+                              AutoGenerateColumns="False"
+                              CanUserAddRows="False"
+                              IsReadOnly="True"
+                              HeadersVisibility="Column"
+                              MinHeight="160"
+                              MaxHeight="220">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Hora" Binding="{Binding CapturedAt, StringFormat=HH:mm:ss}" Width="90" />
+                            <DataGridTextColumn Header="Origen" Binding="{Binding Source}" Width="90" />
+                            <DataGridTextColumn Header="STT ms" Binding="{Binding SttMs, StringFormat={}{0:0}}" Width="85" />
+                            <DataGridTextColumn Header="API ms" Binding="{Binding ApiMs, StringFormat={}{0:0}}" Width="85" />
+                            <DataGridTextColumn Header="Render ms" Binding="{Binding RenderMs, StringFormat={}{0:0}}" Width="95" />
+                            <DataGridTextColumn Header="Total ms" Binding="{Binding TotalMs, StringFormat={}{0:0}}" Width="90" />
+                            <DataGridTextColumn Header="Turno audio ms" Binding="{Binding AudioTurnMs}" Width="120" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Expander>
+            </Grid>
+        </Border>
+
+        <Border Grid.Row="3"
+                Padding="12"
+                CornerRadius="10"
+            BorderBrush="{DynamicResource Brush.Border}"
+                BorderThickness="1"
+            Background="{DynamicResource Brush.Surface}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBox Grid.Column="0"
+                         MinHeight="96"
+                         Margin="0,0,12,0"
+                         VerticalScrollBarVisibility="Auto"
+                         TextWrapping="Wrap"
+                         AcceptsReturn="True"
+                         Text="{Binding InputText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+
+                <Button Grid.Column="1"
+                        MinWidth="130"
+                        Padding="16,10"
+                        Content="Enviar turno"
+                        Command="{Binding SendTurnCommand}" />
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

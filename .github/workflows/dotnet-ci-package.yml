@@ -1,0 +1,83 @@
+name: dotnet-ci-package
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_integration:
+        description: Run integration smoke tests against a real API
+        required: false
+        default: "false"
+      api_base_url:
+        description: API base URL used by integration tests
+        required: false
+        default: "http://127.0.0.1:8010/"
+      run_streaming:
+        description: Run streaming smoke test
+        required: false
+        default: "false"
+
+jobs:
+  build_test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore
+        run: dotnet restore AIAssistant.sln
+
+      - name: Build
+        run: dotnet build AIAssistant.sln --configuration Release --no-restore
+
+      - name: Unit tests
+        run: dotnet test tests/AIAssistant.Tests/AIAssistant.Tests.csproj --configuration Release --no-build --filter "Category!=Integration"
+
+      - name: Integration smoke tests (optional)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_integration == 'true' }}
+        env:
+          AI_ASSISTANT_RUN_INTEGRATION_TESTS: "true"
+          AI_ASSISTANT_RUN_STREAMING_TESTS: ${{ inputs.run_streaming }}
+          AI_ASSISTANT_API_BASE_URL: ${{ inputs.api_base_url }}
+        run: dotnet test tests/AIAssistant.Tests/AIAssistant.Tests.csproj --configuration Release --no-build --filter "Category=Integration"
+
+  package_windows:
+    needs: build_test
+    runs-on: windows-latest
+    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Publish win-x64
+        run: >-
+          dotnet publish src/AIAssistant.ClientApp/AIAssistant.ClientApp.csproj
+          --configuration Release
+          --framework net8.0-windows
+          --runtime win-x64
+          --self-contained false
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          --output artifacts/win-x64
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AIAssistant-win-x64
+          path: artifacts/win-x64

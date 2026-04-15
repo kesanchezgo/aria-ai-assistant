@@ -1,0 +1,341 @@
+<Window x:Class="AIAssistant.ClientApp.AppSettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Configuracion"
+        Height="760"
+        Width="860"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResize"
+        MinWidth="760"
+        MinHeight="640">
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Grid.Background>
+                <SolidColorBrush Color="Transparent" />
+            </Grid.Background>
+
+            <StackPanel Grid.Row="0">
+                <TextBlock FontSize="18" FontWeight="SemiBold" Text="Configuracion de la app" />
+                <TextBlock Margin="0,6,0,0"
+                           TextWrapping="Wrap"
+                           Foreground="{DynamicResource Brush.TextSecondary}"
+                           Text="Todo se configura desde aqui, sin editar JSON a mano." />
+                <TextBlock Margin="0,2,0,12"
+                           TextWrapping="Wrap"
+                           Foreground="{DynamicResource Brush.TextMuted}"
+                           Text="Tema y overlay se aplican al guardar. API, STT y audio se aplican completamente al reiniciar." />
+            </StackPanel>
+
+            <TabControl Grid.Row="1">
+                <TabItem Header="Apariencia">
+                    <Grid Margin="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="230" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Tema" />
+                        <ComboBox Grid.Row="0" Grid.Column="1"
+                                  Margin="0,4"
+                                  x:Name="ThemeModeComboBox"
+                                  SelectedValue="{Binding AppearanceTheme, UpdateSourceTrigger=PropertyChanged}"
+                                  SelectionChanged="OnThemeSelectionChanged"
+                                  SelectedValuePath="Tag">
+                            <ComboBoxItem Content="Sistema (automatico)" Tag="System" />
+                            <ComboBoxItem Content="Claro" Tag="Light" />
+                            <ComboBoxItem Content="Oscuro" Tag="Dark" />
+                        </ComboBox>
+
+                        <TextBlock Grid.Row="1" Grid.Column="1"
+                                   Margin="0,6,0,0"
+                                   Foreground="{DynamicResource Brush.TextMuted}"
+                                   TextWrapping="Wrap"
+                                   Text="Sistema usa la preferencia de Windows. Claro/Oscuro fuerzan el tema." />
+                    </Grid>
+                </TabItem>
+
+                <TabItem Header="API">
+                    <Grid Margin="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="230" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Base URL" />
+                        <TextBox Grid.Row="0" Grid.Column="1" Margin="0,4" Text="{Binding ApiBaseUrl, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Timeout (segundos)" />
+                        <TextBox Grid.Row="1" Grid.Column="1" Margin="0,4" Text="{Binding ApiTimeoutSeconds, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Retry count" />
+                        <TextBox Grid.Row="2" Grid.Column="1" Margin="0,4" Text="{Binding ApiRetryCount, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="3" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Backoff inicial (ms)" />
+                        <TextBox Grid.Row="3" Grid.Column="1" Margin="0,4" Text="{Binding ApiInitialBackoffMs, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="4" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Streaming endpoint template" />
+                        <TextBox Grid.Row="4" Grid.Column="1" Margin="0,4" Text="{Binding ApiStreamEndpointTemplate, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <CheckBox Grid.Row="5" Grid.Column="1"
+                                  Margin="0,8,0,4"
+                                  Content="Habilitar streaming"
+                                  IsChecked="{Binding ApiEnableStreaming}" />
+
+                        <CheckBox Grid.Row="6" Grid.Column="1"
+                                  Margin="0,2,0,4"
+                                  Content="Auto-importar bundle si sessions = 0"
+                                  IsChecked="{Binding ApiAutoImportBundleOnEmptySessions}" />
+
+                        <TextBlock Grid.Row="7" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Session bundle path (JSON)" />
+                        <TextBox Grid.Row="7" Grid.Column="1" Margin="0,4" Text="{Binding ApiSessionBundlePath, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <CheckBox Grid.Row="8" Grid.Column="1"
+                                  Margin="0,2,0,4"
+                                  Content="Import strict_check"
+                                  IsChecked="{Binding ApiSessionImportStrictCheck}" />
+
+                        <TextBlock Grid.Row="9" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Bootstrap capture file" />
+                        <TextBox Grid.Row="9" Grid.Column="1" Margin="0,4" Text="{Binding ApiBootstrapCaptureFile, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <StackPanel Grid.Row="10" Grid.Column="1" Orientation="Horizontal" Margin="0,10,0,0">
+                            <Button x:Name="TestApiButton"
+                                    Width="190"
+                                    Height="32"
+                                    Content="Probar API + sesiones"
+                                    Click="OnTestApiConnectionClick" />
+                            <TextBlock x:Name="ApiConnectionStatusText"
+                                       Margin="12,0,0,0"
+                                       VerticalAlignment="Center"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                </TabItem>
+
+                <TabItem Header="Transcripcion (STT)">
+                    <Grid Margin="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="230" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <CheckBox Grid.Row="0" Grid.Column="1"
+                                  Margin="0,6,0,6"
+                                  Content="Habilitar STT"
+                                  IsChecked="{Binding TranscriptionEnabled}" />
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Motor STT" />
+                        <ComboBox Grid.Row="1" Grid.Column="1"
+                                  Margin="0,4"
+                                  SelectedValue="{Binding TranscriptionEngine, UpdateSourceTrigger=PropertyChanged}"
+                                  SelectedValuePath="Tag">
+                            <ComboBoxItem Content="Whisper local CPU (recomendado)" Tag="WhisperLocal" />
+                            <ComboBoxItem Content="OpenAI-compatible API" Tag="OpenAiCompatible" />
+                        </ComboBox>
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Whisper executable path" />
+                        <TextBox Grid.Row="2" Grid.Column="1" Margin="0,4" Text="{Binding TranscriptionWhisperExecutablePath, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="3" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Whisper model path" />
+                        <TextBox Grid.Row="3" Grid.Column="1" Margin="0,4" Text="{Binding TranscriptionWhisperModelPath, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="4" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Whisper threads (CPU)" />
+                        <TextBox Grid.Row="4" Grid.Column="1" Margin="0,4" Text="{Binding TranscriptionWhisperThreads, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="5" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Base URL (solo API)" />
+                        <TextBox Grid.Row="5" Grid.Column="1" Margin="0,4" Text="{Binding TranscriptionBaseUrl, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="6" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Endpoint (solo API)" />
+                        <TextBox Grid.Row="6" Grid.Column="1" Margin="0,4" Text="{Binding TranscriptionEndpoint, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="7" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="API key (solo API)" />
+                        <TextBox Grid.Row="7" Grid.Column="1" Margin="0,4" Text="{Binding TranscriptionApiKey, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="8" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Modelo (solo API)" />
+                        <TextBox Grid.Row="8" Grid.Column="1" Margin="0,4" Text="{Binding TranscriptionModel, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="9" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Idioma" />
+                        <TextBox Grid.Row="9" Grid.Column="1" Margin="0,4" Text="{Binding TranscriptionLanguage, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="10" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Prompt" />
+                        <TextBox Grid.Row="10" Grid.Column="1" Margin="0,4" Text="{Binding TranscriptionPrompt, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="11" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Timeout (segundos)" />
+                        <TextBox Grid.Row="11" Grid.Column="1" Margin="0,4" Text="{Binding TranscriptionTimeoutSeconds, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <StackPanel Grid.Row="12" Grid.Column="1" Orientation="Horizontal" Margin="0,10,0,0">
+                            <Button x:Name="TestLocalSttButton"
+                                Width="190"
+                                Height="32"
+                                Content="Probar STT local"
+                                Click="OnTestLocalSttClick" />
+                            <TextBlock x:Name="LocalSttStatusText"
+                                   Margin="12,0,0,0"
+                                   VerticalAlignment="Center"
+                                   TextWrapping="Wrap" />
+                        </StackPanel>
+
+                        <TextBlock Grid.Row="13" Grid.Column="1"
+                                   Margin="0,8,0,0"
+                                   Foreground="{DynamicResource Brush.TextMuted}"
+                                   TextWrapping="Wrap"
+                                   Text="Whisper local usa CPU/RAM y evita costo por token. Usa modelo small para balancear velocidad y precision en espanol." />
+                    </Grid>
+                </TabItem>
+
+                <TabItem Header="Audio">
+                    <Grid Margin="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="230" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Silence to close (ms)" />
+                        <TextBox Grid.Row="0" Grid.Column="1" Margin="0,4" Text="{Binding AudioSilenceToCloseMs, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Max turn (segundos)" />
+                        <TextBox Grid.Row="1" Grid.Column="1" Margin="0,4" Text="{Binding AudioMaxTurnSeconds, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Speech dB threshold" />
+                        <TextBox Grid.Row="2" Grid.Column="1" Margin="0,4" Text="{Binding AudioSpeechDbThreshold, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="3" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Min turn duration (ms)" />
+                        <TextBox Grid.Row="3" Grid.Column="1" Margin="0,4" Text="{Binding AudioMinTurnDurationMs, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="4" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Target source" />
+                        <ComboBox Grid.Row="4" Grid.Column="1"
+                                  Margin="0,4"
+                                  SelectedValue="{Binding AudioTargetSource, UpdateSourceTrigger=PropertyChanged}"
+                                  SelectedValuePath="Tag">
+                            <ComboBoxItem Content="SystemLoopback" Tag="SystemLoopback" />
+                            <ComboBoxItem Content="Microphone" Tag="Microphone" />
+                        </ComboBox>
+
+                        <TextBlock Grid.Row="5" Grid.Column="1"
+                                   Margin="0,6,0,0"
+                                   Foreground="{DynamicResource Brush.TextMuted}"
+                                   TextWrapping="Wrap"
+                                   Text="SystemLoopback captura todo lo que suena en el PC, incluyendo videos, anuncios y subtitulos leidos por audio. Si solo quieres tu voz, usa Microphone y deja activado 'Capturar microfono' en la ventana principal." />
+                    </Grid>
+                </TabItem>
+
+                <TabItem Header="Overlay">
+                    <Grid Margin="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="230" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Opacidad (%)" />
+                        <TextBox Grid.Row="0" Grid.Column="1" Margin="0,4" Text="{Binding OverlayOpacityPercent, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Tamano texto mensajes" />
+                        <TextBox Grid.Row="1" Grid.Column="1" Margin="0,4" Text="{Binding OverlayMessageFontSize, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Mensajes maximos" />
+                        <TextBox Grid.Row="2" Grid.Column="1" Margin="0,4" Text="{Binding OverlayMaxMessages, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Grid.Row="3" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Anclaje lateral" />
+                        <ComboBox Grid.Row="3" Grid.Column="1"
+                                  Margin="0,4"
+                                  SelectedValue="{Binding OverlayDockSide, UpdateSourceTrigger=PropertyChanged}"
+                                  SelectedValuePath="Tag">
+                            <ComboBoxItem Content="Derecha (default)" Tag="Right" />
+                            <ComboBoxItem Content="Izquierda" Tag="Left" />
+                        </ComboBox>
+
+                        <CheckBox Grid.Row="4" Grid.Column="1"
+                                  Margin="0,6,0,4"
+                                  Content="Animar mensajes (de abajo hacia arriba)"
+                                  IsChecked="{Binding OverlayEnableAnimations}" />
+
+                        <CheckBox Grid.Row="5" Grid.Column="1"
+                                  Margin="0,2,0,4"
+                                  Content="Diferenciar mensajes por color de rol"
+                                  IsChecked="{Binding OverlayEnableRoleColors}" />
+
+                        <CheckBox Grid.Row="6" Grid.Column="1"
+                                  Margin="0,2,0,4"
+                                  Content="Mostrar indicador de espera (puntitos)"
+                                  IsChecked="{Binding OverlayShowWaitingIndicator}" />
+
+                        <TextBlock Grid.Row="7" Grid.Column="1"
+                                   Margin="0,8,0,0"
+                                   Foreground="{DynamicResource Brush.TextMuted}"
+                                   TextWrapping="Wrap"
+                                   Text="El overlay ocupa todo el alto y se redimensiona horizontalmente desde el borde interno." />
+                    </Grid>
+                </TabItem>
+            </TabControl>
+        </Grid>
+
+        <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button Width="170" Height="34" Margin="0,0,8,0" Content="Restaurar defaults" Click="OnResetDefaultsClick" />
+            <Button Width="120" Height="34" Margin="0,0,8,0" Content="Cancelar" IsCancel="True" />
+            <Button Width="160" Height="34" Content="Guardar cambios" Click="OnSaveClick" IsDefault="True" />
+        </StackPanel>
+    </Grid>
+</Window>

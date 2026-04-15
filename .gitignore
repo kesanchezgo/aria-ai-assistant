@@ -1,0 +1,50 @@
+# Build outputs
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+artifacts/
+TestResults/
+
+# IDE/editor
+.vs/
+.vscode/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Rider / ReSharper
+.idea/
+_ReSharper*/
+*.DotSettings.user
+
+# Logs and caches
+*.cache
+*.log
+*.tmp
+*.temp
+
+# NuGet
+packages/
+*.nupkg
+*.snupkg
+
+# Local runtime folders (repo specific)
+.local/
+.tmp/
+
+# Runtime/transient files
+capture.ndjson
+
+# Local app settings variants with secrets (keep appsettings.json tracked)
+appsettings.Local.json
+appsettings.Development.local.json
+
+# OS files
+.DS_Store
+Thumbs.db
