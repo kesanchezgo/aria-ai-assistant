@@ -27,23 +27,3 @@ public sealed class ApiIntegrationFactAttribute : FactAttribute
             || string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase);
     }
 }
-
-[AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
-public sealed class ApiStreamingFactAttribute : FactAttribute
-{
-    public const string RunStreamingEnv = "AI_ASSISTANT_RUN_STREAMING_TESTS";
-
-    public ApiStreamingFactAttribute()
-    {
-        if (!ApiIntegrationFactAttribute.IsEnabled(Environment.GetEnvironmentVariable(ApiIntegrationFactAttribute.RunIntegrationEnv)))
-        {
-            Skip = $"Set {ApiIntegrationFactAttribute.RunIntegrationEnv}=true to enable integration tests.";
-            return;
-        }
-
-        if (!ApiIntegrationFactAttribute.IsEnabled(Environment.GetEnvironmentVariable(RunStreamingEnv)))
-        {
-            Skip = $"Set {RunStreamingEnv}=true to enable the streaming smoke test.";
-        }
-    }
-}

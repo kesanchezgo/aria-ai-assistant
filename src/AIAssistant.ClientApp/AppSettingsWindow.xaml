@@ -103,31 +103,23 @@
                         <TextBlock Grid.Row="3" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Backoff inicial (ms)" />
                         <TextBox Grid.Row="3" Grid.Column="1" Margin="0,4" Text="{Binding ApiInitialBackoffMs, UpdateSourceTrigger=PropertyChanged}" />
 
-                        <TextBlock Grid.Row="4" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Streaming endpoint template" />
-                        <TextBox Grid.Row="4" Grid.Column="1" Margin="0,4" Text="{Binding ApiStreamEndpointTemplate, UpdateSourceTrigger=PropertyChanged}" />
-
-                        <CheckBox Grid.Row="5" Grid.Column="1"
-                                  Margin="0,8,0,4"
-                                  Content="Habilitar streaming"
-                                  IsChecked="{Binding ApiEnableStreaming}" />
-
-                        <CheckBox Grid.Row="6" Grid.Column="1"
+                        <CheckBox Grid.Row="4" Grid.Column="1"
                                   Margin="0,2,0,4"
                                   Content="Auto-importar bundle si sessions = 0"
                                   IsChecked="{Binding ApiAutoImportBundleOnEmptySessions}" />
 
-                        <TextBlock Grid.Row="7" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Session bundle path (JSON)" />
-                        <TextBox Grid.Row="7" Grid.Column="1" Margin="0,4" Text="{Binding ApiSessionBundlePath, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBlock Grid.Row="5" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Session bundle path (JSON)" />
+                        <TextBox Grid.Row="5" Grid.Column="1" Margin="0,4" Text="{Binding ApiSessionBundlePath, UpdateSourceTrigger=PropertyChanged}" />
 
-                        <CheckBox Grid.Row="8" Grid.Column="1"
+                        <CheckBox Grid.Row="6" Grid.Column="1"
                                   Margin="0,2,0,4"
                                   Content="Import strict_check"
                                   IsChecked="{Binding ApiSessionImportStrictCheck}" />
 
-                        <TextBlock Grid.Row="9" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Bootstrap capture file" />
-                        <TextBox Grid.Row="9" Grid.Column="1" Margin="0,4" Text="{Binding ApiBootstrapCaptureFile, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBlock Grid.Row="7" Grid.Column="0" Margin="0,4,8,4" VerticalAlignment="Center" Text="Bootstrap capture file" />
+                        <TextBox Grid.Row="7" Grid.Column="1" Margin="0,4" Text="{Binding ApiBootstrapCaptureFile, UpdateSourceTrigger=PropertyChanged}" />
 
-                        <StackPanel Grid.Row="10" Grid.Column="1" Orientation="Horizontal" Margin="0,10,0,0">
+                        <StackPanel Grid.Row="8" Grid.Column="1" Orientation="Horizontal" Margin="0,10,0,0">
                             <Button x:Name="TestApiButton"
                                     Width="190"
                                     Height="32"

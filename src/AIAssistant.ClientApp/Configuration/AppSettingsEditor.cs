@@ -32,8 +32,6 @@ public sealed class AppSettingsEditor : IAppSettingsEditor
             ApiTimeoutSeconds = ReadInt(root, "Api", "TimeoutSeconds", 20),
             ApiRetryCount = ReadInt(root, "Api", "RetryCount", 2),
             ApiInitialBackoffMs = ReadInt(root, "Api", "InitialBackoffMs", 250),
-            ApiEnableStreaming = ReadBool(root, "Api", "EnableStreaming", true),
-            ApiStreamEndpointTemplate = ReadString(root, "Api", "StreamEndpointTemplate", "sessions/{sessionId}/message/stream"),
             ApiAutoImportBundleOnEmptySessions = ReadBool(root, "Api", "AutoImportBundleOnEmptySessions", true),
             ApiSessionBundlePath = ReadString(root, "Api", "SessionBundlePath", string.Empty),
             ApiSessionImportStrictCheck = ReadBool(root, "Api", "SessionImportStrictCheck", true),
@@ -79,8 +77,6 @@ public sealed class AppSettingsEditor : IAppSettingsEditor
         Write(root, "Api", "TimeoutSeconds", Math.Max(5, snapshot.ApiTimeoutSeconds));
         Write(root, "Api", "RetryCount", Math.Max(0, snapshot.ApiRetryCount));
         Write(root, "Api", "InitialBackoffMs", Math.Max(100, snapshot.ApiInitialBackoffMs));
-        Write(root, "Api", "EnableStreaming", snapshot.ApiEnableStreaming);
-        Write(root, "Api", "StreamEndpointTemplate", snapshot.ApiStreamEndpointTemplate.Trim());
         Write(root, "Api", "AutoImportBundleOnEmptySessions", snapshot.ApiAutoImportBundleOnEmptySessions);
         Write(root, "Api", "SessionBundlePath", snapshot.ApiSessionBundlePath.Trim());
         Write(root, "Api", "SessionImportStrictCheck", snapshot.ApiSessionImportStrictCheck);

@@ -47,10 +47,4 @@ public interface IAiRequestApiClient
         string sessionId,
         SendMessageRequest request,
         CancellationToken cancellationToken = default);
-
-    Task<string?> SendMessageStreamAsync(
-        string sessionId,
-        SendMessageRequest request,
-        Action<string> onChunk,
-        CancellationToken cancellationToken = default);
 }

@@ -1,4 +1,3 @@
-using System.Text;
 using AIAssistant.Infrastructure.ApiClient;
 using AIAssistant.Shared.Contracts.Api;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -10,12 +9,11 @@ namespace AIAssistant.Tests.Integration;
 public sealed class ApiSmokeTests
 {
     private const string BaseUrlEnv = "AI_ASSISTANT_API_BASE_URL";
-    private const string StreamEndpointTemplateEnv = "AI_ASSISTANT_STREAM_ENDPOINT_TEMPLATE";
 
     [ApiIntegrationFact]
     public async Task HealthEndpoint_ReturnsOk()
     {
-        using var context = CreateClientContext(enableStreaming: false);
+        using var context = CreateClientContext();
 
         var health = await context.Client.GetHealthAsync();
 
@@ -26,7 +24,7 @@ public sealed class ApiSmokeTests
     [ApiIntegrationFact]
     public async Task SessionRoundTrip_Bootstrap_Status_Watchdog()
     {
-        using var context = CreateClientContext(enableStreaming: false);
+        using var context = CreateClientContext();
         var sessionId = await BootstrapSessionAsync(context.Client);
         if (string.IsNullOrWhiteSpace(sessionId))
         {
@@ -46,7 +44,7 @@ public sealed class ApiSmokeTests
     [ApiIntegrationFact]
     public async Task ConversationAndMessage_EndToEnd_ReturnsAssistantText()
     {
-        using var context = CreateClientContext(enableStreaming: false);
+        using var context = CreateClientContext();
         var sessionId = await BootstrapSessionAsync(context.Client);
         if (string.IsNullOrWhiteSpace(sessionId))
         {
@@ -73,43 +71,6 @@ public sealed class ApiSmokeTests
             });
 
         Assert.False(string.IsNullOrWhiteSpace(response.ResolveAssistantText()));
-    }
-
-    [ApiStreamingFact]
-    public async Task StreamingMessage_WhenEnabled_ReturnsChunks()
-    {
-        using var context = CreateClientContext(enableStreaming: true);
-        var sessionId = await BootstrapSessionAsync(context.Client);
-        if (string.IsNullOrWhiteSpace(sessionId))
-        {
-            return;
-        }
-
-        var chunks = new StringBuilder();
-        var streamResult = await context.Client.SendMessageStreamAsync(
-            sessionId,
-            new SendMessageRequest
-            {
-                Text = "Responde con una sola palabra: ping.",
-                AutoRecover = true,
-            },
-            onChunk: chunk => chunks.Append(chunk));
-
-        if (string.IsNullOrWhiteSpace(streamResult))
-        {
-            var fallback = await context.Client.SendMessageAsync(
-                sessionId,
-                new SendMessageRequest
-                {
-                    Text = "Streaming no disponible. Responde con OK.",
-                    AutoRecover = true,
-                });
-
-            Assert.False(string.IsNullOrWhiteSpace(fallback.ResolveAssistantText()));
-            return;
-        }
-
-        Assert.True(chunks.Length > 0);
     }
 
     private static async Task<string?> BootstrapSessionAsync(IAiRequestApiClient client)
@@ -142,10 +103,9 @@ public sealed class ApiSmokeTests
             || message.Contains("capture app traffic", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static ApiClientContext CreateClientContext(bool enableStreaming)
+    private static ApiClientContext CreateClientContext()
     {
         var baseUrl = NormalizeBaseUrl(Environment.GetEnvironmentVariable(BaseUrlEnv));
-        var streamEndpointTemplate = Environment.GetEnvironmentVariable(StreamEndpointTemplateEnv);
 
         var options = new ApiClientOptions
         {
@@ -153,10 +113,6 @@ public sealed class ApiSmokeTests
             TimeoutSeconds = 30,
             RetryCount = 2,
             InitialBackoffMs = 250,
-            EnableStreaming = enableStreaming,
-            StreamEndpointTemplate = string.IsNullOrWhiteSpace(streamEndpointTemplate)
-                ? "sessions/{sessionId}/message/stream"
-                : streamEndpointTemplate.Trim(),
         };
 
         return new ApiClientContext(options);

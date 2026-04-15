@@ -12,10 +12,6 @@ public sealed class AppSettingsSnapshot
 
     public int ApiInitialBackoffMs { get; set; } = 250;
 
-    public bool ApiEnableStreaming { get; set; } = true;
-
-    public string ApiStreamEndpointTemplate { get; set; } = "sessions/{sessionId}/message/stream";
-
     public bool ApiAutoImportBundleOnEmptySessions { get; set; } = true;
 
     public string ApiSessionBundlePath { get; set; } = string.Empty;

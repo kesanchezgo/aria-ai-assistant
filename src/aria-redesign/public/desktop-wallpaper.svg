@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#070c1b"/>
+      <stop offset="0.45" stop-color="#0b1021"/>
+      <stop offset="1" stop-color="#030610"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(450 260) rotate(40) scale(740 420)">
+      <stop stop-color="#00d4ff" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#00d4ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(1420 860) rotate(200) scale(680 420)">
+      <stop stop-color="#a78bfa" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#a78bfa" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sun" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(970 470) scale(240 240)">
+      <stop stop-color="#00d4ff" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#00d4ff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1920" height="1080" fill="url(#bg)"/>
+  <rect width="1920" height="1080" fill="url(#glowA)"/>
+  <rect width="1920" height="1080" fill="url(#glowB)"/>
+  <rect width="1920" height="1080" fill="url(#sun)"/>
+
+  <path d="M0 770C160 720 335 730 480 792C652 866 820 938 980 922C1140 906 1260 800 1430 786C1610 772 1782 860 1920 920V1080H0V770Z" fill="#060d1d"/>
+  <path d="M0 830C188 778 362 795 520 850C698 910 856 980 1024 972C1185 965 1338 862 1495 844C1680 824 1828 882 1920 930V1080H0V830Z" fill="#071127" opacity="0.88"/>
+
+  <g opacity="0.25">
+    <rect x="270" y="320" width="1" height="420" fill="#00d4ff"/>
+    <rect x="500" y="320" width="1" height="420" fill="#00d4ff"/>
+    <rect x="730" y="320" width="1" height="420" fill="#00d4ff"/>
+    <rect x="960" y="320" width="1" height="420" fill="#00d4ff"/>
+    <rect x="1190" y="320" width="1" height="420" fill="#00d4ff"/>
+    <rect x="1420" y="320" width="1" height="420" fill="#00d4ff"/>
+    <rect x="1650" y="320" width="1" height="420" fill="#00d4ff"/>
+  </g>
+
+  <g opacity="0.18">
+    <rect x="220" y="420" width="1480" height="1" fill="#00d4ff"/>
+    <rect x="220" y="500" width="1480" height="1" fill="#00d4ff"/>
+    <rect x="220" y="580" width="1480" height="1" fill="#00d4ff"/>
+    <rect x="220" y="660" width="1480" height="1" fill="#00d4ff"/>
+  </g>
+</svg>

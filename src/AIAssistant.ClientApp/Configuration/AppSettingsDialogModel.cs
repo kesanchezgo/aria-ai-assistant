@@ -16,10 +16,6 @@ public sealed class AppSettingsDialogModel
 
     public string ApiInitialBackoffMs { get; set; } = string.Empty;
 
-    public bool ApiEnableStreaming { get; set; } = true;
-
-    public string ApiStreamEndpointTemplate { get; set; } = string.Empty;
-
     public bool ApiAutoImportBundleOnEmptySessions { get; set; } = true;
 
     public string ApiSessionBundlePath { get; set; } = string.Empty;
@@ -85,8 +81,6 @@ public sealed class AppSettingsDialogModel
             ApiTimeoutSeconds = snapshot.ApiTimeoutSeconds.ToString(CultureInfo.InvariantCulture),
             ApiRetryCount = snapshot.ApiRetryCount.ToString(CultureInfo.InvariantCulture),
             ApiInitialBackoffMs = snapshot.ApiInitialBackoffMs.ToString(CultureInfo.InvariantCulture),
-            ApiEnableStreaming = snapshot.ApiEnableStreaming,
-            ApiStreamEndpointTemplate = snapshot.ApiStreamEndpointTemplate,
             ApiAutoImportBundleOnEmptySessions = snapshot.ApiAutoImportBundleOnEmptySessions,
             ApiSessionBundlePath = snapshot.ApiSessionBundlePath,
             ApiSessionImportStrictCheck = snapshot.ApiSessionImportStrictCheck,
@@ -218,12 +212,6 @@ public sealed class AppSettingsDialogModel
             return false;
         }
 
-        if (string.IsNullOrWhiteSpace(ApiStreamEndpointTemplate))
-        {
-            validationError = "Api.StreamEndpointTemplate no puede estar vacio.";
-            return false;
-        }
-
         if (string.IsNullOrWhiteSpace(ApiBootstrapCaptureFile))
         {
             validationError = "Api.BootstrapCaptureFile no puede estar vacio.";
@@ -277,8 +265,6 @@ public sealed class AppSettingsDialogModel
             ApiTimeoutSeconds = apiTimeoutSeconds,
             ApiRetryCount = apiRetryCount,
             ApiInitialBackoffMs = apiInitialBackoffMs,
-            ApiEnableStreaming = ApiEnableStreaming,
-            ApiStreamEndpointTemplate = ApiStreamEndpointTemplate.Trim(),
             ApiAutoImportBundleOnEmptySessions = ApiAutoImportBundleOnEmptySessions,
             ApiSessionBundlePath = ApiSessionBundlePath.Trim(),
             ApiSessionImportStrictCheck = ApiSessionImportStrictCheck,

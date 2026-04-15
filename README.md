@@ -15,7 +15,7 @@ Estado actual de implementacion:
 - Watchdog de sesion con auto-recover periodico implementado.
 - Metricas de latencia por etapa visibles en UI (STT, API, render, total).
 - Hotkeys globales del sistema implementados.
-- Streaming parcial de respuesta integrado (con fallback a envio no-stream).
+- Respuesta de IA integrada via endpoint REST `/sessions/{id}/message`.
 - Exportacion de metricas de latencia a JSON y CSV implementada.
 - Panel de diagnostico con muestras recientes de latencia integrado.
 - Modo de tema claro/oscuro con opcion Sistema (default) implementado.
@@ -32,7 +32,27 @@ Proyectos principales:
 - src/AIAssistant.Core.Transcription
 - src/AIAssistant.Core.Prompting
 - src/AIAssistant.UI.Overlay
+- src/aria-redesign (React + Tailwind v4 + Motion + Electron-Vite)
 - tests/AIAssistant.Tests
+
+## Rediseño ARIA v2.1 (React + Electron)
+
+Se agrego un modulo de rediseño visual en:
+- src/aria-redesign
+
+Incluye:
+- Panel Principal y Vista Overlay con estetica futurista HUD.
+- Integracion con API real (`/health`, `/sessions`, `/message`).
+- Runtime desktop via Electron-Vite con lectura de configuracion desde `src/AIAssistant.ClientApp/appsettings.json`.
+- Captura de audio real SYS/MIC en Electron con deteccion de turnos y transcripcion (`WhisperLocal` u `OpenAiCompatible`).
+
+Comandos (desde raiz del repo):
+
+```powershell
+npm install --prefix src/aria-redesign
+npm run --prefix src/aria-redesign dev
+npm run --prefix src/aria-redesign dev:electron
+```
 
 ## Documentacion API exacta
 
@@ -40,6 +60,10 @@ Documentacion publicada por backend FastAPI:
 - http://127.0.0.1:8010/docs
 - http://127.0.0.1:8010/redoc
 - http://127.0.0.1:8010/openapi.json
+
+Notas clave de contrato actual:
+- El endpoint soportado para mensajes es `POST /sessions/{session_id}/message`.
+- `POST /sessions/{session_id}/message/stream` no forma parte del OpenAPI actual.
 
 Uso recomendado para otros clientes:
 - Importar contrato desde /openapi.json.
@@ -135,7 +159,6 @@ Se agregaron pruebas de integracion en tests/AIAssistant.Tests/Integration para 
 - /health
 - bootstrap + /status + /watchdog
 - /conversations + /message
-- streaming (opcional)
 
 Por defecto no se ejecutan automaticamente. Para correrlas en PowerShell:
 
@@ -145,21 +168,14 @@ $env:AI_ASSISTANT_API_BASE_URL = "http://127.0.0.1:8010/"
 dotnet test tests/AIAssistant.Tests/AIAssistant.Tests.csproj --filter "Category=Integration"
 ```
 
-Para validar streaming en el smoke test:
-
-```powershell
-$env:AI_ASSISTANT_RUN_INTEGRATION_TESTS = "true"
-$env:AI_ASSISTANT_RUN_STREAMING_TESTS = "true"
-$env:AI_ASSISTANT_API_BASE_URL = "http://127.0.0.1:8010/"
-$env:AI_ASSISTANT_STREAM_ENDPOINT_TEMPLATE = "sessions/{sessionId}/message/stream"
-dotnet test tests/AIAssistant.Tests/AIAssistant.Tests.csproj --filter "Category=Integration"
-```
+Nota:
+- En el backend actual documentado en /openapi.json no existe `POST /sessions/{session_id}/message/stream`.
+- Usar solo `POST /sessions/{session_id}/message`.
 
 Para volver al comportamiento normal de unit tests:
 
 ```powershell
 Remove-Item Env:AI_ASSISTANT_RUN_INTEGRATION_TESTS -ErrorAction SilentlyContinue
-Remove-Item Env:AI_ASSISTANT_RUN_STREAMING_TESTS -ErrorAction SilentlyContinue
 dotnet test AIAssistant.sln
 ```
 
@@ -299,8 +315,6 @@ Secciones relevantes:
   - TimeoutSeconds
   - RetryCount
   - InitialBackoffMs
-  - EnableStreaming
-  - StreamEndpointTemplate
   - AutoImportBundleOnEmptySessions
   - SessionBundlePath
   - SessionImportStrictCheck
@@ -324,11 +338,11 @@ Flujo visible en el overlay:
 - Transcribiendo audio
 - Enviando a la IA
 - Esperando respuesta de la IA
-- Recibiendo respuesta en streaming
+- Renderizando respuesta en UI
 
 Para reducir latencia percibida:
 - El cierre por silencio esta configurado con un valor mas agresivo por defecto.
-- El streaming de respuesta queda habilitado por defecto.
+- El render de respuesta mantiene animacion typewriter no bloqueante y de baja duracion.
 
 Nota importante:
 - SystemLoopback captura todo el audio que suena en el PC. Si aparecen frases como "suscríbete", "Amara.org" o URLs, suele ser ruido/captions/hallucination del STT sobre audio de baja calidad o silencios, no la API de GPT.
@@ -359,7 +373,6 @@ Implementado:
 - Retry y backoff para llamadas HTTP transitorias (408, 429, 5xx y timeouts).
 - Watchdog de sesion en bucle periodico con recover automatico configurable.
 - Estado de watchdog visible en UI.
-- Streaming de respuesta parcial configurable por Api.EnableStreaming.
 - Resumen de latencia visible en UI:
   - p95 total
   - promedio total

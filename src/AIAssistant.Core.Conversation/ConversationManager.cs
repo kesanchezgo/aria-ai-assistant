@@ -129,42 +129,6 @@ public sealed class ConversationManager : IConversationManager
 
         try
         {
-            if (onPartialResponse is not null)
-            {
-                try
-                {
-                    var streamed = await _apiClient.SendMessageStreamAsync(
-                        sessionId,
-                        new SendMessageRequest
-                        {
-                            Text = text,
-                            AutoRecover = true,
-                        },
-                        onPartialResponse,
-                        cancellationToken);
-
-                    if (!string.IsNullOrWhiteSpace(streamed))
-                    {
-                        _logger.LogInformation(
-                            "Turno enviado por streaming. sessionId={SessionId}, len={Length}",
-                            sessionId,
-                            streamed.Length);
-
-                        return new SendTurnResult(
-                            text,
-                            streamed,
-                            new SendMessageResponse { Text = streamed })
-                        {
-                            EffectiveSessionId = sessionId,
-                        };
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Streaming no disponible. Fallback a /message clasico.");
-                }
-            }
-
             var response = await _apiClient.SendMessageAsync(
                 sessionId,
                 new SendMessageRequest

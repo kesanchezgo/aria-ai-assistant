@@ -12,10 +12,6 @@ public sealed class ApiClientOptions
 
     public int InitialBackoffMs { get; set; } = 250;
 
-    public bool EnableStreaming { get; set; }
-
-    public string StreamEndpointTemplate { get; set; } = "sessions/{sessionId}/message/stream";
-
     public bool AutoImportBundleOnEmptySessions { get; set; } = true;
 
     public string SessionBundlePath { get; set; } = string.Empty;
