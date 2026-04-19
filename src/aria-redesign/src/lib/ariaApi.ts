@@ -451,12 +451,43 @@ export class AriaApiClient {
 
         const normalizedText = normalizeStreamedAssistantText(resolvedText)
 
+        if (!normalizedText) {
+          // Some backends/proxies may return a valid 200 stream envelope but
+          // without parseable assistant chunks. Before surfacing an error to
+          // UI, retry once via non-stream JSON endpoint.
+          const response = await this.sendMessage(sessionId, request, signal)
+          const text = resolveAssistantText(response) || ''
+          if (text) {
+            handlers?.onTextDelta?.(text)
+          }
+
+          return {
+            response,
+            text,
+            streamed: false,
+          }
+        }
+
         return {
           response: finalPayload,
           text: normalizedText,
           streamed: streamResult.hadLiveText,
         }
       } catch (error) {
+        if (streamState.emittedText || streamState.terminalReplyText) {
+          const partialText = normalizeStreamedAssistantText(
+            streamState.terminalReplyText || streamState.emittedText,
+          )
+
+          if (partialText) {
+            return {
+              response: null,
+              text: partialText,
+              streamed: true,
+            }
+          }
+        }
+
         if (shouldFallbackToJsonMessage(route, error, streamState)) {
           const response = await this.sendMessage(sessionId, request, signal)
           const text = resolveAssistantText(response) || ''
