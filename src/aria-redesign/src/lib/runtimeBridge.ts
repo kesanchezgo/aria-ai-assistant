@@ -107,6 +107,18 @@ export interface RuntimeTranscriptionProbeResult {
   error?: string
 }
 
+export interface WindowViewModeResult {
+  ok: boolean
+  mode: 'panel' | 'overlay'
+  error?: string
+}
+
+export interface OverlayMousePassthroughResult {
+  ok: boolean
+  enabled: boolean
+  error?: string
+}
+
 interface RuntimeBridgePayload {
   api?: Partial<ApiRuntimeConfig>
   audio?: Partial<AudioRuntimeOptions>
@@ -118,6 +130,12 @@ interface RuntimeBridgePayload {
 
 interface AriaDesktopBridge {
   getRuntimeConfig: () => Promise<RuntimeBridgePayload>
+  setWindowViewMode?: (
+    mode: 'panel' | 'overlay',
+  ) => Promise<WindowViewModeResult>
+  setOverlayMousePassthrough?: (
+    enabled: boolean,
+  ) => Promise<OverlayMousePassthroughResult>
   loadSessionBundle: (bundlePath?: string) => Promise<unknown | null>
   apiRequest: (payload: {
     route: string
@@ -324,6 +342,32 @@ export const probeRuntimeTranscription = async (
       ok: false,
       error: error instanceof Error ? error.message : String(error),
     }
+  }
+}
+
+export const setDesktopWindowViewMode = async (mode: 'panel' | 'overlay') => {
+  if (!window.ariaDesktop?.setWindowViewMode) {
+    return false
+  }
+
+  try {
+    const result = await window.ariaDesktop.setWindowViewMode(mode)
+    return Boolean(result?.ok)
+  } catch {
+    return false
+  }
+}
+
+export const setDesktopOverlayMousePassthrough = async (enabled: boolean) => {
+  if (!window.ariaDesktop?.setOverlayMousePassthrough) {
+    return false
+  }
+
+  try {
+    const result = await window.ariaDesktop.setOverlayMousePassthrough(enabled)
+    return Boolean(result?.ok)
+  } catch {
+    return false
   }
 }
 

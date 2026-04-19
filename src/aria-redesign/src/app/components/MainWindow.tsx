@@ -41,7 +41,11 @@ import {
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react'
 import { HUD_EASE, MOTION_TEMPO } from '../motionTokens'
 import { useTheme } from '../ThemeContext'
-import { ApiRequestError, type AriaApiClient } from '../../lib/ariaApi'
+import {
+  ApiRequestError,
+  resolveDynamicString,
+  type AriaApiClient,
+} from '../../lib/ariaApi'
 import {
   DEFAULT_AUDIO_RUNTIME_OPTIONS,
   DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
@@ -306,6 +310,119 @@ const looksLikeMissingSession = (error: unknown) => {
   return false
 }
 
+const findFirstByKeys = (
+  value: unknown,
+  candidateKeys: readonly string[],
+  depth: number,
+): unknown => {
+  if (depth > 10 || !value || typeof value !== 'object') {
+    return undefined
+  }
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const nested = findFirstByKeys(item, candidateKeys, depth + 1)
+      if (typeof nested !== 'undefined') {
+        return nested
+      }
+    }
+
+    return undefined
+  }
+
+  const objectValue = value as Record<string, unknown>
+
+  for (const key of candidateKeys) {
+    const matchingEntry = Object.entries(objectValue).find(([entryKey]) =>
+      entryKey.localeCompare(key, undefined, { sensitivity: 'accent' }) === 0,
+    )
+
+    if (matchingEntry) {
+      return matchingEntry[1]
+    }
+  }
+
+  for (const nestedValue of Object.values(objectValue)) {
+    const nested = findFirstByKeys(nestedValue, candidateKeys, depth + 1)
+    if (typeof nested !== 'undefined') {
+      return nested
+    }
+  }
+
+  return undefined
+}
+
+const resolveDynamicIdentifier = (
+  payload: unknown,
+  candidateKeys: readonly string[],
+) => {
+  const value = findFirstByKeys(payload, candidateKeys, 0)
+  if (typeof value !== 'string') {
+    return ''
+  }
+
+  return value.trim()
+}
+
+const parseMessagePayloadMeta = (payload: unknown) => {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return {
+      ok: null as boolean | null,
+      replyText: '',
+      errorText: '',
+      conversationDeleted: false,
+    }
+  }
+
+  const objectPayload = payload as Record<string, unknown>
+  const ok = typeof objectPayload.ok === 'boolean' ? objectPayload.ok : null
+  const replyText =
+    resolveDynamicString(objectPayload, [
+      'reply',
+      'assistant_text',
+      'answer',
+      'output_text',
+      'response',
+      'text',
+      'message',
+      'content',
+    ]) || ''
+  const errorText =
+    resolveDynamicString(objectPayload, ['error'])
+    || resolveDynamicString(objectPayload, ['detail'])
+    || ''
+
+  return {
+    ok,
+    replyText,
+    errorText,
+    conversationDeleted:
+      /conversation[_\s-]*deleted/i.test(errorText)
+      || /conversation\s+has\s+been\s+deleted/i.test(errorText),
+  }
+}
+
+const buildFastManualPrompt = (mode: ModeId, input: string) => {
+  const clean = input.trim()
+  if (!clean) {
+    return ''
+  }
+
+  if (mode === 'english') {
+    return `English practice. Reply in max 2 short B1 sentences. End with "Fix:" + one correction. Input: ${clean}`
+  }
+
+  if (mode === 'meeting') {
+    return `Resume en maximo 2 bullets accionables. Input: ${clean}`
+  }
+
+  if (mode === 'interview') {
+    return `Entrevista tecnica. Responde en maximo 2 frases concretas. Input: ${clean}`
+  }
+
+  return clean
+}
+
 const copyWithExecCommand = (text: string) => {
   const el = document.createElement('textarea')
   el.value = text
@@ -568,6 +685,8 @@ function MsgBubble({
         style={{
           clipPath: 'polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px))',
           lineHeight: 1.72,
+          whiteSpace: 'pre-wrap',
+          overflowWrap: 'anywhere',
           backgroundColor: isAi ? `${primary}06` : `${secondary}05`,
           borderColor: isAi ? `${primary}18` : `${secondary}14`,
           boxShadow: isAi ? `0 0 22px ${primary}07` : 'none',
@@ -900,6 +1019,19 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     )
   }
 
+  const replaceMessageContent = (id: number, content: string) => {
+    setMessages((prev) =>
+      prev.map((entry) =>
+        entry.id === id
+          ? {
+              ...entry,
+              content,
+            }
+          : entry,
+      ),
+    )
+  }
+
   const syncSessionState = useCallback((sessionId: string, currentConversationId: string) => {
     sessionIdRef.current = sessionId
     conversationIdRef.current = currentConversationId
@@ -943,6 +1075,30 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     void initializeBackend()
   }, [initializeBackend])
 
+  const recoverConversationAfterDeletion = async (
+    client: AriaApiClient,
+    sessionId: string,
+  ) => {
+    try {
+      await client.recoverSession(sessionId, {
+        require_backend_api: false,
+      })
+    } catch (error) {
+      console.warn('[MainWindow] recoverSession fallo durante remediation conversation_deleted', error)
+    }
+
+    const created = await client.startNewConversation(sessionId, true)
+    const recoveredConversationId =
+      resolveDynamicIdentifier(created, ['conversation_id', 'conversationId', 'id'])
+      || ''
+
+    if (recoveredConversationId) {
+      syncSessionState(sessionId, recoveredConversationId)
+    }
+
+    return true
+  }
+
   const sendPromptWithBackend = async (
     prompt: string,
     fallbackText: string,
@@ -965,10 +1121,17 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         throw new Error('No hay cliente API activo')
       }
 
-      const health = await checkBackendSessionHealth()
-      if (!health.healthy) {
-        setApiStatusText(health.message)
-      }
+      // El watchdog ya corre en loop global; aqui lo hacemos no-bloqueante
+      // para no sumar latencia extra antes de /message.
+      void checkBackendSessionHealth()
+        .then((health) => {
+          if (!health.healthy) {
+            setApiStatusText(health.message)
+          }
+        })
+        .catch(() => {
+          // No bloqueamos el envio por watchdog temporal.
+        })
 
       let streamMessageId: number | null = null
       let streamedText = ''
@@ -977,7 +1140,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         activeSessionId,
         {
           text: prompt,
-          auto_recover: true,
+          auto_recover: false,
         },
         {
           onTextDelta: (deltaText) => {
@@ -996,11 +1159,58 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         signal,
       )
 
-      const finalText = response.text || fallbackText
+      const payloadMeta = parseMessagePayloadMeta(response.response)
+
+      if (allowRecovery && payloadMeta.conversationDeleted) {
+        console.warn(
+          `[MainWindow] /message respondio conversation_deleted. Reintentando una vez con sesion refrescada. error=${payloadMeta.errorText}`,
+        )
+
+        setApiStatusText('Conversacion eliminada detectada. Recuperando y reintentando...')
+        const recovered = await recoverConversationAfterDeletion(client, activeSessionId)
+        if (recovered) {
+          await sendPromptWithBackend(prompt, fallbackText, signal, false)
+          return
+        }
+      }
+
+      const backendText = response.text || payloadMeta.replyText || ''
+      if (!backendText) {
+        const reason = payloadMeta.errorText || 'respuesta vacia del backend'
+
+        if (allowRecovery) {
+          console.warn(
+            `[MainWindow] /message sin texto util. Reintentando una vez tras refresh de sesion. reason=${reason}`,
+          )
+
+          setApiStatusText('API devolvio respuesta vacia. Reintentando una vez...')
+          setApiConnection('connecting')
+
+          const recovered = await initializeBackend(true)
+          if (recovered) {
+            await sendPromptWithBackend(prompt, fallbackText, signal, false)
+            return
+          }
+        }
+
+        throw new Error(`API sin respuesta util: ${reason}`)
+      }
+
+      const finalText = backendText
       if (!streamMessageId) {
         addMessage({ role: 'ai', content: finalText, time: nowClock() })
+      } else if (!streamedText) {
+        replaceMessageContent(streamMessageId, finalText)
       } else if (finalText.startsWith(streamedText) && finalText.length > streamedText.length) {
         appendMessageDelta(streamMessageId, finalText.slice(streamedText.length))
+      } else if (finalText !== streamedText) {
+        replaceMessageContent(streamMessageId, finalText)
+      }
+
+      if (!response.text && payloadMeta.ok === false && payloadMeta.errorText) {
+        console.warn(
+          `[MainWindow] /message devolvio ok=false sin texto util. error=${payloadMeta.errorText}`,
+        )
       }
 
       const apiMs = Math.max(1, Math.round(performance.now() - startedAt))
@@ -1329,7 +1539,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     addMessage({ role: 'audio', content: clean, time: nowClock() })
     setInputText('')
 
-    const promptPayload = buildPromptFromUiMode(activeMode, clean)
+    const promptPayload = buildFastManualPrompt(activeMode, clean)
     if (!promptPayload) {
       return
     }

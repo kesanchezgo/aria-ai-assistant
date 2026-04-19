@@ -83,6 +83,10 @@ export interface SendMessageRequest {
   auto_recover?: boolean
 }
 
+export interface RecoverSessionRequest {
+  require_backend_api?: boolean
+}
+
 export type DynamicApiResponse = Record<string, unknown>
 
 interface DesktopApiRequestPayload {
@@ -120,6 +124,7 @@ interface StreamRequestResult {
 interface StreamTextState {
   lineBuffer: string
   emittedText: string
+  terminalReplyText: string
   hadLiveText: boolean
   onTextDelta?: (deltaText: string) => void
 }
@@ -156,6 +161,9 @@ const STREAM_TEXT_KEYS = [
   'token',
 ] as const
 
+const DEFAULT_WATCHDOG_WARN_BEFORE_SECONDS = 900
+const LEADING_OUTPUT_LABEL_REGEX = /^output\s*:\s*/i
+
 const getDesktopBridge = (): DesktopBridge | undefined => {
   if (typeof window === 'undefined') {
     return undefined
@@ -170,7 +178,7 @@ export const DEFAULT_API_RUNTIME_CONFIG: ApiRuntimeConfig = {
   retryCount: 2,
   initialBackoffMs: 250,
   enableStreaming: true,
-  streamEndpointTemplate: 'sessions/{sessionId}/message',
+  streamEndpointTemplate: 'sessions/{sessionId}/message/stream',
   autoImportBundleOnEmptySessions: true,
   sessionBundlePath: '',
   sessionImportStrictCheck: true,
@@ -301,10 +309,44 @@ export class AriaApiClient {
     )
   }
 
-  getSessionWatchdog(sessionId: string, warnBeforeSeconds = 900, signal?: AbortSignal) {
+  getSessionWatchdog(
+    sessionId: string,
+    warnBeforeSeconds = DEFAULT_WATCHDOG_WARN_BEFORE_SECONDS,
+    signal?: AbortSignal,
+  ) {
+    const normalizedSessionId = sessionId.trim()
+    if (!normalizedSessionId) {
+      throw new Error('session_id vacio: se omite llamada a /watchdog')
+    }
+
+    const normalizedWarnBeforeSeconds =
+      Number.isFinite(warnBeforeSeconds) && warnBeforeSeconds > 0
+        ? Math.max(1, Math.trunc(warnBeforeSeconds))
+        : DEFAULT_WATCHDOG_WARN_BEFORE_SECONDS
+
+    const query = new URLSearchParams({
+      warn_before_seconds: String(normalizedWarnBeforeSeconds),
+    })
+
     return this.requestJson<SessionWatchdogResponse>(
-      `sessions/${encodeURIComponent(sessionId)}/watchdog?warn_before_seconds=${warnBeforeSeconds}`,
+      `sessions/${encodeURIComponent(normalizedSessionId)}/watchdog?${query.toString()}`,
       { method: 'GET' },
+      signal,
+    )
+  }
+
+  recoverSession(
+    sessionId: string,
+    request: RecoverSessionRequest = {},
+    signal?: AbortSignal,
+  ) {
+    return this.requestJson<DynamicApiResponse>(
+      `sessions/${encodeURIComponent(sessionId)}/recover`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(request),
+      },
       signal,
     )
   }
@@ -402,16 +444,33 @@ export class AriaApiClient {
         const finalPayload = tryParseJsonBody<DynamicApiResponse>(streamResult.body)
         const finalText = finalPayload ? resolveAssistantText(finalPayload) : null
 
-        if (finalText) {
-          consumeStreamCandidateText(finalText, streamState, false)
-        }
+        const resolvedText =
+          finalText
+          || streamState.terminalReplyText
+          || streamState.emittedText
+
+        const normalizedText = normalizeStreamedAssistantText(resolvedText)
 
         return {
           response: finalPayload,
-          text: streamState.emittedText,
+          text: normalizedText,
           streamed: streamResult.hadLiveText,
         }
       } catch (error) {
+        if (shouldFallbackToJsonMessage(route, error, streamState)) {
+          const response = await this.sendMessage(sessionId, request, signal)
+          const text = resolveAssistantText(response) || ''
+          if (text) {
+            handlers?.onTextDelta?.(text)
+          }
+
+          return {
+            response,
+            text,
+            streamed: false,
+          }
+        }
+
         const isLastAttempt = attempt >= maxAttempts
         const shouldRetry = !isLastAttempt && isTransientError(error)
         if (!shouldRetry || isAbortError(error, signal)) {
@@ -473,7 +532,9 @@ export class AriaApiClient {
         if (desktopResponse) {
           if (!desktopResponse.ok) {
             const statusCode = desktopResponse.status > 0 ? desktopResponse.status : 503
-            throw new ApiRequestError(route, statusCode, desktopResponse.body || desktopResponse.error || '')
+            const errorBody = desktopResponse.body || desktopResponse.error || ''
+            logNon2xxResponse(route, statusCode, errorBody)
+            throw new ApiRequestError(route, statusCode, errorBody)
           }
 
           return parseJsonBody<T>(route, desktopResponse.body)
@@ -483,6 +544,7 @@ export class AriaApiClient {
 
         if (!response.ok) {
           const body = await response.text()
+          logNon2xxResponse(route, response.status, body)
           throw new ApiRequestError(route, response.status, body)
         }
 
@@ -537,33 +599,45 @@ export class AriaApiClient {
     signal?: AbortSignal,
   ): Promise<StreamRequestResult | null> {
     const bridge = getDesktopBridge()
-    if (!bridge?.startApiRequestStream || !bridge?.onApiRequestStreamEvent) {
+    const startApiRequestStream = bridge?.startApiRequestStream
+    const onApiRequestStreamEvent = bridge?.onApiRequestStreamEvent
+    const cancelApiRequestStream = bridge?.cancelApiRequestStream
+
+    if (!startApiRequestStream || !onApiRequestStreamEvent) {
       return null
     }
 
     const body = typeof init.body === 'string' ? init.body : undefined
     const headers = AriaApiClient.normalizeHeaders(init.headers)
 
-    const started = await bridge.startApiRequestStream({
-      route,
-      method: (init.method ?? 'GET').toUpperCase(),
-      headers,
-      body,
-    })
-
-    const requestId = started.requestId
-    if (!requestId) {
-      return null
-    }
-
     return new Promise<StreamRequestResult>((resolve, reject) => {
       let rawBody = ''
+      let requestId = ''
+      let started = false
+      let settled = false
+      const pendingEvents: DesktopApiStreamEvent[] = []
 
-      const unsubscribe = bridge.onApiRequestStreamEvent?.((eventPayload) => {
-        if (eventPayload.requestId !== requestId) {
+      const resolveOnce = (result: StreamRequestResult) => {
+        if (settled) {
           return
         }
 
+        settled = true
+        cleanup()
+        resolve(result)
+      }
+
+      const rejectOnce = (error: unknown) => {
+        if (settled) {
+          return
+        }
+
+        settled = true
+        cleanup()
+        reject(error)
+      }
+
+      const handleEvent = (eventPayload: DesktopApiStreamEvent) => {
         if (eventPayload.type === 'chunk') {
           const chunkText = eventPayload.chunk || ''
           rawBody += chunkText
@@ -572,34 +646,65 @@ export class AriaApiClient {
         }
 
         if (eventPayload.type === 'error') {
-          cleanup()
-          reject(
+          const statusCode = eventPayload.status && eventPayload.status > 0 ? eventPayload.status : 503
+          const errorBody = eventPayload.error || eventPayload.body || ''
+          logNon2xxResponse(route, statusCode, errorBody)
+          rejectOnce(
             new ApiRequestError(
               route,
-              eventPayload.status && eventPayload.status > 0 ? eventPayload.status : 503,
-              eventPayload.error || eventPayload.body || '',
+              statusCode,
+              errorBody,
             ),
           )
           return
         }
 
         if (eventPayload.body) {
-          rawBody += eventPayload.body
-          consumeStreamChunk(eventPayload.body, streamState, false)
+          const doneBody = eventPayload.body
+
+          if (!rawBody) {
+            // Fallback path: no chunk events arrived, consume the full body from done.
+            rawBody = doneBody
+            consumeStreamChunk(doneBody, streamState, false)
+          } else if (doneBody.length > rawBody.length && doneBody.startsWith(rawBody)) {
+            // Late tail path: done body includes extra bytes not seen in chunk events.
+            const missingTail = doneBody.slice(rawBody.length)
+            rawBody = doneBody
+            if (missingTail) {
+              consumeStreamChunk(missingTail, streamState, false)
+            }
+          }
         }
 
         flushStreamLineBuffer(streamState, true)
-        cleanup()
-        resolve({
+        resolveOnce({
           body: rawBody,
           hadLiveText: streamState.hadLiveText,
         })
+      }
+
+      const unsubscribe = onApiRequestStreamEvent((eventPayload) => {
+        if (!started) {
+          pendingEvents.push(eventPayload)
+          if (pendingEvents.length > 256) {
+            pendingEvents.shift()
+          }
+          return
+        }
+
+        if (eventPayload.requestId !== requestId) {
+          return
+        }
+
+        handleEvent(eventPayload)
       })
 
       const onAbort = () => {
-        void bridge.cancelApiRequestStream?.(requestId)
-        cleanup()
-        reject(new DOMException('Aborted', 'AbortError'))
+        if (requestId) {
+          void cancelApiRequestStream?.(requestId)
+        }
+
+        rejectOnce(new DOMException('Aborted', 'AbortError'))
       }
 
       const cleanup = () => {
@@ -610,7 +715,45 @@ export class AriaApiClient {
       signal?.addEventListener('abort', onAbort, { once: true })
       if (signal?.aborted) {
         onAbort()
+        return
       }
+
+      void (async () => {
+        try {
+          const startedResponse = await startApiRequestStream({
+            route,
+            method: (init.method ?? 'GET').toUpperCase(),
+            headers,
+            body,
+          })
+
+          requestId = startedResponse.requestId
+          started = true
+
+          if (!requestId) {
+            resolveOnce({
+              body: '',
+              hadLiveText: streamState.hadLiveText,
+            })
+            return
+          }
+
+          if (pendingEvents.length > 0) {
+            for (const pendingEvent of pendingEvents) {
+              if (pendingEvent.requestId !== requestId) {
+                continue
+              }
+
+              handleEvent(pendingEvent)
+              if (settled) {
+                return
+              }
+            }
+          }
+        } catch (error) {
+          rejectOnce(error)
+        }
+      })()
     })
   }
 
@@ -624,6 +767,7 @@ export class AriaApiClient {
 
     if (!response.ok) {
       const body = await response.text()
+      logNon2xxResponse(route, response.status, body)
       throw new ApiRequestError(route, response.status, body)
     }
 
@@ -755,6 +899,151 @@ const isTransientStatusCode = (statusCode: number) => {
   return statusCode === 408 || statusCode === 429 || statusCode >= 500
 }
 
+const shouldFallbackToJsonMessage = (
+  route: string,
+  error: unknown,
+  streamState?: StreamTextState,
+) => {
+  if (streamState?.emittedText) {
+    // Preserve already streamed content instead of forcing a full JSON resend.
+    return false
+  }
+
+  return shouldFallbackToJsonMessageByError(route, error)
+}
+
+const shouldFallbackToJsonMessageByError = (route: string, error: unknown) => {
+  const isStreamRoute = /\/message\/stream(?:$|\?)/i.test(route)
+  if (!isStreamRoute) {
+    return false
+  }
+
+  if (error instanceof TypeError) {
+    return true
+  }
+
+  if (error instanceof Error) {
+    const message = error.message || ''
+    if (/failed to fetch|network|stream|ipc|timeout/i.test(message)) {
+      return true
+    }
+  }
+
+  if (!(error instanceof ApiRequestError)) {
+    return false
+  }
+
+  if (error.statusCode === 404 || error.statusCode === 405) {
+    return true
+  }
+
+  return error.statusCode === 408 || error.statusCode === 429 || error.statusCode >= 500
+}
+
+const normalizeStreamedAssistantText = (value: string) => {
+  if (!value) {
+    return ''
+  }
+
+  let normalized = value.trim()
+  if (!normalized) {
+    return ''
+  }
+
+  // Add a missing separator when sentence punctuation is followed immediately
+  // by another sentence token due to stream boundary concatenation.
+  normalized = normalized.replace(/([.!?]["'”]?)(?=[A-Za-zÁÉÍÓÚáéíóúÑñ¿¡≈])/g, '$1 ')
+
+  normalized = collapseConsecutiveDuplicateSentences(normalized)
+  normalized = collapseExactDoubleText(normalized)
+
+  return normalized.replace(/[ \t]{2,}/g, ' ').trim()
+}
+
+const collapseConsecutiveDuplicateSentences = (value: string) => {
+  if (/\r|\n/.test(value)) {
+    return value
+  }
+
+  const segments = value
+    .split(/(?<=[.!?])\s+/)
+    .map((segment) => segment.trim())
+    .filter(Boolean)
+
+  if (segments.length < 2) {
+    return value
+  }
+
+  const normalizedKey = (segment: string) =>
+    segment
+      .toLowerCase()
+      .replace(/["'“”]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+
+  const collapsed: string[] = [segments[0]]
+  for (let index = 1; index < segments.length; index += 1) {
+    const current = segments[index]
+    const previous = collapsed[collapsed.length - 1]
+    if (!previous || normalizedKey(current) !== normalizedKey(previous)) {
+      collapsed.push(current)
+    }
+  }
+
+  return collapsed.join(' ')
+}
+
+const collapseExactDoubleText = (value: string) => {
+  if (/\r|\n/.test(value)) {
+    return value
+  }
+
+  const compact = value.replace(/\s+/g, ' ').trim()
+  if (compact.length < 24) {
+    return value
+  }
+
+  const halfLength = Math.floor(compact.length / 2)
+  const firstHalf = compact.slice(0, halfLength).trim()
+  const secondHalf = compact.slice(halfLength).trim()
+
+  if (firstHalf.length > 10 && firstHalf === secondHalf) {
+    return firstHalf
+  }
+
+  return value
+}
+
+const logNon2xxResponse = (route: string, statusCode: number, body: string) => {
+  const detail = extractApiDetail(body)
+  const detailSuffix = detail ? ` | detail=${detail}` : ''
+  console.error(
+    `[AriaApiClient] Non-2xx en ${route} -> HTTP ${statusCode}${detailSuffix} | body=${body || '(vacio)'}`,
+  )
+}
+
+const extractApiDetail = (body: string) => {
+  if (!body) {
+    return ''
+  }
+
+  const parsed = tryParseJsonBody<Record<string, unknown>>(body)
+  if (!parsed || !Object.prototype.hasOwnProperty.call(parsed, 'detail')) {
+    return ''
+  }
+
+  const detail = parsed.detail
+  if (typeof detail === 'string') {
+    return detail
+  }
+
+  try {
+    return JSON.stringify(detail)
+  } catch {
+    return String(detail)
+  }
+}
+
 const delay = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     const timer = window.setTimeout(() => {
@@ -796,6 +1085,7 @@ const createStreamTextState = (
 ): StreamTextState => ({
   lineBuffer: '',
   emittedText: '',
+  terminalReplyText: '',
   hadLiveText: false,
   onTextDelta,
 })
@@ -852,8 +1142,19 @@ const consumeStreamLine = (
 
   const parsedPayload = tryParseJsonBody<Record<string, unknown>>(payload)
   if (parsedPayload) {
+    const isTerminalPayload = looksLikeTerminalReplyPayload(parsedPayload)
     const parsedText = resolveAssistantText(parsedPayload)
     if (parsedText) {
+      if (isTerminalPayload) {
+        // Keep final reply as authoritative snapshot, but do not append it
+        // over already streamed deltas to avoid duplicated messages.
+        streamState.terminalReplyText = parsedText
+        if (!streamState.emittedText) {
+          consumeStreamCandidateText(parsedText, streamState, markAsLive)
+        }
+        return
+      }
+
       consumeStreamCandidateText(parsedText, streamState, markAsLive)
     }
 
@@ -883,6 +1184,13 @@ const consumeStreamCandidateText = (
   }
 
   streamState.onTextDelta?.(deltaText)
+}
+
+const looksLikeTerminalReplyPayload = (payload: Record<string, unknown>) => {
+  return Object.prototype.hasOwnProperty.call(payload, 'ok')
+    || Object.prototype.hasOwnProperty.call(payload, 'session_id')
+    || Object.prototype.hasOwnProperty.call(payload, 'timing_ms')
+    || Object.prototype.hasOwnProperty.call(payload, 'error_kind')
 }
 
 const resolveDeltaFromCandidate = (candidateText: string, emittedText: string) => {
@@ -1020,7 +1328,7 @@ const extractTextFromUnknown = (
 }
 
 const normalizePotentialText = (value: string): string | null => {
-  const trimmed = value.trim()
+  const trimmed = stripLeadingOutputLabel(value.trim()).trim()
   if (!trimmed) {
     return null
   }
@@ -1034,4 +1342,19 @@ const normalizePotentialText = (value: string): string | null => {
   }
 
   return trimmed
+}
+
+const stripLeadingOutputLabel = (value: string) => {
+  let normalized = value
+
+  for (let index = 0; index < 3; index += 1) {
+    const withoutPrefix = normalized.replace(LEADING_OUTPUT_LABEL_REGEX, '').trimStart()
+    if (withoutPrefix === normalized) {
+      break
+    }
+
+    normalized = withoutPrefix
+  }
+
+  return normalized
 }

@@ -91,7 +91,7 @@ const DEFAULTS: SettingsState = {
   apiRetryCount: String(DEFAULT_API_RUNTIME_CONFIG.retryCount),
   apiBackoffMs: String(DEFAULT_API_RUNTIME_CONFIG.initialBackoffMs),
   apiEnableStreaming: true,
-  apiStreamEndpoint: 'sessions/{sessionId}/message',
+  apiStreamEndpoint: DEFAULT_API_RUNTIME_CONFIG.streamEndpointTemplate,
   apiAutoImportBundle: DEFAULT_API_RUNTIME_CONFIG.autoImportBundleOnEmptySessions,
   apiSessionBundlePath: DEFAULT_API_RUNTIME_CONFIG.sessionBundlePath,
   apiStrictImportCheck: DEFAULT_API_RUNTIME_CONFIG.sessionImportStrictCheck,

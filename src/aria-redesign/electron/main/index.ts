@@ -4,7 +4,7 @@ import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, desktopCapturer, ipcMain, session } from 'electron'
+import { app, BrowserWindow, desktopCapturer, ipcMain, screen, session } from 'electron'
 import { normalizeTranscript } from '../../src/lib/transcriptNormalizer'
 
 interface AppSettings {
@@ -138,6 +138,20 @@ interface RuntimeTranscriptionProbeResult {
   error?: string
 }
 
+type WindowViewMode = 'panel' | 'overlay'
+
+interface WindowViewModeResult {
+  ok: boolean
+  mode: WindowViewMode
+  error?: string
+}
+
+interface OverlayMousePassthroughResult {
+  ok: boolean
+  enabled: boolean
+  error?: string
+}
+
 interface TranscriptionRuntimeOptions {
   enabled: boolean
   engine: 'WhisperLocal' | 'OpenAiCompatible'
@@ -181,6 +195,11 @@ interface ApiProxyStreamEvent {
 }
 
 const activeApiStreamRequests = new Map<string, AbortController>()
+let mainWindowRef: BrowserWindow | null = null
+let panelBoundsBeforeOverlay: Electron.Rectangle | null = null
+let panelWasMaximizedBeforeOverlay = false
+let panelWasFullScreenBeforeOverlay = false
+let overlayMousePassthroughEnabled = false
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
 
@@ -1058,6 +1077,119 @@ const resolvePreloadEntryPath = async () => {
   return candidates[0]
 }
 
+const resolveOverlayDisplayBounds = () => {
+  const cursorPoint = screen.getCursorScreenPoint()
+  const cursorDisplay = screen.getDisplayNearestPoint(cursorPoint)
+  if (cursorDisplay?.bounds) {
+    return cursorDisplay.bounds
+  }
+
+  return screen.getPrimaryDisplay().bounds
+}
+
+const applyWindowViewMode = (
+  targetWindow: BrowserWindow,
+  mode: WindowViewMode,
+): WindowViewModeResult => {
+  try {
+    if (mode === 'overlay') {
+      if (!panelBoundsBeforeOverlay) {
+        panelBoundsBeforeOverlay = targetWindow.getBounds()
+        panelWasMaximizedBeforeOverlay = targetWindow.isMaximized()
+        panelWasFullScreenBeforeOverlay = targetWindow.isFullScreen()
+      }
+
+      if (targetWindow.isMaximized()) {
+        targetWindow.unmaximize()
+      }
+
+      const displayBounds = resolveOverlayDisplayBounds()
+      targetWindow.setBounds(displayBounds)
+      targetWindow.setBackgroundColor('#00000000')
+      targetWindow.setAutoHideMenuBar(true)
+      targetWindow.setMenuBarVisibility(false)
+      targetWindow.setIgnoreMouseEvents(false)
+      targetWindow.setAlwaysOnTop(true, 'screen-saver', 1)
+      targetWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+      targetWindow.setSkipTaskbar(true)
+      targetWindow.setMovable(false)
+      targetWindow.setResizable(false)
+      targetWindow.setMinimizable(false)
+      targetWindow.setMaximizable(false)
+      targetWindow.setFullScreen(true)
+      targetWindow.focus()
+      overlayMousePassthroughEnabled = false
+
+      return {
+        ok: true,
+        mode,
+      }
+    }
+
+    targetWindow.setAlwaysOnTop(false)
+    targetWindow.setVisibleOnAllWorkspaces(false)
+    targetWindow.setIgnoreMouseEvents(false)
+    targetWindow.setSkipTaskbar(false)
+    targetWindow.setMovable(true)
+    targetWindow.setResizable(true)
+    targetWindow.setMinimizable(true)
+    targetWindow.setMaximizable(true)
+    targetWindow.setAutoHideMenuBar(false)
+    targetWindow.setMenuBarVisibility(true)
+    targetWindow.setBackgroundColor('#05080f')
+
+    if (targetWindow.isFullScreen()) {
+      targetWindow.setFullScreen(false)
+    }
+
+    if (panelWasFullScreenBeforeOverlay) {
+      targetWindow.setFullScreen(true)
+    } else if (panelWasMaximizedBeforeOverlay) {
+      targetWindow.maximize()
+    } else if (panelBoundsBeforeOverlay) {
+      targetWindow.setBounds(panelBoundsBeforeOverlay)
+    }
+
+    panelBoundsBeforeOverlay = null
+    panelWasMaximizedBeforeOverlay = false
+    panelWasFullScreenBeforeOverlay = false
+    overlayMousePassthroughEnabled = false
+    targetWindow.focus()
+
+    return {
+      ok: true,
+      mode,
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      mode,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
+const setOverlayMousePassthrough = (
+  targetWindow: BrowserWindow,
+  enabled: boolean,
+): OverlayMousePassthroughResult => {
+  try {
+    targetWindow.setIgnoreMouseEvents(enabled, { forward: enabled })
+    overlayMousePassthroughEnabled = enabled
+
+    return {
+      ok: true,
+      enabled,
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      enabled,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
 const createWindow = async () => {
   const preloadEntry = await resolvePreloadEntryPath()
 
@@ -1075,6 +1207,18 @@ const createWindow = async () => {
       nodeIntegration: false,
       sandbox: false,
     },
+  })
+
+  mainWindowRef = mainWindow
+  mainWindow.on('closed', () => {
+    if (mainWindowRef === mainWindow) {
+      mainWindowRef = null
+    }
+
+    panelBoundsBeforeOverlay = null
+    panelWasMaximizedBeforeOverlay = false
+    panelWasFullScreenBeforeOverlay = false
+    overlayMousePassthroughEnabled = false
   })
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -1120,6 +1264,51 @@ app.whenReady().then(async () => {
       settingsPath,
     }
   })
+
+  ipcMain.handle(
+    'aria:set-window-view-mode',
+    async (event, modeLike: unknown): Promise<WindowViewModeResult> => {
+      const mode: WindowViewMode = modeLike === 'overlay' ? 'overlay' : 'panel'
+      const targetWindow =
+        BrowserWindow.fromWebContents(event.sender) ?? mainWindowRef
+
+      if (!targetWindow || targetWindow.isDestroyed()) {
+        return {
+          ok: false,
+          mode,
+          error: 'Ventana principal no disponible.',
+        }
+      }
+
+      return applyWindowViewMode(targetWindow, mode)
+    },
+  )
+
+  ipcMain.handle(
+    'aria:set-overlay-mouse-passthrough',
+    async (event, enabledLike: unknown): Promise<OverlayMousePassthroughResult> => {
+      const enabled = Boolean(enabledLike)
+      const targetWindow =
+        BrowserWindow.fromWebContents(event.sender) ?? mainWindowRef
+
+      if (!targetWindow || targetWindow.isDestroyed()) {
+        return {
+          ok: false,
+          enabled,
+          error: 'Ventana principal no disponible.',
+        }
+      }
+
+      if (overlayMousePassthroughEnabled === enabled) {
+        return {
+          ok: true,
+          enabled,
+        }
+      }
+
+      return setOverlayMousePassthrough(targetWindow, enabled)
+    },
+  )
 
   ipcMain.handle(
     'aria:save-runtime-config',
@@ -1420,6 +1609,7 @@ app.whenReady().then(async () => {
 
           const reader = response.body.getReader()
           const decoder = new TextDecoder()
+          let fullBody = ''
           while (true) {
             const { done, value } = await reader.read()
             if (done) {
@@ -1428,6 +1618,7 @@ app.whenReady().then(async () => {
 
             const chunkText = decoder.decode(value, { stream: true })
             if (chunkText) {
+              fullBody += chunkText
               pushEvent({
                 requestId,
                 type: 'chunk',
@@ -1439,6 +1630,7 @@ app.whenReady().then(async () => {
 
           const tail = decoder.decode()
           if (tail) {
+            fullBody += tail
             pushEvent({
               requestId,
               type: 'chunk',
@@ -1451,6 +1643,7 @@ app.whenReady().then(async () => {
             requestId,
             type: 'done',
             status: response.status,
+            body: fullBody,
           })
         } catch (error) {
           if (controller.signal.aborted && event.sender.isDestroyed()) {

@@ -14,15 +14,22 @@ import {
   Play,
   ScanLine,
   Square,
+  ZoomIn,
+  ZoomOut,
   Zap,
 } from 'lucide-react'
 import { AnimatePresence, motion, useDragControls } from 'motion/react'
 import { HUD_EASE, MOTION_TEMPO } from '../motionTokens'
 import { useTheme } from '../ThemeContext'
-import { ApiRequestError, type AriaApiClient } from '../../lib/ariaApi'
+import {
+  ApiRequestError,
+  resolveDynamicString,
+  type AriaApiClient,
+} from '../../lib/ariaApi'
 import {
   DEFAULT_AUDIO_RUNTIME_OPTIONS,
   DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
+  setDesktopOverlayMousePassthrough,
   transcribeWaveBytes,
   type AudioRuntimeOptions,
   type TranscriptionRuntimeOptions,
@@ -45,6 +52,12 @@ import { normalizeTranscript } from '../../lib/transcriptNormalizer'
 interface OverlayPanelProps {
   desktopBg: string
   onBackToPanel: () => void
+  transparentDesktop?: boolean
+  overlayScale: number
+  overlayScalePct: number
+  onOverlayZoomOut: () => void
+  onOverlayZoomIn: () => void
+  onOverlayZoomReset: () => void
 }
 
 type OverlayRole = 'audio' | 'ai'
@@ -87,6 +100,98 @@ const looksLikeMissingSession = (error: unknown) => {
   }
 
   return false
+}
+
+const findFirstByKeys = (
+  value: unknown,
+  candidateKeys: readonly string[],
+  depth: number,
+): unknown => {
+  if (depth > 10 || !value || typeof value !== 'object') {
+    return undefined
+  }
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const nested = findFirstByKeys(item, candidateKeys, depth + 1)
+      if (typeof nested !== 'undefined') {
+        return nested
+      }
+    }
+
+    return undefined
+  }
+
+  const objectValue = value as Record<string, unknown>
+
+  for (const key of candidateKeys) {
+    const matchingEntry = Object.entries(objectValue).find(([entryKey]) =>
+      entryKey.localeCompare(key, undefined, { sensitivity: 'accent' }) === 0,
+    )
+
+    if (matchingEntry) {
+      return matchingEntry[1]
+    }
+  }
+
+  for (const nestedValue of Object.values(objectValue)) {
+    const nested = findFirstByKeys(nestedValue, candidateKeys, depth + 1)
+    if (typeof nested !== 'undefined') {
+      return nested
+    }
+  }
+
+  return undefined
+}
+
+const resolveDynamicIdentifier = (
+  payload: unknown,
+  candidateKeys: readonly string[],
+) => {
+  const value = findFirstByKeys(payload, candidateKeys, 0)
+  if (typeof value !== 'string') {
+    return ''
+  }
+
+  return value.trim()
+}
+
+const parseMessagePayloadMeta = (payload: unknown) => {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return {
+      ok: null as boolean | null,
+      replyText: '',
+      errorText: '',
+      conversationDeleted: false,
+    }
+  }
+
+  const objectPayload = payload as Record<string, unknown>
+  const ok = typeof objectPayload.ok === 'boolean' ? objectPayload.ok : null
+  const replyText =
+    resolveDynamicString(objectPayload, [
+      'reply',
+      'assistant_text',
+      'answer',
+      'output_text',
+      'response',
+      'text',
+      'message',
+      'content',
+    ]) || ''
+  const errorText =
+    resolveDynamicString(objectPayload, ['error'])
+    || resolveDynamicString(objectPayload, ['detail'])
+    || ''
+
+  return {
+    ok,
+    replyText,
+    errorText,
+    conversationDeleted:
+      /conversation[_\s-]*deleted/i.test(errorText)
+      || /conversation\s+has\s+been\s+deleted/i.test(errorText),
+  }
 }
 
 const messageWords = (value: string) => {
@@ -364,7 +469,15 @@ function FloatingBubble({
         <span className="absolute right-[6px] top-0 h-px w-[6px]" style={{ backgroundColor: accent, opacity: 0.65 }} />
         <span className="absolute right-0 top-0 h-[6px] w-px" style={{ backgroundColor: accent, opacity: 0.65 }} />
 
-        <p style={{ fontSize, lineHeight: 1.72, color: isAi ? 'var(--aria-text-sec)' : 'var(--aria-text-audio)' }}>
+        <p
+          style={{
+            fontSize,
+            lineHeight: 1.72,
+            whiteSpace: 'pre-wrap',
+            overflowWrap: 'anywhere',
+            color: isAi ? 'var(--aria-text-sec)' : 'var(--aria-text-audio)',
+          }}
+        >
           {parseSegments(content).map((segment, idx) => {
             if (segment.startsWith('**') && segment.endsWith('**')) {
               return (
@@ -449,7 +562,16 @@ function ToolbarSection({ children }: { children: React.ReactNode }) {
   return <div className="shrink-0 border-r last:border-r-0" style={{ borderColor: '#ffffff0a' }}>{children}</div>
 }
 
-export default function OverlayPanel({ desktopBg, onBackToPanel }: OverlayPanelProps) {
+export default function OverlayPanel({
+  desktopBg,
+  onBackToPanel,
+  transparentDesktop = false,
+  overlayScale,
+  overlayScalePct,
+  onOverlayZoomOut,
+  onOverlayZoomIn,
+  onOverlayZoomReset,
+}: OverlayPanelProps) {
   const initialBackendSession = getCachedBackendSession()
   const initialMicEnabled =
     initialBackendSession?.runtime.audio.targetSource === 'Microphone'
@@ -534,6 +656,7 @@ export default function OverlayPanel({ desktopBg, onBackToPanel }: OverlayPanelP
   const captureRuntimeRef = useRef<ActiveCaptureRuntime | null>(null)
   const turnProcessingQueueRef = useRef(Promise.resolve())
   const dragControls = useDragControls()
+  const lastPassthroughRef = useRef<boolean | null>(null)
 
   const compactViewport = viewportWidth < 980
   const ultraCompactViewport = viewportWidth < 760
@@ -557,6 +680,59 @@ export default function OverlayPanel({ desktopBg, onBackToPanel }: OverlayPanelP
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
+  const applyMousePassthrough = useCallback(
+    async (enabled: boolean) => {
+      if (!transparentDesktop || typeof window.ariaDesktop === 'undefined') {
+        return
+      }
+
+      if (lastPassthroughRef.current === enabled) {
+        return
+      }
+
+      const applied = await setDesktopOverlayMousePassthrough(enabled)
+      if (applied) {
+        lastPassthroughRef.current = enabled
+      }
+    },
+    [transparentDesktop],
+  )
+
+  useEffect(() => {
+    if (!transparentDesktop || typeof window.ariaDesktop === 'undefined') {
+      return
+    }
+
+    const evaluateInteractiveZone = (clientX: number, clientY: number) => {
+      const target = document.elementFromPoint(clientX, clientY) as HTMLElement | null
+      const overInteractiveZone = Boolean(
+        target?.closest('[data-overlay-interactive="true"]'),
+      )
+
+      void applyMousePassthrough(!overInteractiveZone)
+    }
+
+    const onMouseMove = (event: MouseEvent) => {
+      evaluateInteractiveZone(event.clientX, event.clientY)
+    }
+
+    // Arranca en modo interactivo para no bloquear la UI al entrar en overlay.
+    void applyMousePassthrough(false)
+
+    window.addEventListener('mousemove', onMouseMove)
+
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove)
+      void applyMousePassthrough(false)
+    }
+  }, [applyMousePassthrough, transparentDesktop])
+
+  useEffect(() => {
+    return () => {
+      void setDesktopOverlayMousePassthrough(false)
+    }
+  }, [])
+
   const pushMessage = useCallback((payload: Omit<OverlayMessage, 'id'>) => {
     setMsgs((prev) => [...prev, { ...payload, id: Date.now() + Math.floor(Math.random() * 999) }].slice(-maxMessages))
   }, [maxMessages])
@@ -568,6 +744,19 @@ export default function OverlayPanel({ desktopBg, onBackToPanel }: OverlayPanelP
           ? {
               ...entry,
               content: `${entry.content}${delta}`,
+            }
+          : entry,
+      ),
+    )
+  }
+
+  const replaceMessageContent = (id: number, content: string) => {
+    setMsgs((prev) =>
+      prev.map((entry) =>
+        entry.id === id
+          ? {
+              ...entry,
+              content,
             }
           : entry,
       ),
@@ -624,6 +813,30 @@ export default function OverlayPanel({ desktopBg, onBackToPanel }: OverlayPanelP
     void initializeBackend()
   }, [initializeBackend])
 
+  const recoverConversationAfterDeletion = async (
+    client: AriaApiClient,
+    sessionId: string,
+  ) => {
+    try {
+      await client.recoverSession(sessionId, {
+        require_backend_api: false,
+      })
+    } catch (error) {
+      console.warn('[OverlayPanel] recoverSession fallo durante remediation conversation_deleted', error)
+    }
+
+    const created = await client.startNewConversation(sessionId, true)
+    const recoveredConversationId =
+      resolveDynamicIdentifier(created, ['conversation_id', 'conversationId', 'id'])
+      || ''
+
+    if (recoveredConversationId) {
+      syncSessionState(sessionId, recoveredConversationId)
+    }
+
+    return true
+  }
+
   useEffect(() => {
     return subscribeBackendWatchdog((snapshot) => {
       setWatchdogSnapshot(snapshot)
@@ -653,10 +866,17 @@ export default function OverlayPanel({ desktopBg, onBackToPanel }: OverlayPanelP
         throw new Error('No hay cliente API activo')
       }
 
-      const health = await checkBackendSessionHealth()
-      if (!health.healthy) {
-        setApiStatusText(health.message)
-      }
+      // El watchdog ya corre en loop global; aqui lo hacemos no-bloqueante
+      // para no sumar latencia extra antes de /message.
+      void checkBackendSessionHealth()
+        .then((health) => {
+          if (!health.healthy) {
+            setApiStatusText(health.message)
+          }
+        })
+        .catch(() => {
+          // No bloqueamos el envio por watchdog temporal.
+        })
 
       let streamMessageId: number | null = null
       let streamedText = ''
@@ -665,7 +885,7 @@ export default function OverlayPanel({ desktopBg, onBackToPanel }: OverlayPanelP
         activeSessionId,
         {
           text: prompt,
-          auto_recover: true,
+          auto_recover: false,
         },
         {
           onTextDelta: (deltaText) => {
@@ -687,11 +907,58 @@ export default function OverlayPanel({ desktopBg, onBackToPanel }: OverlayPanelP
         signal,
       )
 
-      const finalText = response.text || fallbackText
+      const payloadMeta = parseMessagePayloadMeta(response.response)
+
+      if (allowRecovery && payloadMeta.conversationDeleted) {
+        console.warn(
+          `[OverlayPanel] /message respondio conversation_deleted. Reintentando una vez con sesion refrescada. error=${payloadMeta.errorText}`,
+        )
+
+        setApiStatusText('Conversacion eliminada detectada. Recuperando y reintentando...')
+        const recovered = await recoverConversationAfterDeletion(client, activeSessionId)
+        if (recovered) {
+          await sendPromptWithBackend(prompt, fallbackText, signal, false)
+          return
+        }
+      }
+
+      const backendText = response.text || payloadMeta.replyText || ''
+      if (!backendText) {
+        const reason = payloadMeta.errorText || 'respuesta vacia del backend'
+
+        if (allowRecovery) {
+          console.warn(
+            `[OverlayPanel] /message sin texto util. Reintentando una vez tras refresh de sesion. reason=${reason}`,
+          )
+
+          setApiStatusText('API devolvio respuesta vacia. Reintentando una vez...')
+          setApiConnection('connecting')
+
+          const recovered = await initializeBackend(true)
+          if (recovered) {
+            await sendPromptWithBackend(prompt, fallbackText, signal, false)
+            return
+          }
+        }
+
+        throw new Error(`API sin respuesta util: ${reason}`)
+      }
+
+      const finalText = backendText
       if (!streamMessageId) {
         pushMessage({ role: 'ai', content: finalText, time: nowClock() })
+      } else if (!streamedText) {
+        replaceMessageContent(streamMessageId, finalText)
       } else if (finalText.startsWith(streamedText) && finalText.length > streamedText.length) {
         appendMessageDelta(streamMessageId, finalText.slice(streamedText.length))
+      } else if (finalText !== streamedText) {
+        replaceMessageContent(streamMessageId, finalText)
+      }
+
+      if (!response.text && payloadMeta.ok === false && payloadMeta.errorText) {
+        console.warn(
+          `[OverlayPanel] /message devolvio ok=false sin texto util. error=${payloadMeta.errorText}`,
+        )
       }
 
       setLastAnimId(streamMessageId)
@@ -1106,18 +1373,38 @@ export default function OverlayPanel({ desktopBg, onBackToPanel }: OverlayPanelP
     })()
   }
 
+  const onReturnToPanel = () => {
+    void applyMousePassthrough(false)
+    onBackToPanel()
+  }
+
   return (
-    <div ref={rootRef} className="relative h-full w-full select-none overflow-hidden" style={{ backgroundColor: theme.bgDeep }}>
-      <img src={desktopBg} alt="desktop" className="absolute inset-0 h-full w-full object-cover" style={{ filter: 'brightness(0.87) saturate(0.9)' }} />
+    <div
+      ref={rootRef}
+      className="relative h-full w-full select-none overflow-hidden"
+      style={{ backgroundColor: transparentDesktop ? 'transparent' : theme.bgDeep }}
+    >
+      {!transparentDesktop ? (
+        <img
+          src={desktopBg}
+          alt="desktop"
+          className="absolute inset-0 h-full w-full object-cover"
+          style={{ filter: 'brightness(0.87) saturate(0.9)' }}
+        />
+      ) : null}
 
-      <div className="pointer-events-none absolute inset-0 z-[1] aria-ambient-gradient" />
+      {!transparentDesktop ? (
+        <div className="pointer-events-none absolute inset-0 z-[1] aria-ambient-gradient" />
+      ) : null}
 
-      <div
-        className="pointer-events-none absolute inset-0 z-[2]"
-        style={{
-          background: `repeating-linear-gradient(0deg, transparent 0, transparent 3px, ${theme.scanline} 3px, ${theme.scanline} 4px)`,
-        }}
-      />
+      {!transparentDesktop ? (
+        <div
+          className="pointer-events-none absolute inset-0 z-[2]"
+          style={{
+            background: `repeating-linear-gradient(0deg, transparent 0, transparent 3px, ${theme.scanline} 3px, ${theme.scanline} 4px)`,
+          }}
+        />
+      ) : null}
 
       <AnimatePresence>
         {!barHidden ? (
@@ -1134,7 +1421,14 @@ export default function OverlayPanel({ desktopBg, onBackToPanel }: OverlayPanelP
             exit={{ opacity: 0, y: -12, scale: 0.95 }}
             transition={{ duration: MOTION_TEMPO.overlayEntry, ease: HUD_EASE }}
             className="absolute z-30"
-            style={{ top: 12, left: 12, maxWidth: 'calc(100vw - 16px)' }}
+            style={{
+              top: 12,
+              left: 12,
+              maxWidth: 'calc(100vw - 16px)',
+              transform: `scale(${overlayScale})`,
+              transformOrigin: 'top left',
+            }}
+            data-overlay-interactive="true"
           >
             <div
               className="aria-scrollbar-none relative flex max-w-[calc(100vw-16px)] items-center overflow-x-auto overflow-y-hidden rounded-xl border"
@@ -1170,6 +1464,19 @@ export default function OverlayPanel({ desktopBg, onBackToPanel }: OverlayPanelP
                   </span>
                   {isListening ? <span className="h-1 w-1 rounded-full" style={{ backgroundColor: theme.success }} /> : null}
                 </div>
+              </ToolbarSection>
+
+              <ToolbarSection>
+                <button
+                  type="button"
+                  onClick={onReturnToPanel}
+                  className="flex items-center gap-1.5 px-3 py-2 text-[10px]"
+                  style={{ color: `${theme.primary}82` }}
+                  title="Volver al panel principal"
+                >
+                  <ArrowLeft size={11} />
+                  <span>Panel</span>
+                </button>
               </ToolbarSection>
 
               <ToolbarSection>
@@ -1219,6 +1526,52 @@ export default function OverlayPanel({ desktopBg, onBackToPanel }: OverlayPanelP
                   {side === 'right' ? <ChevronLeft size={11} /> : <ChevronRight size={11} />}
                   <span className="hidden md:inline">{side === 'right' ? 'Izq' : 'Der'}</span>
                 </button>
+              </ToolbarSection>
+
+              <ToolbarSection>
+                <div className="flex items-center gap-1.5 px-3 py-2">
+                  <button
+                    type="button"
+                    onClick={onOverlayZoomOut}
+                    className="flex h-5 w-5 items-center justify-center rounded-md border"
+                    style={{
+                      borderColor: `${theme.primary}22`,
+                      color: `${theme.primary}65`,
+                      backgroundColor: `${theme.primary}08`,
+                    }}
+                    title="Zoom -"
+                  >
+                    <ZoomOut size={10} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onOverlayZoomReset}
+                    className="mono rounded-md border px-2 py-[2px] text-[9px]"
+                    style={{
+                      borderColor: `${theme.primary}22`,
+                      color: theme.primary,
+                      backgroundColor: `${theme.primary}0a`,
+                    }}
+                    title="Reset zoom"
+                  >
+                    {overlayScalePct}%
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onOverlayZoomIn}
+                    className="flex h-5 w-5 items-center justify-center rounded-md border"
+                    style={{
+                      borderColor: `${theme.primary}22`,
+                      color: `${theme.primary}65`,
+                      backgroundColor: `${theme.primary}08`,
+                    }}
+                    title="Zoom +"
+                  >
+                    <ZoomIn size={10} />
+                  </button>
+                </div>
               </ToolbarSection>
 
               <ToolbarSection>
@@ -1308,26 +1661,52 @@ export default function OverlayPanel({ desktopBg, onBackToPanel }: OverlayPanelP
 
       <AnimatePresence>
         {barHidden ? (
-          <motion.button
+          <motion.div
             key="peek-bar"
-            type="button"
-            onClick={() => setBarHidden(false)}
             initial={{ opacity: 0, y: -8 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -8 }}
-            className="absolute left-1/2 top-1 z-30 flex h-4 w-8 -translate-x-1/2 items-center justify-center rounded-full border"
-            style={{ backgroundColor: '#05060eb3', borderColor: '#ffffff18', backdropFilter: 'blur(12px)' }}
+            className="absolute left-1/2 top-1 z-30 flex -translate-x-1/2 items-center gap-1"
+            data-overlay-interactive="true"
           >
-            <Eye size={10} style={{ color: `${theme.primary}55` }} />
-          </motion.button>
+            <button
+              type="button"
+              onClick={() => setBarHidden(false)}
+              className="flex h-5 w-8 items-center justify-center rounded-full border"
+              style={{ backgroundColor: '#05060eb3', borderColor: '#ffffff18', backdropFilter: 'blur(12px)' }}
+              title="Mostrar barra"
+            >
+              <Eye size={10} style={{ color: `${theme.primary}55` }} />
+            </button>
+
+            <button
+              type="button"
+              onClick={onReturnToPanel}
+              className="flex h-5 items-center gap-1 rounded-full border px-2 text-[9px]"
+              style={{ backgroundColor: '#05060eb3', borderColor: '#ffffff18', backdropFilter: 'blur(12px)', color: `${theme.primary}82` }}
+              title="Volver al panel"
+            >
+              <ArrowLeft size={10} />
+              <span>Panel</span>
+            </button>
+          </motion.div>
         ) : null}
       </AnimatePresence>
 
       <button
         type="button"
-        onClick={onBackToPanel}
+        onClick={onReturnToPanel}
         className="absolute bottom-4 left-4 z-30 flex items-center gap-2 rounded-lg border px-3 py-2 text-[11px]"
-        style={{ backgroundColor: '#05060ea6', borderColor: '#ffffff18', backdropFilter: 'blur(12px)', color: `${theme.primary}45` }}
+        style={{
+          backgroundColor: '#05060ea6',
+          borderColor: '#ffffff18',
+          backdropFilter: 'blur(12px)',
+          color: `${theme.primary}45`,
+          transform: `scale(${overlayScale})`,
+          transformOrigin: 'bottom left',
+        }}
+        data-overlay-interactive="true"
+        title="Volver al panel principal"
       >
         <ArrowLeft size={12} />
         {!compactViewport ? 'Panel' : null}
@@ -1348,7 +1727,10 @@ export default function OverlayPanel({ desktopBg, onBackToPanel }: OverlayPanelP
               paddingTop: 58,
               paddingBottom: 44,
               opacity: opacity / 100,
+              transform: `scale(${overlayScale})`,
+              transformOrigin: side === 'right' ? 'top right' : 'top left',
             }}
+            data-overlay-interactive="true"
           >
             <span
               className="pointer-events-none absolute bottom-0 top-0 w-px"
@@ -1434,7 +1816,10 @@ export default function OverlayPanel({ desktopBg, onBackToPanel }: OverlayPanelP
               backgroundColor: '#05060edd',
               borderColor: `${theme.primary}22`,
               backdropFilter: 'blur(18px)',
+              transform: `scale(${overlayScale})`,
+              transformOrigin: side === 'right' ? 'bottom right' : 'bottom left',
             }}
+            data-overlay-interactive="true"
           >
             <motion.span
               className="flex h-5 w-5 items-center justify-center rounded-md"
@@ -1462,8 +1847,11 @@ export default function OverlayPanel({ desktopBg, onBackToPanel }: OverlayPanelP
           style={{
             [side === 'right' ? 'left' : 'right']: 10,
             opacity: 0.65,
+            transform: `scale(${overlayScale})`,
+            transformOrigin: side === 'right' ? 'top right' : 'top left',
           }}
           title={`${apiStatusText} · ${watchdogSnapshot.message} · api:${apiConnection} · stt:${sttMs}ms · apiMs:${apiMs}ms · tok:${tokens} · words:${words} · sid:${(backendSessionId || '--------').slice(0, 8)} · cid:${(conversationId || '--------').slice(0, 8)}`}
+          data-overlay-interactive="true"
         >
           <div className="mono text-[7px]" style={{ color: `${theme.primary}25` }}>
             SYS <span style={{ color: sysAudio ? theme.primary : theme.textGhost }}>{sysAudio ? 'ON' : 'OFF'}</span>

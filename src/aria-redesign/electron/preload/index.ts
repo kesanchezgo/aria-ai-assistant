@@ -11,6 +11,10 @@ interface ApiProxyStreamEvent {
 
 contextBridge.exposeInMainWorld('ariaDesktop', {
   getRuntimeConfig: () => ipcRenderer.invoke('aria:get-runtime-config'),
+  setWindowViewMode: (mode: 'panel' | 'overlay') =>
+    ipcRenderer.invoke('aria:set-window-view-mode', mode),
+  setOverlayMousePassthrough: (enabled: boolean) =>
+    ipcRenderer.invoke('aria:set-overlay-mouse-passthrough', enabled),
   loadSessionBundle: (bundlePath?: string) =>
     ipcRenderer.invoke('aria:load-session-bundle', bundlePath),
   saveRuntimeConfig: (payload: {

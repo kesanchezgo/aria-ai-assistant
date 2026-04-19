@@ -1,4 +1,4 @@
-import { AriaApiClient, resolveDynamicString } from './ariaApi'
+import { ApiRequestError, AriaApiClient } from './ariaApi'
 import {
   DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS,
   loadRuntimeConfig,
@@ -35,6 +35,7 @@ let initializingBackendSession: Promise<BackendSessionState> | null = null
 let watchdogTimer: number | null = null
 let watchdogTickInFlight = false
 const watchdogListeners = new Set<(snapshot: BackendWatchdogSnapshot) => void>()
+const WATCHDOG_WARN_BEFORE_SECONDS = 900
 let watchdogSnapshot: BackendWatchdogSnapshot = {
   state: 'idle',
   message: 'Watchdog inactivo',
@@ -119,9 +120,20 @@ const runWatchdogCheck = async (
   options: SessionHealthRuntimeOptions,
   triggerRecovery: boolean,
 ) => {
+  const normalizedSessionId = backend.sessionId.trim()
+  if (!normalizedSessionId) {
+    return {
+      healthy: false,
+      recovered: false,
+      recoveryAttempted: false,
+      bearerSecondsLeft: null,
+      message: 'session_id vacio: se omite watchdog',
+    } satisfies WatchdogCheckResult
+  }
+
   const initialPayload = await backend.client.getSessionWatchdog(
-    backend.sessionId,
-    options.warnBeforeSeconds,
+    normalizedSessionId,
+    WATCHDOG_WARN_BEFORE_SECONDS,
   )
 
   let evaluated = evaluateWatchdogPayload(
@@ -142,8 +154,13 @@ const runWatchdogCheck = async (
     })
 
     try {
+      await backend.client.recoverSession(normalizedSessionId, {
+        require_backend_api: false,
+      })
+    } catch {
+      // Fallback para backend legacy o recovery parcial.
       await backend.client.listConversations(
-        backend.sessionId,
+        normalizedSessionId,
         {
           limit: 1,
           offset: 0,
@@ -151,13 +168,11 @@ const runWatchdogCheck = async (
           autoRecover: true,
         },
       )
-    } catch {
-      // Keep going; second watchdog read will decide final status.
     }
 
     const recoveredPayload = await backend.client.getSessionWatchdog(
-      backend.sessionId,
-      options.warnBeforeSeconds,
+      normalizedSessionId,
+      WATCHDOG_WARN_BEFORE_SECONDS,
     )
 
     evaluated = evaluateWatchdogPayload(
@@ -264,7 +279,7 @@ const ensureConversation = async (client: AriaApiClient, sessionId: string) => {
   try {
     const created = await client.startNewConversation(sessionId, true)
     const createdConversation =
-      resolveDynamicString(created, ['conversation_id', 'conversationId', 'id']) || ''
+      resolveDynamicIdentifier(created, ['conversation_id', 'conversationId', 'id'])
 
     if (createdConversation) {
       return createdConversation
@@ -287,9 +302,170 @@ const ensureConversation = async (client: AriaApiClient, sessionId: string) => {
   }
 }
 
+const coerceBoolean = (value: unknown): boolean | null => {
+  if (typeof value === 'boolean') {
+    return value
+  }
+
+  if (typeof value === 'number') {
+    return value !== 0
+  }
+
+  if (typeof value === 'string') {
+    const lowered = value.trim().toLowerCase()
+    if (lowered === 'true') {
+      return true
+    }
+
+    if (lowered === 'false') {
+      return false
+    }
+  }
+
+  return null
+}
+
+const findFirstByKeys = (
+  value: unknown,
+  candidateKeys: readonly string[],
+  depth: number,
+): unknown => {
+  if (depth > 10 || !value || typeof value !== 'object') {
+    return undefined
+  }
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const nested = findFirstByKeys(item, candidateKeys, depth + 1)
+      if (typeof nested !== 'undefined') {
+        return nested
+      }
+    }
+
+    return undefined
+  }
+
+  const objectValue = value as Record<string, unknown>
+
+  for (const key of candidateKeys) {
+    const matchingEntry = Object.entries(objectValue).find(([entryKey]) =>
+      entryKey.localeCompare(key, undefined, { sensitivity: 'accent' }) === 0,
+    )
+
+    if (matchingEntry) {
+      return matchingEntry[1]
+    }
+  }
+
+  for (const nestedValue of Object.values(objectValue)) {
+    const nested = findFirstByKeys(nestedValue, candidateKeys, depth + 1)
+    if (typeof nested !== 'undefined') {
+      return nested
+    }
+  }
+
+  return undefined
+}
+
+const resolveDynamicBoolean = (
+  payload: unknown,
+  candidateKeys: readonly string[],
+): boolean | null => {
+  const value = findFirstByKeys(payload, candidateKeys, 0)
+  return coerceBoolean(value)
+}
+
+const resolveDynamicIdentifier = (
+  payload: unknown,
+  candidateKeys: readonly string[],
+) => {
+  const value = findFirstByKeys(payload, candidateKeys, 0)
+  if (typeof value !== 'string') {
+    return ''
+  }
+
+  return value.trim()
+}
+
+const resolveSessionIdFromInitPayload = (payload: unknown) => {
+  return resolveDynamicIdentifier(payload, ['session_id'])
+}
+
+const extractApiErrorDetail = (body: string) => {
+  if (!body) {
+    return ''
+  }
+
+  try {
+    const parsed = JSON.parse(body) as Record<string, unknown>
+    const detail = parsed.detail
+    if (typeof detail === 'string') {
+      return detail
+    }
+
+    if (typeof detail !== 'undefined') {
+      return JSON.stringify(detail)
+    }
+
+    return ''
+  } catch {
+    return ''
+  }
+}
+
+const logSessionInitError = (context: string, error: unknown) => {
+  if (error instanceof ApiRequestError) {
+    const detail = extractApiErrorDetail(error.body)
+    const detailSuffix = detail ? ` | detail=${detail}` : ''
+    console.error(
+      `[backendSession] ${context} fallo HTTP ${error.statusCode}${detailSuffix} | body=${error.body || '(vacio)'}`,
+    )
+    return
+  }
+
+  if (error instanceof Error) {
+    console.error(`[backendSession] ${context} fallo: ${error.message}`)
+    return
+  }
+
+  console.error(`[backendSession] ${context} fallo`, error)
+}
+
+const isRouteNotFoundDetail = (detail: string) => {
+  return detail.trim().localeCompare('Not Found', undefined, { sensitivity: 'accent' }) === 0
+}
+
+const isSessionNotFoundDetail = (detail: string, body: string) => {
+  if (/session\s*not\s*found/i.test(detail)) {
+    return true
+  }
+
+  return /session\s*not\s*found/i.test(body)
+}
+
+const isWatchdogRouteMalformedError = (error: unknown) => {
+  if (!(error instanceof ApiRequestError) || error.statusCode !== 404) {
+    return false
+  }
+
+  const detail = extractApiErrorDetail(error.body)
+  return isRouteNotFoundDetail(detail)
+}
+
+const isWatchdogSessionMissingError = (error: unknown) => {
+  if (!(error instanceof ApiRequestError) || error.statusCode !== 404) {
+    return false
+  }
+
+  const detail = extractApiErrorDetail(error.body)
+  return isSessionNotFoundDetail(detail, error.body)
+}
+
 const buildBackendSession = async (): Promise<BackendSessionState> => {
   const runtime = await loadRuntimeConfig()
   const client = new AriaApiClient(runtime.config)
+  const bootstrapCaptureFile =
+    runtime.config.bootstrapCaptureFile?.trim() || 'capture.ndjson'
 
   const health = await client.getHealth()
   if (!health.ok) {
@@ -297,49 +473,139 @@ const buildBackendSession = async (): Promise<BackendSessionState> => {
   }
 
   let sessions = await client.listSessions()
-  let sessionId = sessions.sessions[0] || ''
+  let sessionId = (sessions.sessions[0] || '').trim()
+  let relaxedInitUsed = false
+  let relaxedInitCheckOk: boolean | null = null
 
   if (!sessionId && runtime.config.autoImportBundleOnEmptySessions) {
     const bundle = await loadSessionBundle(runtime.config.sessionBundlePath)
     if (bundle) {
-      try {
+      const primaryStrictCheck = runtime.config.sessionImportStrictCheck
+
+      const tryImportBundle = async (strictCheck: boolean) => {
         const imported = await client.importSessionBundle({
           bundle,
-          strict_check: runtime.config.sessionImportStrictCheck,
+          strict_check: strictCheck,
         })
 
-        sessionId =
-          resolveDynamicString(imported, ['session_id', 'sessionId', 'id']) || ''
-      } catch {
-        // If import fails, continue to bootstrap fallback.
+        const importedSessionId = resolveSessionIdFromInitPayload(imported)
+
+        if (!importedSessionId) {
+          return ''
+        }
+
+        sessionId = importedSessionId
+        if (!strictCheck) {
+          relaxedInitUsed = true
+          relaxedInitCheckOk = resolveDynamicBoolean(imported, ['check_ok', 'checkOk'])
+        }
+
+        return importedSessionId
+      }
+
+      try {
+        await tryImportBundle(primaryStrictCheck)
+      } catch (error) {
+        logSessionInitError(
+          `Import de bundle (strict_check=${String(primaryStrictCheck)})`,
+          error,
+        )
+      }
+
+      if (!sessionId && primaryStrictCheck !== false) {
+        try {
+          await tryImportBundle(false)
+        } catch (error) {
+          logSessionInitError('Import de bundle diagnostico (strict_check=false)', error)
+        }
       }
     }
   }
 
   if (!sessionId) {
-    try {
+    const primaryStrictCheck = runtime.config.sessionImportStrictCheck
+
+    const tryBootstrap = async (strictCheck: boolean) => {
       const bootstrapped = await client.bootstrapSession({
-        capture_file: runtime.config.bootstrapCaptureFile,
+        capture_file: bootstrapCaptureFile,
         refresh_sentinel: true,
         refresh_conduit: true,
         allow_mode_fallback: true,
-        strict_check: runtime.config.sessionImportStrictCheck,
+        strict_check: strictCheck,
       })
 
-      sessionId =
-        resolveDynamicString(bootstrapped, ['session_id', 'sessionId', 'id']) || ''
-    } catch {
-      // Final retry by listing sessions again.
+      const bootstrappedSessionId = resolveSessionIdFromInitPayload(bootstrapped)
+
+      if (!bootstrappedSessionId) {
+        return ''
+      }
+
+      sessionId = bootstrappedSessionId
+      if (!strictCheck) {
+        relaxedInitUsed = true
+        relaxedInitCheckOk = resolveDynamicBoolean(bootstrapped, ['check_ok', 'checkOk'])
+      }
+
+      return bootstrappedSessionId
+    }
+
+    try {
+      await tryBootstrap(primaryStrictCheck)
+    } catch (error) {
+      logSessionInitError(
+        `Bootstrap de sesion (strict_check=${String(primaryStrictCheck)})`,
+        error,
+      )
+    }
+
+    if (!sessionId && primaryStrictCheck !== false) {
+      try {
+        await tryBootstrap(false)
+      } catch (error) {
+        logSessionInitError('Bootstrap diagnostico (strict_check=false)', error)
+      }
     }
   }
 
   if (!sessionId) {
     sessions = await client.listSessions()
-    sessionId = sessions.sessions[0] || ''
+    sessionId = (sessions.sessions[0] || '').trim()
   }
 
   if (!sessionId) {
     throw new Error('API conectada pero sessions=0')
+  }
+
+  if (relaxedInitUsed && relaxedInitCheckOk === false) {
+    console.warn(
+      '[backendSession] La sesion se creo con strict_check=false pero check_ok=false. Ejecutando recover antes de /message.',
+    )
+
+    try {
+      await client.recoverSession(sessionId, {
+        require_backend_api: false,
+      })
+    } catch (error) {
+      logSessionInitError('Recover posterior a strict_check=false (check_ok=false)', error)
+    }
+
+    try {
+      const watchdog = await client.getSessionWatchdog(
+        sessionId,
+        WATCHDOG_WARN_BEFORE_SECONDS,
+      )
+
+      if (
+        watchdog.watchdog.bearer_expired ||
+        watchdog.watchdog.recommend_recapture
+      ) {
+        console.warn(
+          '[backendSession] La sesion continua degradada tras recover. Se recomienda recapturar flujo/cookies antes de usar /message.',
+        )
+      }
+    } catch (error) {
+      logSessionInitError('Validacion watchdog tras recover diagnostico', error)
+    }
   }
 
   const conversationId = await ensureConversation(client, sessionId)
@@ -388,6 +654,67 @@ export const checkBackendSessionHealth = async () => {
     applyWatchdogCheckResult(result)
     return result
   } catch (error) {
+    if (isWatchdogRouteMalformedError(error)) {
+      const detail = error instanceof ApiRequestError ? extractApiErrorDetail(error.body) : ''
+      const message = `Watchdog 404: ruta mal construida (${detail || 'Not Found'})`
+      updateWatchdogSnapshot({
+        state: 'error',
+        message,
+        checkedAt: Date.now(),
+      })
+
+      return {
+        healthy: false,
+        recovered: false,
+        recoveryAttempted: false,
+        bearerSecondsLeft: null,
+        message,
+      } satisfies WatchdogCheckResult
+    }
+
+    if (isWatchdogSessionMissingError(error)) {
+      try {
+        const sessions = await cachedBackendSession.client.listSessions()
+        const availableSessions = sessions.sessions
+          .filter((entry): entry is string => typeof entry === 'string')
+          .map((entry) => entry.trim())
+          .filter((entry) => entry.length > 0)
+
+        if (availableSessions.length === 0) {
+          console.warn(
+            '[backendSession] /sessions count=0 tras Session not found. Reimportando y reemplazando session_id...',
+          )
+
+          const refreshed = await ensureBackendSession(true)
+          const options = getSessionHealthOptions(refreshed.runtime)
+          const recoveredResult = await runWatchdogCheck(refreshed, options, true)
+          applyWatchdogCheckResult(recoveredResult)
+          return recoveredResult
+        }
+
+        const replacementSessionId = availableSessions[0]
+        if (replacementSessionId && replacementSessionId !== cachedBackendSession.sessionId) {
+          const replacementConversationId = await ensureConversation(
+            cachedBackendSession.client,
+            replacementSessionId,
+          )
+
+          cachedBackendSession = {
+            ...cachedBackendSession,
+            sessionId: replacementSessionId,
+            conversationId: replacementConversationId,
+          }
+
+          const options = getSessionHealthOptions(cachedBackendSession.runtime)
+          const recoveredResult = await runWatchdogCheck(cachedBackendSession, options, true)
+          applyWatchdogCheckResult(recoveredResult)
+          return recoveredResult
+        }
+      } catch (recoveryError) {
+        logSessionInitError('Reconexion tras Session not found en watchdog', recoveryError)
+      }
+    }
+
     const message = error instanceof Error ? `Watchdog error: ${error.message}` : 'Watchdog error temporal'
     updateWatchdogSnapshot({
       state: 'error',

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace AIAssistant.Shared.Contracts.Api;
 
@@ -158,6 +159,10 @@ public sealed record ConversationItem
 
 public sealed record SendMessageResponse
 {
+    private static readonly Regex LeadingOutputLabelRegex = new(
+        @"^\s*output\s*:\s*",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
     private static readonly string[] AssistantTextKeys =
     {
         "reply",
@@ -315,7 +320,12 @@ public sealed record SendMessageResponse
             return false;
         }
 
-        var trimmed = value.Trim();
+        var trimmed = StripLeadingOutputLabel(value);
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            return false;
+        }
+
         if (string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase)
             || string.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase)
             || LooksLikeGuid(trimmed))
@@ -330,6 +340,24 @@ public sealed record SendMessageResponse
     private static bool LooksLikeGuid(string value)
     {
         return Guid.TryParse(value, out _);
+    }
+
+    private static string StripLeadingOutputLabel(string value)
+    {
+        var normalized = value;
+
+        for (var index = 0; index < 3; index++)
+        {
+            var withoutPrefix = LeadingOutputLabelRegex.Replace(normalized, string.Empty).TrimStart();
+            if (string.Equals(withoutPrefix, normalized, StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            normalized = withoutPrefix;
+        }
+
+        return normalized.Trim();
     }
 }
 

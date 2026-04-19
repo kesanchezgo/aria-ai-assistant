@@ -44,6 +44,7 @@ La UI ya esta conectada al backend local de ARIA (mismos endpoints del cliente .
 - `GET /sessions/{sessionId}/conversations`
 - `POST /sessions/{sessionId}/conversation/new`
 - `POST /sessions/{sessionId}/message`
+- `POST /sessions/{sessionId}/message/stream` (preferido para mostrar primer token antes)
 
 Documentacion oficial del API local:
 - Swagger UI: http://127.0.0.1:8010/docs
@@ -53,8 +54,9 @@ Documentacion oficial del API local:
 Comportamiento:
 
 1. Al iniciar, intenta resolver sesion activa (listado -> import -> bootstrap).
-2. El envio de turnos usa `POST /sessions/{sessionId}/message`.
-3. Si falla API, hace fallback controlado a respuesta simulada.
+2. El envio de turnos usa `POST /sessions/{sessionId}/message/stream` por defecto.
+3. Si `/message/stream` no existe, el cliente hace fallback automatico a `POST /sessions/{sessionId}/message`.
+4. Si falla API, hace fallback controlado a respuesta simulada.
 
 ## Captura de audio real (Electron)
 
@@ -66,7 +68,7 @@ En modo `dev:electron`, el boton `Escuchar` ya no depende solo de simulacion:
 4. Transcribe por motor configurado:
 	- `WhisperLocal`: ejecuta `whisper-cli.exe` con modelo local.
 	- `OpenAiCompatible`: envia multipart a `Transcription.BaseUrl + Endpoint`.
-5. Normaliza transcript y lo envia a `/sessions/{sessionId}/message`.
+5. Normaliza transcript y lo envia a `/sessions/{sessionId}/message/stream` (o `/message` por fallback).
 
 Notas:
 

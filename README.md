@@ -63,7 +63,8 @@ Documentacion publicada por backend FastAPI:
 
 Notas clave de contrato actual:
 - El endpoint soportado para mensajes es `POST /sessions/{session_id}/message`.
-- `POST /sessions/{session_id}/message/stream` no forma parte del OpenAPI actual.
+- El endpoint de streaming recomendado es `POST /sessions/{session_id}/message/stream`.
+- Si `/message/stream` no existe en un backend anterior, el cliente hace fallback automatico a `/message`.
 
 Uso recomendado para otros clientes:
 - Importar contrato desde /openapi.json.
@@ -169,8 +170,8 @@ dotnet test tests/AIAssistant.Tests/AIAssistant.Tests.csproj --filter "Category=
 ```
 
 Nota:
-- En el backend actual documentado en /openapi.json no existe `POST /sessions/{session_id}/message/stream`.
-- Usar solo `POST /sessions/{session_id}/message`.
+- En backends nuevos existe `POST /sessions/{session_id}/message/stream` para primer token temprano.
+- Si el backend no expone esa ruta, el cliente vuelve automaticamente a `POST /sessions/{session_id}/message`.
 
 Para volver al comportamiento normal de unit tests:
 
