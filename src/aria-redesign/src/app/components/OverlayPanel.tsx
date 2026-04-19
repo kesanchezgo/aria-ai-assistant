@@ -53,7 +53,6 @@ interface OverlayPanelProps {
   desktopBg: string
   onBackToPanel: () => void
   transparentDesktop?: boolean
-  overlayScale: number
   overlayScalePct: number
   onOverlayZoomOut: () => void
   onOverlayZoomIn: () => void
@@ -448,7 +447,7 @@ function FloatingBubble({
             animate={isAi && cursor ? { opacity: [0.4, 1, 0.4] } : { opacity: 1 }}
             transition={{ duration: MOTION_TEMPO.pulseFast, repeat: Number.POSITIVE_INFINITY }}
           />
-          <span className="orbitron text-[8px] tracking-[0.18em]" style={{ color: `${accent}cc` }}>
+          <span className="orbitron text-[8px] tracking-[0.18em]" style={{ color: `${accent}65` }}>
             {isAi ? 'ARIA' : 'AUDIO'}
           </span>
           <span className="mono ml-auto text-[8px]" style={{ color: 'var(--aria-text-vghost)' }}>
@@ -462,8 +461,9 @@ function FloatingBubble({
         style={{
           clipPath: 'polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%)',
           borderColor: `${accent}24`,
-          backgroundColor: isAi ? `${primary}18` : `${secondary}14`,
+          backgroundColor: isAi ? `${primary}0a` : `${secondary}07`,
           backdropFilter: 'blur(16px) saturate(1.6)',
+          boxShadow: `0 4px 28px ${isAi ? `${primary}12` : `${secondary}0a`}, inset 0 0 0 1px rgba(255,255,255,0.02)`,
         }}
       >
         <span className="absolute right-[6px] top-0 h-px w-[6px]" style={{ backgroundColor: accent, opacity: 0.65 }} />
@@ -566,7 +566,6 @@ export default function OverlayPanel({
   desktopBg,
   onBackToPanel,
   transparentDesktop = false,
-  overlayScale,
   overlayScalePct,
   onOverlayZoomOut,
   onOverlayZoomIn,
@@ -604,6 +603,7 @@ export default function OverlayPanel({
   const [showWaitingDots, setShowWaitingDots] = useState(
     initialBackendSession?.runtime.overlay.showWaitingIndicator ?? true,
   )
+  const [isToolbarDragging, setIsToolbarDragging] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [barHidden, setBarHidden] = useState(false)
   const [msgs, setMsgs] = useState<OverlayMessage[]>([])
@@ -666,6 +666,8 @@ export default function OverlayPanel({
   const effectiveBubbleWidth = Math.max(widthSliderMin, Math.min(bubbleWidth, widthSliderMax))
 
   const startToolbarDrag = (event: PointerEvent<HTMLDivElement>) => {
+    setIsToolbarDragging(true)
+    void applyMousePassthrough(false)
     dragControls.start(event)
   }
 
@@ -704,6 +706,11 @@ export default function OverlayPanel({
     }
 
     const evaluateInteractiveZone = (clientX: number, clientY: number) => {
+      if (isToolbarDragging) {
+        void applyMousePassthrough(false)
+        return
+      }
+
       const target = document.elementFromPoint(clientX, clientY) as HTMLElement | null
       const overInteractiveZone = Boolean(
         target?.closest('[data-overlay-interactive="true"]'),
@@ -725,7 +732,7 @@ export default function OverlayPanel({
       window.removeEventListener('mousemove', onMouseMove)
       void applyMousePassthrough(false)
     }
-  }, [applyMousePassthrough, transparentDesktop])
+  }, [applyMousePassthrough, isToolbarDragging, transparentDesktop])
 
   useEffect(() => {
     return () => {
@@ -1413,6 +1420,14 @@ export default function OverlayPanel({
             drag
             dragControls={dragControls}
             dragListener={false}
+            onDragStart={() => {
+              setIsToolbarDragging(true)
+              void applyMousePassthrough(false)
+            }}
+            onDragEnd={() => {
+              setIsToolbarDragging(false)
+              void applyMousePassthrough(false)
+            }}
             dragConstraints={rootRef}
             dragMomentum={false}
             dragElastic={0}
@@ -1425,8 +1440,6 @@ export default function OverlayPanel({
               top: 12,
               left: 12,
               maxWidth: 'calc(100vw - 16px)',
-              transform: `scale(${overlayScale})`,
-              transformOrigin: 'top left',
             }}
             data-overlay-interactive="true"
           >
@@ -1702,8 +1715,6 @@ export default function OverlayPanel({
           borderColor: '#ffffff18',
           backdropFilter: 'blur(12px)',
           color: `${theme.primary}45`,
-          transform: `scale(${overlayScale})`,
-          transformOrigin: 'bottom left',
         }}
         data-overlay-interactive="true"
         title="Volver al panel principal"
@@ -1727,8 +1738,6 @@ export default function OverlayPanel({
               paddingTop: 58,
               paddingBottom: 44,
               opacity: opacity / 100,
-              transform: `scale(${overlayScale})`,
-              transformOrigin: side === 'right' ? 'top right' : 'top left',
             }}
             data-overlay-interactive="true"
           >
@@ -1816,8 +1825,6 @@ export default function OverlayPanel({
               backgroundColor: '#05060edd',
               borderColor: `${theme.primary}22`,
               backdropFilter: 'blur(18px)',
-              transform: `scale(${overlayScale})`,
-              transformOrigin: side === 'right' ? 'bottom right' : 'bottom left',
             }}
             data-overlay-interactive="true"
           >
@@ -1847,8 +1854,6 @@ export default function OverlayPanel({
           style={{
             [side === 'right' ? 'left' : 'right']: 10,
             opacity: 0.65,
-            transform: `scale(${overlayScale})`,
-            transformOrigin: side === 'right' ? 'top right' : 'top left',
           }}
           title={`${apiStatusText} · ${watchdogSnapshot.message} · api:${apiConnection} · stt:${sttMs}ms · apiMs:${apiMs}ms · tok:${tokens} · words:${words} · sid:${(backendSessionId || '--------').slice(0, 8)} · cid:${(conversationId || '--------').slice(0, 8)}`}
           data-overlay-interactive="true"

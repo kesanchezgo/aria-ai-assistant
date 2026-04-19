@@ -1103,6 +1103,10 @@ const applyWindowViewMode = (
         targetWindow.unmaximize()
       }
 
+      if (targetWindow.isFullScreen()) {
+        targetWindow.setFullScreen(false)
+      }
+
       const displayBounds = resolveOverlayDisplayBounds()
       targetWindow.setBounds(displayBounds)
       targetWindow.setBackgroundColor('#00000000')
@@ -1116,7 +1120,6 @@ const applyWindowViewMode = (
       targetWindow.setResizable(false)
       targetWindow.setMinimizable(false)
       targetWindow.setMaximizable(false)
-      targetWindow.setFullScreen(true)
       targetWindow.focus()
       overlayMousePassthroughEnabled = false
 

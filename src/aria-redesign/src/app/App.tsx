@@ -156,15 +156,15 @@ function AppChrome() {
 
   return (
     <div
-      className="flex h-full flex-col"
+      className="size-full flex flex-col overflow-hidden"
       style={{
         backgroundColor:
-          view === 'overlay' && isDesktopRuntime ? 'transparent' : theme.bg,
+          view === 'overlay' && isDesktopRuntime ? 'transparent' : theme.bgDeep,
       }}
     >
       {view === 'panel' ? (
         <header
-          className="relative z-30 flex h-8 items-center justify-between border-b px-2"
+          className="relative z-30 flex items-center justify-between border-b px-3 py-1.5"
           style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderDim }}
         >
         <motion.span
@@ -175,32 +175,32 @@ function AppChrome() {
         />
 
         <div className="flex items-center gap-2">
-          <div className="flex items-center rounded-xl border p-[2px]" style={{ borderColor: theme.borderDim, backgroundColor: `${theme.primary}06` }}>
+          <div className="flex items-center gap-0.5 rounded-lg p-1" style={{ backgroundColor: `${theme.primary}06` }}>
             <button
               type="button"
               onClick={() => setView('panel')}
-              className={`flex items-center gap-1 rounded-lg py-1 text-[10px] ${compactChrome ? 'px-2' : 'px-3'}`}
+              className={`flex items-center gap-1.5 rounded-md py-1.5 text-[10px] ${compactChrome ? 'px-2' : 'px-2.5'}`}
               style={{
-                color: theme.primary,
-                backgroundColor: `${theme.primary}12`,
-                border: `1px solid ${theme.primary}26`,
+                color: view === 'panel' ? theme.primary : `${theme.primary}30`,
+                backgroundColor: view === 'panel' ? `${theme.primary}12` : 'transparent',
+                border: view === 'panel' ? `1px solid ${theme.primary}26` : '1px solid transparent',
               }}
             >
-              <Layers size={10} />
+              <Layers size={11} />
               {!compactChrome ? 'Panel Principal' : null}
             </button>
 
             <button
               type="button"
               onClick={() => setView('overlay')}
-              className={`flex items-center gap-1 rounded-lg py-1 text-[10px] ${compactChrome ? 'px-2' : 'px-3'}`}
+              className={`flex items-center gap-1.5 rounded-md py-1.5 text-[10px] ${compactChrome ? 'px-2' : 'px-2.5'}`}
               style={{
-                color: `${theme.primary}30`,
+                color: `${theme.secondary}30`,
                 backgroundColor: 'transparent',
                 border: '1px solid transparent',
               }}
             >
-              <Eye size={10} />
+              <Eye size={11} />
               {!compactChrome ? 'Vista Overlay' : null}
             </button>
           </div>
@@ -213,7 +213,7 @@ function AppChrome() {
               transition={{ duration: 1.1, repeat: Number.POSITIVE_INFINITY }}
             />
             {!compactChrome ? (
-              <span className="orbitron text-[10px] tracking-[0.2em]" style={{ color: `${theme.primary}45` }}>
+              <span className="orbitron text-[10px] tracking-[0.2em]" style={{ color: theme.textVGhost }}>
                 ARIA v2.1
               </span>
             ) : null}
@@ -222,7 +222,7 @@ function AppChrome() {
 
         <div className="flex items-center gap-2">
           {!compactChrome ? (
-            <span className="orbitron text-[8px] tracking-[0.2em]" style={{ color: `${theme.primary}35` }}>
+            <span className="orbitron text-[8px] tracking-[0.2em]" style={{ color: theme.textVGhost }}>
               ZOOM
             </span>
           ) : null}
@@ -230,8 +230,13 @@ function AppChrome() {
           <button
             type="button"
             onClick={onGlobalZoomOut}
+            disabled={scaleIdx === 0}
             className="flex h-6 w-6 items-center justify-center rounded-md border"
-            style={{ borderColor: theme.borderDim, color: `${theme.primary}55`, backgroundColor: `${theme.primary}06` }}
+            style={{
+              borderColor: theme.borderDim,
+              color: scaleIdx === 0 ? theme.textVGhost : theme.textGhost,
+              backgroundColor: `${theme.primary}05`,
+            }}
           >
             <ZoomOut size={12} />
           </button>
@@ -240,7 +245,11 @@ function AppChrome() {
             type="button"
             onClick={onGlobalZoomReset}
             className={`mono flex items-center rounded-md border text-[10px] ${compactChrome ? 'h-7 px-1.5' : 'h-6 px-2'}`}
-            style={{ borderColor: theme.borderDim, color: theme.primary, backgroundColor: `${theme.primary}0a` }}
+            style={{
+              borderColor: scaleIdx === DEFAULT_SCALE_INDEX ? `${theme.primary}22` : theme.borderDim,
+              color: scaleIdx === DEFAULT_SCALE_INDEX ? `${theme.primary}bb` : theme.textGhost,
+              backgroundColor: scaleIdx === DEFAULT_SCALE_INDEX ? `${theme.primary}10` : `${theme.primary}04`,
+            }}
           >
             {ultraCompactChrome ? scalePct : `${scalePct}%`}
           </button>
@@ -248,8 +257,13 @@ function AppChrome() {
           <button
             type="button"
             onClick={onGlobalZoomIn}
+            disabled={scaleIdx === SCALE_STEPS.length - 1}
             className="flex h-6 w-6 items-center justify-center rounded-md border"
-            style={{ borderColor: theme.borderDim, color: `${theme.primary}55`, backgroundColor: `${theme.primary}06` }}
+            style={{
+              borderColor: theme.borderDim,
+              color: scaleIdx === SCALE_STEPS.length - 1 ? theme.textVGhost : theme.textGhost,
+              backgroundColor: `${theme.primary}05`,
+            }}
           >
             <ZoomIn size={12} />
           </button>
@@ -258,7 +272,7 @@ function AppChrome() {
       ) : null}
 
       <div className="relative min-h-0 flex-1 overflow-hidden">
-        <div className="h-full" style={view === 'panel' ? scaledStyle : undefined}>
+        <div className="h-full" style={scaledStyle}>
           <AnimatePresence mode="wait" initial={false}>
             {view === 'panel' ? (
               <motion.div
@@ -283,7 +297,6 @@ function AppChrome() {
                 <OverlayPanel
                   desktopBg={DESKTOP_BG}
                   transparentDesktop={isDesktopRuntime}
-                  overlayScale={scale}
                   overlayScalePct={scalePct}
                   onOverlayZoomOut={onGlobalZoomOut}
                   onOverlayZoomIn={onGlobalZoomIn}

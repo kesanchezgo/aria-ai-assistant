@@ -24,11 +24,13 @@ import {
   MicOff,
   Monitor,
   MonitorOff,
+  Volume2,
   Network,
   Play,
   Plus,
   RadioTower,
   RefreshCw,
+  ArrowRight,
   Send,
   Settings,
   Sparkles,
@@ -408,19 +410,16 @@ const buildFastManualPrompt = (mode: ModeId, input: string) => {
     return ''
   }
 
-  if (mode === 'english') {
-    return `English practice. Reply in max 2 short B1 sentences. End with "Fix:" + one correction. Input: ${clean}`
-  }
-
   if (mode === 'meeting') {
-    return `Resume en maximo 2 bullets accionables. Input: ${clean}`
+    return [
+      'Modo: Meeting Notes.',
+      'Objetivo: Resume en maximo 2 bullets accionables.',
+      'Entrada:',
+      clean,
+    ].join('\n')
   }
 
-  if (mode === 'interview') {
-    return `Entrevista tecnica. Responde en maximo 2 frases concretas. Input: ${clean}`
-  }
-
-  return clean
+  return buildPromptFromUiMode(mode, clean)
 }
 
 const copyWithExecCommand = (text: string) => {
@@ -506,7 +505,7 @@ function Toggle({ on, color }: { on: boolean; color: string }) {
   return (
     <span
       aria-hidden="true"
-      className="relative h-4 w-7 rounded-full border"
+      className="relative h-4 w-7 overflow-hidden rounded-full border"
       style={{
         backgroundColor: on ? `${color}90` : '#ffffff0d',
         borderColor: on ? color : '#ffffff12',
@@ -514,8 +513,8 @@ function Toggle({ on, color }: { on: boolean; color: string }) {
       }}
     >
       <motion.span
-        className="absolute top-[1px] h-3 w-3 rounded-full bg-white"
-        animate={{ x: on ? 12 : 2 }}
+        className="absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full bg-white"
+        animate={{ left: on ? 12 : 2 }}
         transition={{ type: 'spring', stiffness: 500, damping: 30 }}
       />
     </span>
@@ -670,9 +669,9 @@ function MsgBubble({
     >
       <div className="mb-1 ml-1 flex items-center gap-2">
         <span className="flex h-4 w-4 items-center justify-center rounded-md" style={{ backgroundColor: `${accent}16` }}>
-          {isAi ? <Zap size={9} style={{ color: accent }} /> : <Mic size={9} style={{ color: accent }} />}
+          {isAi ? <Zap size={9} style={{ color: accent }} /> : <Volume2 size={9} style={{ color: accent }} />}
         </span>
-        <span className="orbitron text-[7px] tracking-[0.2em]" style={{ color: `${accent}bb` }}>
+        <span className="orbitron text-[7px] tracking-[0.2em]" style={{ color: `${accent}65` }}>
           {isAi ? 'ARIA' : 'AUDIO IN'}
         </span>
         <span className="mono ml-auto text-[7px]" style={{ color: 'var(--aria-text-vghost)' }}>
@@ -681,14 +680,14 @@ function MsgBubble({
       </div>
 
       <div
-        className="relative ml-6 overflow-hidden border px-3.5 py-2.5 text-xs"
+        className="relative ml-6 px-3.5 py-2.5 text-xs"
         style={{
           clipPath: 'polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px))',
           lineHeight: 1.72,
           whiteSpace: 'pre-wrap',
           overflowWrap: 'anywhere',
           backgroundColor: isAi ? `${primary}06` : `${secondary}05`,
-          borderColor: isAi ? `${primary}18` : `${secondary}14`,
+          border: `1px solid ${isAi ? `${primary}18` : `${secondary}14`}`,
           boxShadow: isAi ? `0 0 22px ${primary}07` : 'none',
           color: isAi ? 'var(--aria-text-sec)' : 'var(--aria-text-audio)',
         }}
@@ -703,8 +702,8 @@ function MsgBubble({
         <button
           type="button"
           onClick={() => onCopy(msg.id, msg.content)}
-          className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-md border opacity-0 transition group-hover:opacity-100"
-          style={{ backgroundColor: 'var(--aria-bg-deep)dd', borderColor: `${accent}24` }}
+          className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-md opacity-0 transition group-hover:opacity-100"
+          style={{ backgroundColor: 'var(--aria-bg-deep)dd' }}
         >
           {copied ? <Check size={12} style={{ color: 'var(--aria-success)' }} /> : <Copy size={11} style={{ color: 'var(--aria-text-ghost)' }} />}
         </button>
@@ -714,7 +713,7 @@ function MsgBubble({
             <span className="mono text-[7px]" style={{ color: 'var(--aria-text-vghost)' }}>
               ~{tokens} tokens · {words} words
             </span>
-            <span className="orbitron text-[7px] tracking-[0.18em]" style={{ color: `${primary}65` }}>
+            <span className="orbitron text-[7px] tracking-[0.18em]" style={{ color: `${primary}25` }}>
               ARIA · GPT-4
             </span>
           </div>
@@ -2259,9 +2258,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
           <section className={`border-t ${compactUi ? 'p-2.5' : 'p-3'}`} style={{ borderColor: theme.borderDim }}>
             <div
-              className="relative overflow-hidden border p-3"
+              className="relative flex items-end gap-2 overflow-hidden rounded-lg border p-2"
               style={{
-                backgroundColor: '#ffffff05',
+                backgroundColor: 'rgba(255,255,255,0.02)',
                 borderColor: `${theme.primary}0e`,
                 clipPath: 'polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%)',
               }}
@@ -2269,38 +2268,42 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
               <span className="absolute right-[8px] top-0 h-px w-[8px]" style={{ backgroundColor: theme.primary, opacity: 0.35 }} />
               <span className="absolute right-0 top-0 h-[8px] w-px" style={{ backgroundColor: theme.primary, opacity: 0.35 }} />
 
-              <div className="flex items-end gap-2">
-                <textarea
-                  rows={2}
-                  value={inputText}
-                  onChange={(event) => setInputText(event.target.value)}
-                  onKeyDown={onInputKeyDown}
-                  className="min-h-[52px] flex-1 bg-transparent text-xs outline-none"
-                  style={{ color: theme.textPrimary, caretColor: theme.primary }}
-                  placeholder="Escribe una pregunta o mensaje manual..."
-                />
+              <textarea
+                rows={2}
+                value={inputText}
+                onChange={(event) => setInputText(event.target.value)}
+                onKeyDown={onInputKeyDown}
+                spellCheck={false}
+                autoCorrect="off"
+                className="flex-1 resize-none border-0 bg-transparent text-xs outline-none ring-0 focus:border-0 focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0"
+                style={{ color: theme.textSec, caretColor: theme.primary, border: 'none', boxShadow: 'none' }}
+                placeholder="Escribe una pregunta o mensaje manual..."
+              />
 
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.97 }}
-                  onClick={sendManualMessage}
-                  disabled={!inputText.trim()}
-                  className="flex h-10 items-center gap-2 rounded-xl border px-4 text-[11px] font-semibold disabled:opacity-40"
-                  style={{
-                    borderColor: `${theme.primary}32`,
-                    background: inputText.trim()
-                      ? `linear-gradient(135deg, ${theme.primary}16, ${theme.primaryDeep}16)`
-                      : '#ffffff05',
-                    color: inputText.trim() ? theme.primary : theme.textGhost,
-                  }}
-                >
-                  <Send size={12} />
-                  Enviar
-                </motion.button>
-              </div>
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.97 }}
+                onClick={sendManualMessage}
+                disabled={!inputText.trim()}
+                className="flex shrink-0 items-center gap-1.5 rounded-md border px-3 py-2 text-[9px] transition-all disabled:opacity-40"
+                style={{
+                  borderColor: inputText.trim() ? `${theme.primary}32` : '#ffffff0a',
+                  background: inputText.trim()
+                    ? `linear-gradient(135deg, ${theme.primary}16, ${theme.primaryDeep}16)`
+                    : 'rgba(255,255,255,0.02)',
+                  color: inputText.trim() ? theme.primary : theme.textVGhost,
+                  textShadow: inputText.trim() ? `0 0 10px ${theme.primary}50` : 'none',
+                }}
+              >
+                <Send size={9} />
+                Enviar
+              </motion.button>
+            </div>
 
-              <p className="mt-1 text-[7px]" style={{ color: theme.textVGhost }}>
-                → Enter enviar · Shift+Enter nueva linea{conversationId ? ` · conv ${conversationId.slice(0, 8)}` : ''}
+            <div className="mt-1 flex items-center gap-1 px-1">
+              <ArrowRight size={7} style={{ color: theme.textVGhost }} />
+              <p className="text-[7px]" style={{ color: theme.textVGhost }}>
+                Enter enviar · Shift+Enter nueva línea
               </p>
             </div>
           </section>

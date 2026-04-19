@@ -2,29 +2,29 @@
 
 :root {
   --aria-bg: #181a27;
-  --aria-bg-deep: #101320;
-  --aria-bg-card: #1c2031;
-  --aria-bg-hover: #222740;
-  --aria-border: #818cf835;
-  --aria-border-dim: #818cf81a;
-  --aria-border-hov: #818cf855;
+  --aria-bg-deep: #151722;
+  --aria-bg-card: rgba(129, 140, 248, 0.05);
+  --aria-bg-hover: rgba(129, 140, 248, 0.08);
+  --aria-border: rgba(129, 140, 248, 0.11);
+  --aria-border-dim: rgba(129, 140, 248, 0.06);
+  --aria-border-hov: rgba(129, 140, 248, 0.22);
   --aria-primary: #818cf8;
-  --aria-primary-dim: #818cf866;
+  --aria-primary-dim: #6366f1;
   --aria-primary-deep: #4f46e5;
-  --aria-primary-glow: #818cf8aa;
+  --aria-primary-glow: rgba(129, 140, 248, 0.35);
   --aria-secondary: #c084fc;
-  --aria-secondary-dim: #c084fc66;
-  --aria-success: #6ee7b7;
-  --aria-warning: #f59e0b;
-  --aria-danger: #fb7185;
-  --aria-text-primary: #e8ebff;
-  --aria-text-sec: #c8d0f9;
-  --aria-text-audio: #d9d1fb;
-  --aria-text-muted: #8a93bc;
-  --aria-text-ghost: #66709e;
-  --aria-text-vghost: #515980;
-  --aria-scanline: #818cf80a;
-  --aria-gridline: #818cf81a;
+  --aria-secondary-dim: #a855f7;
+  --aria-success: #34d399;
+  --aria-warning: #fbbf24;
+  --aria-danger: #f87171;
+  --aria-text-primary: #ebebff;
+  --aria-text-sec: #c4c8ff;
+  --aria-text-audio: #d4b8ff;
+  --aria-text-muted: rgba(129, 140, 248, 0.5);
+  --aria-text-ghost: rgba(129, 140, 248, 0.28);
+  --aria-text-vghost: rgba(129, 140, 248, 0.14);
+  --aria-scanline: rgba(129, 140, 248, 0.009);
+  --aria-gridline: rgba(129, 140, 248, 0.055);
 }
 
 * {
