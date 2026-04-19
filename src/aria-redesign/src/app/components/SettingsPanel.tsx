@@ -605,7 +605,7 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 12, scale: 0.97 }}
           transition={{ duration: 0.2, ease: HUD_EASE }}
-          className="relative flex max-h-[90vh] w-full max-w-[760px] flex-col overflow-hidden rounded-2xl border"
+          className="relative flex max-h-full w-full max-w-[760px] flex-col overflow-hidden rounded-2xl border"
           style={{ backgroundColor: theme.bg, borderColor: theme.border, boxShadow: '0 32px 80px #000000b3' }}
           onClick={(event) => event.stopPropagation()}
         >

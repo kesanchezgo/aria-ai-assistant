@@ -1110,6 +1110,7 @@ const applyWindowViewMode = (
       const displayBounds = resolveOverlayDisplayBounds()
       targetWindow.setBounds(displayBounds)
       targetWindow.setBackgroundColor('#00000000')
+      targetWindow.setHasShadow(false)
       targetWindow.setAutoHideMenuBar(true)
       targetWindow.setMenuBarVisibility(false)
       targetWindow.setIgnoreMouseEvents(false)
@@ -1120,6 +1121,7 @@ const applyWindowViewMode = (
       targetWindow.setResizable(false)
       targetWindow.setMinimizable(false)
       targetWindow.setMaximizable(false)
+      targetWindow.setFullScreen(true)
       targetWindow.focus()
       overlayMousePassthroughEnabled = false
 
@@ -1137,6 +1139,7 @@ const applyWindowViewMode = (
     targetWindow.setResizable(true)
     targetWindow.setMinimizable(true)
     targetWindow.setMaximizable(true)
+    targetWindow.setHasShadow(true)
     targetWindow.setAutoHideMenuBar(false)
     targetWindow.setMenuBarVisibility(true)
     targetWindow.setBackgroundColor('#05080f')
@@ -1201,6 +1204,7 @@ const createWindow = async () => {
     height: 920,
     minWidth: 1200,
     minHeight: 720,
+    transparent: true,
     backgroundColor: '#05080f',
     title: 'ARIA v2.1',
     autoHideMenuBar: true,

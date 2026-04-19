@@ -47,6 +47,7 @@ import {
   buildPromptForMode,
   getSharedPromptMode,
 } from '../../lib/promptPolicy'
+import { playIncomingAiSound } from '../../lib/notificationSound'
 import { normalizeTranscript } from '../../lib/transcriptNormalizer'
 
 interface OverlayPanelProps {
@@ -723,7 +724,7 @@ export default function OverlayPanel({
       evaluateInteractiveZone(event.clientX, event.clientY)
     }
 
-    // Arranca en modo interactivo para no bloquear la UI al entrar en overlay.
+    // Arranca en modo interactivo para evitar que la toolbar quede atravesable.
     void applyMousePassthrough(false)
 
     window.addEventListener('mousemove', onMouseMove)
@@ -905,6 +906,7 @@ export default function OverlayPanel({
               streamMessageId = id
               const nextMessage: OverlayMessage = { id, role: 'ai', content: '', time: nowClock() }
               setMsgs((prev) => [...prev, nextMessage].slice(-maxMessages))
+              void playIncomingAiSound()
             }
 
             streamedText += deltaText
@@ -954,6 +956,7 @@ export default function OverlayPanel({
       const finalText = backendText
       if (!streamMessageId) {
         pushMessage({ role: 'ai', content: finalText, time: nowClock() })
+        void playIncomingAiSound()
       } else if (!streamedText) {
         replaceMessageContent(streamMessageId, finalText)
       } else if (finalText.startsWith(streamedText) && finalText.length > streamedText.length) {
@@ -990,6 +993,7 @@ export default function OverlayPanel({
       }
 
       pushMessage({ role: 'ai', content: fallbackText, time: nowClock() })
+      void playIncomingAiSound()
       setTokens((prev) => prev + messageTokens(fallbackText))
       setWords((prev) => prev + messageWords(fallbackText))
       setApiConnection('offline')
@@ -1086,6 +1090,7 @@ export default function OverlayPanel({
       }
       setMsgs((prev) => [...prev, nextMessage].slice(-maxMessages))
       setLastAnimId(id)
+      void playIncomingAiSound()
       await wait(item.content.length * 11 + 1100)
       if (runIdRef.current !== runId) {
         return
@@ -1709,7 +1714,7 @@ export default function OverlayPanel({
       <button
         type="button"
         onClick={onReturnToPanel}
-        className="absolute bottom-4 left-4 z-30 flex items-center gap-2 rounded-lg border px-3 py-2 text-[11px]"
+        className="absolute bottom-12 left-4 z-30 flex items-center gap-2 rounded-lg border px-3 py-2 text-[11px]"
         style={{
           backgroundColor: '#05060ea6',
           borderColor: '#ffffff18',

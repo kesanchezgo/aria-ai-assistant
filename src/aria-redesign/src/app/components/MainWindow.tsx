@@ -70,7 +70,9 @@ import {
   buildPromptFromUiMode,
   setSharedPromptMode,
 } from '../../lib/promptPolicy'
+import { playIncomingAiSound } from '../../lib/notificationSound'
 import { normalizeTranscript } from '../../lib/transcriptNormalizer'
+import ModePresetManagerModal from './ModePresetManagerModal'
 import SettingsPanel from './SettingsPanel'
 
 interface MainWindowProps {
@@ -78,7 +80,30 @@ interface MainWindowProps {
 }
 
 type ModeId = 'interview' | 'english' | 'meeting' | 'code'
-type PresetId = 'Efficient' | 'Warm' | 'No Headers' | 'No Emoji' | 'Concise'
+type PresetId = string
+type ModeIconKey =
+  | 'briefcase'
+  | 'globe'
+  | 'message'
+  | 'network'
+  | 'terminal'
+  | 'code'
+  | 'mic'
+  | 'monitor'
+  | 'radio'
+  | 'database'
+  | 'sparkles'
+  | 'settings'
+  | 'play'
+  | 'volume'
+type ModeAccent = 'primary' | 'secondary' | 'success' | 'warning' | 'danger'
+
+const MODE_STORAGE_KEY = 'aria-main-active-mode'
+const PRESET_STORAGE_KEY = 'aria-main-preset'
+const PRESET_IDS_STORAGE_KEY = 'aria-main-preset-ids'
+const MODE_OVERRIDES_STORAGE_KEY = 'aria-main-mode-overrides'
+const PRESET_INSTRUCTIONS_STORAGE_KEY = 'aria-main-preset-instructions'
+const PRESET_PROFILES_STORAGE_KEY = 'aria-main-preset-profiles'
 
 type MessageRole = 'audio' | 'ai'
 type ApiConnectionState = 'connecting' | 'online' | 'offline'
@@ -93,13 +118,57 @@ interface ChatMessage {
 interface ModeInfo {
   id: ModeId
   label: string
+  iconKey: ModeIconKey
   icon: LucideIcon
-  accent: 'primary' | 'secondary' | 'success' | 'warning'
+  accent: ModeAccent
   lang: 'ES' | 'EN'
   badge?: string
   disabled?: boolean
   subtitle: string
+  promptOverride?: string
+  linkedPreset?: PresetId
 }
+
+type ModeUiOverrides = Partial<
+  Record<
+    ModeId,
+    {
+      label?: string
+      subtitle?: string
+      lang?: 'ES' | 'EN'
+      badge?: string
+      disabled?: boolean
+      promptOverride?: string
+      iconKey?: ModeIconKey
+      accent?: ModeAccent
+      linkedPreset?: PresetId
+    }
+  >
+>
+
+type PresetInstructionOverrides = Record<string, string>
+
+type ManagerTab = 'modes' | 'presets'
+
+type PresetInstructions = Record<PresetId, string>
+
+type TraitLevel = 'more' | 'default' | 'less'
+
+interface PresetProfile {
+  userName: string
+  roleUser: string
+  aboutUser: string
+  aboutModel: string
+  personalityType: string
+  traits: {
+    warm: TraitLevel
+    enthusiastic: TraitLevel
+    scannable: TraitLevel
+    emoji: TraitLevel
+  }
+}
+
+type PresetProfiles = Record<PresetId, PresetProfile>
 
 interface ActiveCaptureRuntime {
   streams: MediaStream[]
@@ -118,41 +187,385 @@ const MODE_INFOS: ModeInfo[] = [
   {
     id: 'interview',
     label: 'Interview Assistant',
+    iconKey: 'briefcase',
     icon: Briefcase,
     accent: 'primary',
     lang: 'ES',
     subtitle: 'Respuestas tecnicas en real-time',
+    linkedPreset: 'Interview Mode',
   },
   {
     id: 'english',
     label: 'English Practice',
+    iconKey: 'globe',
     icon: Globe,
     accent: 'secondary',
     lang: 'EN',
     subtitle: 'Fluency y grammar coaching',
+    linkedPreset: 'English Coach',
   },
   {
     id: 'meeting',
     label: 'Meeting Notes',
+    iconKey: 'message',
     icon: MessageSquare,
     accent: 'success',
     lang: 'ES',
     badge: 'New',
     subtitle: 'Resumen y action items',
+    linkedPreset: 'Interview Mode',
   },
   {
     id: 'code',
     label: 'Code Review',
+    iconKey: 'network',
     icon: Network,
     accent: 'warning',
     lang: 'EN',
     badge: 'Soon',
     subtitle: 'Code quality and suggestions',
     disabled: true,
+    linkedPreset: 'Interview Mode',
   },
 ]
 
-const PRESETS: PresetId[] = ['Efficient', 'Warm', 'No Headers', 'No Emoji', 'Concise']
+const DEFAULT_PRESET_IDS: PresetId[] = ['Interview Mode', 'English Coach']
+
+const MODE_ICON_MAP: Record<ModeIconKey, LucideIcon> = {
+  briefcase: Briefcase,
+  globe: Globe,
+  message: MessageSquare,
+  network: Network,
+  terminal: Terminal,
+  code: Hash,
+  mic: Mic,
+  monitor: Monitor,
+  radio: RadioTower,
+  database: Database,
+  sparkles: Sparkles,
+  settings: Settings,
+  play: Play,
+  volume: Volume2,
+}
+
+const MODE_ACCENTS: ModeAccent[] = [
+  'primary',
+  'secondary',
+  'success',
+  'warning',
+  'danger',
+]
+
+const PRESET_PROMPT_INSTRUCTIONS: PresetInstructions = {
+  'Interview Mode': 'Actua como entrevistador tecnico senior y ajusta la profundidad segun la respuesta.',
+  'English Coach': 'Corrige ingles de forma breve, natural y orientada a mejorar fluidez conversacional.',
+}
+
+const DEFAULT_PRESET_PROFILES: PresetProfiles = {
+  'Interview Mode': {
+    userName: 'Kiva',
+    roleUser: 'Candidato Backend Java Spring Boot',
+    aboutUser: 'Estoy preparandome para entrevistas tecnicas...',
+    aboutModel: PRESET_PROMPT_INSTRUCTIONS['Interview Mode'],
+    personalityType: 'Entrevistador tecnico',
+    traits: {
+      warm: 'default',
+      enthusiastic: 'less',
+      scannable: 'more',
+      emoji: 'less',
+    },
+  },
+  'English Coach': {
+    userName: 'Kiva',
+    roleUser: 'English learner',
+    aboutUser: 'Estoy mejorando mi ingles para entrevistas y conversaciones de trabajo.',
+    aboutModel: PRESET_PROMPT_INSTRUCTIONS['English Coach'],
+    personalityType: 'Coach conversacional',
+    traits: {
+      warm: 'more',
+      enthusiastic: 'more',
+      scannable: 'default',
+      emoji: 'default',
+    },
+  },
+}
+
+const FALLBACK_PRESET_PROFILE: PresetProfile = {
+  userName: 'Kiva',
+  roleUser: 'Perfil personalizado',
+  aboutUser: 'Sin contexto adicional.',
+  aboutModel: '',
+  personalityType: 'General',
+  traits: {
+    warm: 'default',
+    enthusiastic: 'default',
+    scannable: 'default',
+    emoji: 'default',
+  },
+}
+
+const readStoredMode = (): ModeId => {
+  if (typeof window === 'undefined') {
+    return 'interview'
+  }
+
+  try {
+    const stored = window.localStorage.getItem(MODE_STORAGE_KEY)
+    if (stored && MODE_INFOS.some((mode) => mode.id === stored)) {
+      return stored as ModeId
+    }
+  } catch {
+    // Ignore localStorage read errors in restricted runtimes.
+  }
+
+  return 'interview'
+}
+
+const readStoredPresetIds = (): PresetId[] => {
+  if (typeof window === 'undefined') {
+    return DEFAULT_PRESET_IDS
+  }
+
+  try {
+    const raw = window.localStorage.getItem(PRESET_IDS_STORAGE_KEY)
+    if (!raw) {
+      return DEFAULT_PRESET_IDS
+    }
+
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) {
+      return DEFAULT_PRESET_IDS
+    }
+
+    const ids = parsed
+      .filter((value): value is string => typeof value === 'string')
+      .map((value) => value.trim())
+      .filter(Boolean)
+
+    if (ids.length === 0) {
+      return DEFAULT_PRESET_IDS
+    }
+
+    return Array.from(new Set(ids))
+  } catch {
+    return DEFAULT_PRESET_IDS
+  }
+}
+
+const readStoredPreset = (presetIds: PresetId[]): PresetId => {
+  if (typeof window === 'undefined') {
+    return presetIds[0] ?? DEFAULT_PRESET_IDS[0]
+  }
+
+  try {
+    const stored = window.localStorage.getItem(PRESET_STORAGE_KEY)
+    if (stored && presetIds.includes(stored)) {
+      return stored as PresetId
+    }
+  } catch {
+    // Ignore localStorage read errors in restricted runtimes.
+  }
+
+  return presetIds[0] ?? DEFAULT_PRESET_IDS[0]
+}
+
+const readStoredModeOverrides = (): ModeUiOverrides => {
+  if (typeof window === 'undefined') {
+    return {}
+  }
+
+  try {
+    const raw = window.localStorage.getItem(MODE_OVERRIDES_STORAGE_KEY)
+    if (!raw) {
+      return {}
+    }
+
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const validModeIds = new Set(MODE_INFOS.map((mode) => mode.id))
+    const next: ModeUiOverrides = {}
+
+    for (const [key, value] of Object.entries(parsed)) {
+      if (!validModeIds.has(key as ModeId) || !value || typeof value !== 'object') {
+        continue
+      }
+
+      const candidate = value as Record<string, unknown>
+      next[key as ModeId] = {
+        label: typeof candidate.label === 'string' ? candidate.label : undefined,
+        subtitle: typeof candidate.subtitle === 'string' ? candidate.subtitle : undefined,
+        lang:
+          candidate.lang === 'EN' || candidate.lang === 'ES'
+            ? candidate.lang
+            : undefined,
+        badge: typeof candidate.badge === 'string' ? candidate.badge : undefined,
+        disabled:
+          typeof candidate.disabled === 'boolean'
+            ? candidate.disabled
+            : undefined,
+        promptOverride:
+          typeof candidate.promptOverride === 'string'
+            ? candidate.promptOverride
+            : undefined,
+        iconKey:
+          typeof candidate.iconKey === 'string' && candidate.iconKey in MODE_ICON_MAP
+            ? (candidate.iconKey as ModeIconKey)
+            : undefined,
+        accent:
+          typeof candidate.accent === 'string' && MODE_ACCENTS.includes(candidate.accent as ModeAccent)
+            ? (candidate.accent as ModeAccent)
+            : undefined,
+        linkedPreset:
+          typeof candidate.linkedPreset === 'string'
+            ? candidate.linkedPreset
+            : undefined,
+      }
+    }
+
+    return next
+  } catch {
+    return {}
+  }
+}
+
+const readStoredPresetInstructionOverrides = (): PresetInstructionOverrides => {
+  if (typeof window === 'undefined') {
+    return {}
+  }
+
+  try {
+    const raw = window.localStorage.getItem(PRESET_INSTRUCTIONS_STORAGE_KEY)
+    if (!raw) {
+      return {}
+    }
+
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const next: PresetInstructionOverrides = {}
+
+    for (const [presetId, value] of Object.entries(parsed)) {
+      if (typeof value === 'string') {
+        next[presetId] = value
+      }
+    }
+
+    return next
+  } catch {
+    return {}
+  }
+}
+
+const readStoredPresetProfiles = (): PresetProfiles => {
+  if (typeof window === 'undefined') {
+    return DEFAULT_PRESET_PROFILES
+  }
+
+  try {
+    const raw = window.localStorage.getItem(PRESET_PROFILES_STORAGE_KEY)
+    if (!raw) {
+      return DEFAULT_PRESET_PROFILES
+    }
+
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const next: PresetProfiles = { ...DEFAULT_PRESET_PROFILES }
+
+    const sanitizeTrait = (trait: unknown, fallback: TraitLevel): TraitLevel => {
+      if (trait === 'more' || trait === 'default' || trait === 'less') {
+        return trait
+      }
+
+      return fallback
+    }
+
+    for (const [presetId, value] of Object.entries(parsed)) {
+      if (!value || typeof value !== 'object') {
+        continue
+      }
+
+      const candidate = value as Record<string, unknown>
+      const traitsValue =
+        candidate.traits && typeof candidate.traits === 'object'
+          ? (candidate.traits as Record<string, unknown>)
+          : {}
+      const fallback = next[presetId] ?? FALLBACK_PRESET_PROFILE
+
+      next[presetId] = {
+        userName:
+          typeof candidate.userName === 'string'
+            ? candidate.userName
+            : fallback.userName,
+        roleUser:
+          typeof candidate.roleUser === 'string'
+            ? candidate.roleUser
+            : fallback.roleUser,
+        aboutUser:
+          typeof candidate.aboutUser === 'string'
+            ? candidate.aboutUser
+            : fallback.aboutUser,
+        aboutModel:
+          typeof candidate.aboutModel === 'string'
+            ? candidate.aboutModel
+            : fallback.aboutModel,
+        personalityType:
+          typeof candidate.personalityType === 'string'
+            ? candidate.personalityType
+            : fallback.personalityType,
+        traits: {
+          warm: sanitizeTrait(
+            traitsValue.warm,
+            fallback.traits.warm,
+          ),
+          enthusiastic: sanitizeTrait(
+            traitsValue.enthusiastic,
+            fallback.traits.enthusiastic,
+          ),
+          scannable: sanitizeTrait(
+            traitsValue.scannable,
+            fallback.traits.scannable,
+          ),
+          emoji: sanitizeTrait(
+            traitsValue.emoji,
+            fallback.traits.emoji,
+          ),
+        },
+      }
+    }
+
+    return next
+  } catch {
+    return DEFAULT_PRESET_PROFILES
+  }
+}
+
+const mergePresetInstructions = (
+  overrides: PresetInstructionOverrides,
+): PresetInstructions => {
+  return {
+    ...PRESET_PROMPT_INSTRUCTIONS,
+    ...overrides,
+  }
+}
+
+const applyPromptPreset = (
+  prompt: string,
+  preset: PresetId,
+  presetInstructions: PresetInstructions,
+) => {
+  const cleanPrompt = prompt.trim()
+  if (!cleanPrompt) {
+    return ''
+  }
+
+  const instruction = presetInstructions[preset]?.trim()
+  if (!instruction) {
+    return cleanPrompt
+  }
+
+  return [
+    cleanPrompt,
+    '',
+    'Ajustes de preset de respuesta:',
+    `- ${instruction}`,
+  ].join('\n')
+}
 
 const formatElapsed = (seconds: number) => {
   const mm = Math.floor(seconds / 60)
@@ -404,22 +817,39 @@ const parseMessagePayloadMeta = (payload: unknown) => {
   }
 }
 
-const buildFastManualPrompt = (mode: ModeId, input: string) => {
+const buildFastManualPrompt = (
+  mode: ModeInfo,
+  input: string,
+  preset: PresetId,
+  presetInstructions: PresetInstructions,
+) => {
   const clean = input.trim()
   if (!clean) {
     return ''
   }
 
-  if (mode === 'meeting') {
-    return [
+  let prompt = ''
+  const customPrompt = mode.promptOverride?.trim() || ''
+
+  if (customPrompt) {
+    prompt = [
+      `Modo activo: ${mode.label}.`,
+      customPrompt,
+      'Entrada:',
+      clean,
+    ].join('\n')
+  } else if (mode.id === 'meeting') {
+    prompt = [
       'Modo: Meeting Notes.',
       'Objetivo: Resume en maximo 2 bullets accionables.',
       'Entrada:',
       clean,
     ].join('\n')
+  } else {
+    prompt = buildPromptFromUiMode(mode.id, clean)
   }
 
-  return buildPromptFromUiMode(mode, clean)
+  return applyPromptPreset(prompt, preset, presetInstructions)
 }
 
 const copyWithExecCommand = (text: string) => {
@@ -729,16 +1159,28 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     initialBackendSession?.runtime.audio.targetSource === 'Microphone'
 
   const { theme } = useTheme()
-  const [activeMode, setActiveMode] = useState<ModeId>('interview')
+  const [activeMode, setActiveMode] = useState<ModeId>(readStoredMode)
   const [listening, setListening] = useState(false)
   const [micOn, setMicOn] = useState(initialMicEnabled)
   const [sysAudio, setSysAudio] = useState(!initialMicEnabled)
-  const [preset, setPreset] = useState<PresetId>('Efficient')
+  const [presetIds, setPresetIds] = useState<PresetId[]>(readStoredPresetIds)
+  const [preset, setPreset] = useState<PresetId>(() => readStoredPreset(readStoredPresetIds()))
   const [inputText, setInputText] = useState('')
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [showSettings, setShowSettings] = useState(false)
+  const [showModePresetManager, setShowModePresetManager] = useState(false)
+  const [managerTab, setManagerTab] = useState<ManagerTab>('modes')
+  const [presetPushStatus, setPresetPushStatus] = useState<'idle' | 'pushing' | 'pushed'>('idle')
   const [copiedId, setCopiedId] = useState<number | null>(null)
   const [elapsed, setElapsed] = useState(0)
+  const [modeOverrides, setModeOverrides] = useState<ModeUiOverrides>(
+    readStoredModeOverrides,
+  )
+  const [presetInstructionOverrides, setPresetInstructionOverrides] =
+    useState<PresetInstructionOverrides>(readStoredPresetInstructionOverrides)
+  const [presetProfiles, setPresetProfiles] = useState<PresetProfiles>(
+    readStoredPresetProfiles,
+  )
   const [stats, setStats] = useState({ stt: 0, api: 0, p95: 0, tokens: 0, words: 0 })
   const [audioRuntime, setAudioRuntime] = useState<AudioRuntimeOptions>(
     initialBackendSession?.runtime.audio ?? DEFAULT_AUDIO_RUNTIME_OPTIONS,
@@ -793,15 +1235,153 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   const conversationIdRef = useRef(initialBackendSession?.conversationId || '')
   const captureRuntimeRef = useRef<ActiveCaptureRuntime | null>(null)
   const turnProcessingQueueRef = useRef(Promise.resolve())
+  const presetPushTimersRef = useRef<number[]>([])
+
+  const presetInstructions = useMemo(
+    () => mergePresetInstructions(presetInstructionOverrides),
+    [presetInstructionOverrides],
+  )
+
+  const effectivePresetInstructions = useMemo(() => {
+    const next: PresetInstructions = { ...presetInstructions }
+
+    for (const presetId of presetIds) {
+      const profileInstruction = presetProfiles[presetId]?.aboutModel?.trim()
+      if (profileInstruction) {
+        next[presetId] = profileInstruction
+      }
+    }
+
+    return next
+  }, [presetInstructions, presetProfiles, presetIds])
+
+  const modeInfos = useMemo(
+    () =>
+      MODE_INFOS.map((mode) => {
+        const override = modeOverrides[mode.id]
+        if (!override) {
+          return mode
+        }
+
+        const resolvedIconKey = override.iconKey || mode.iconKey
+        const resolvedIcon = MODE_ICON_MAP[resolvedIconKey] || mode.icon
+
+        return {
+          ...mode,
+          ...override,
+          iconKey: resolvedIconKey,
+          icon: resolvedIcon,
+          label: override.label || mode.label,
+          subtitle: override.subtitle || mode.subtitle,
+          lang: override.lang || mode.lang,
+          badge: typeof override.badge === 'string' ? override.badge : mode.badge,
+          accent: override.accent || mode.accent,
+          disabled:
+            typeof override.disabled === 'boolean'
+              ? override.disabled
+              : mode.disabled,
+          promptOverride: override.promptOverride || '',
+          linkedPreset: override.linkedPreset || mode.linkedPreset,
+        }
+      }),
+    [modeOverrides],
+  )
 
   const activeModeInfo = useMemo(
-    () => MODE_INFOS.find((m) => m.id === activeMode) ?? MODE_INFOS[0],
-    [activeMode],
+    () => modeInfos.find((m) => m.id === activeMode) ?? modeInfos[0],
+    [activeMode, modeInfos],
   )
 
   useEffect(() => {
     setSharedPromptMode(activeMode)
   }, [activeMode])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return
+    }
+
+    try {
+      window.localStorage.setItem(MODE_STORAGE_KEY, activeMode)
+    } catch {
+      // Ignore localStorage write errors in restricted runtimes.
+    }
+  }, [activeMode])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return
+    }
+
+    try {
+      window.localStorage.setItem(PRESET_IDS_STORAGE_KEY, JSON.stringify(presetIds))
+    } catch {
+      // Ignore localStorage write errors in restricted runtimes.
+    }
+  }, [presetIds])
+
+  useEffect(() => {
+    if (!presetIds.includes(preset)) {
+      setPreset(presetIds[0] ?? DEFAULT_PRESET_IDS[0])
+    }
+  }, [preset, presetIds])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return
+    }
+
+    try {
+      window.localStorage.setItem(PRESET_STORAGE_KEY, preset)
+    } catch {
+      // Ignore localStorage write errors in restricted runtimes.
+    }
+  }, [preset])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return
+    }
+
+    try {
+      window.localStorage.setItem(
+        MODE_OVERRIDES_STORAGE_KEY,
+        JSON.stringify(modeOverrides),
+      )
+    } catch {
+      // Ignore localStorage write errors in restricted runtimes.
+    }
+  }, [modeOverrides])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return
+    }
+
+    try {
+      window.localStorage.setItem(
+        PRESET_INSTRUCTIONS_STORAGE_KEY,
+        JSON.stringify(presetInstructionOverrides),
+      )
+    } catch {
+      // Ignore localStorage write errors in restricted runtimes.
+    }
+  }, [presetInstructionOverrides])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return
+    }
+
+    try {
+      window.localStorage.setItem(
+        PRESET_PROFILES_STORAGE_KEY,
+        JSON.stringify(presetProfiles),
+      )
+    } catch {
+      // Ignore localStorage write errors in restricted runtimes.
+    }
+  }, [presetProfiles])
 
   useEffect(() => {
     return subscribeBackendWatchdog((snapshot) => {
@@ -841,23 +1421,110 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
           ? 'OFF'
           : 'OFFLINE'
   const sidebarVisible = !compactUi || sidebarOpen
-    const resolveModeColor = (mode: ModeInfo) => {
-      if (mode.accent === 'secondary') {
-        return theme.secondary
-      }
-
-      if (mode.accent === 'success') {
-        return theme.success
-      }
-
-      if (mode.accent === 'warning') {
-        return theme.warning
-      }
-
-      return theme.primary
+  const resolveModeColor = (mode: ModeInfo) => {
+    if (mode.accent === 'secondary') {
+      return theme.secondary
     }
 
-    const activeModeColor = resolveModeColor(activeModeInfo)
+    if (mode.accent === 'success') {
+      return theme.success
+    }
+
+    if (mode.accent === 'warning') {
+      return theme.warning
+    }
+
+    if (mode.accent === 'danger') {
+      return theme.danger
+    }
+
+    return theme.primary
+  }
+
+  const activeModeColor = resolveModeColor(activeModeInfo)
+  const activePresetInstruction = (effectivePresetInstructions[preset] || '').trim()
+  const activePresetProfile = useMemo(
+    () =>
+      presetProfiles[preset]
+      ?? {
+        ...FALLBACK_PRESET_PROFILE,
+        aboutModel: effectivePresetInstructions[preset] || FALLBACK_PRESET_PROFILE.aboutModel,
+      },
+    [effectivePresetInstructions, preset, presetProfiles],
+  )
+  const activePresetTraits = useMemo(() => {
+    const labels: Array<{
+      key: keyof PresetProfile['traits']
+      label: string
+    }> = [
+      { key: 'warm', label: 'warm' },
+      { key: 'enthusiastic', label: 'enthusiastic' },
+      { key: 'scannable', label: 'scannable' },
+      { key: 'emoji', label: 'emoji' },
+    ]
+
+    return labels
+      .map(({ key, label }) => ({
+        key,
+        label,
+        value: activePresetProfile.traits[key],
+      }))
+      .filter((trait) => trait.value !== 'default')
+  }, [activePresetProfile])
+
+  const clearPresetPushTimers = useCallback(() => {
+    for (const timer of presetPushTimersRef.current) {
+      window.clearTimeout(timer)
+    }
+
+    presetPushTimersRef.current = []
+  }, [])
+
+  const applyPresetSelection = useCallback((nextPresetId: string) => {
+    if (!presetIds.includes(nextPresetId)) {
+      return
+    }
+
+    const nextPreset = nextPresetId
+
+    setPreset((currentPreset) => {
+      if (currentPreset === nextPreset) {
+        return currentPreset
+      }
+
+      clearPresetPushTimers()
+      setPresetPushStatus('pushing')
+
+      const pushedTimer = window.setTimeout(() => {
+        setPresetPushStatus('pushed')
+      }, 550)
+
+      const idleTimer = window.setTimeout(() => {
+        setPresetPushStatus('idle')
+      }, 2350)
+
+      presetPushTimersRef.current = [pushedTimer, idleTimer]
+      return nextPreset
+    })
+  }, [clearPresetPushTimers, presetIds])
+
+  useEffect(() => {
+    return () => {
+      clearPresetPushTimers()
+    }
+  }, [clearPresetPushTimers])
+
+  const activateMode = useCallback(
+    (nextModeId: ModeId) => {
+      setActiveMode(nextModeId)
+
+      const linkedPreset = modeInfos.find((mode) => mode.id === nextModeId)?.linkedPreset
+      if (linkedPreset) {
+        applyPresetSelection(linkedPreset)
+      }
+    },
+    [applyPresetSelection, modeInfos],
+  )
 
   const tickerItems = useMemo(
     () => [
@@ -1149,6 +1816,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
             if (!streamMessageId) {
               streamMessageId = addMessage({ role: 'ai', content: '', time: nowClock() })
+              void playIncomingAiSound()
             }
 
             streamedText += deltaText
@@ -1198,6 +1866,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       const finalText = backendText
       if (!streamMessageId) {
         addMessage({ role: 'ai', content: finalText, time: nowClock() })
+        void playIncomingAiSound()
       } else if (!streamedText) {
         replaceMessageContent(streamMessageId, finalText)
       } else if (finalText.startsWith(streamedText) && finalText.length > streamedText.length) {
@@ -1240,6 +1909,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       }
 
       addMessage({ role: 'ai', content: fallbackText, time: nowClock() })
+      void playIncomingAiSound()
       setStats((prev) => ({
         ...prev,
         tokens: prev.tokens + messageTokens(fallbackText),
@@ -1425,7 +2095,12 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
             }
 
             addMessage({ role: 'audio', content: transcript, time: nowClock() })
-            const promptPayload = buildPromptFromUiMode(activeMode, transcript)
+            const promptPayload = buildFastManualPrompt(
+              activeModeInfo,
+              transcript,
+              preset,
+              effectivePresetInstructions,
+            )
             if (!promptPayload) {
               return
             }
@@ -1538,7 +2213,12 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     addMessage({ role: 'audio', content: clean, time: nowClock() })
     setInputText('')
 
-    const promptPayload = buildFastManualPrompt(activeMode, clean)
+    const promptPayload = buildFastManualPrompt(
+      activeModeInfo,
+      clean,
+      preset,
+      effectivePresetInstructions,
+    )
     if (!promptPayload) {
       return
     }
@@ -1616,6 +2296,168 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
     void initializeBackend(true)
   }, [initializeBackend])
+
+  const handleModeOverrideSave = useCallback(
+    (
+      modeId: string,
+      payload: {
+        label: string
+        subtitle: string
+        lang: 'ES' | 'EN'
+        badge?: string
+        disabled: boolean
+        promptOverride: string
+        iconKey: ModeIconKey
+        accent: ModeAccent
+        linkedPreset?: PresetId
+      },
+    ) => {
+      if (!MODE_INFOS.some((mode) => mode.id === modeId)) {
+        return
+      }
+
+      const typedModeId = modeId as ModeId
+      setModeOverrides((prev) => ({
+        ...prev,
+        [typedModeId]: {
+          ...(prev[typedModeId] || {}),
+          label: payload.label,
+          subtitle: payload.subtitle,
+          lang: payload.lang,
+          badge: payload.badge,
+          disabled: payload.disabled,
+          promptOverride: payload.promptOverride,
+          iconKey: payload.iconKey,
+          accent: payload.accent,
+          linkedPreset: payload.linkedPreset,
+        },
+      }))
+
+      if (payload.disabled && activeMode === typedModeId) {
+        activateMode('interview')
+      }
+    },
+    [activeMode, activateMode],
+  )
+
+  const handlePresetInstructionSave = useCallback((presetId: string, instructions: string) => {
+    if (!presetIds.includes(presetId)) {
+      return
+    }
+
+    setPresetInstructionOverrides((prev) => ({
+      ...prev,
+      [presetId]: instructions,
+    }))
+    setPresetProfiles((prev) => ({
+      ...prev,
+      [presetId]: {
+        ...(prev[presetId] ?? FALLBACK_PRESET_PROFILE),
+        aboutModel: instructions,
+      },
+    }))
+  }, [presetIds])
+
+  const handlePresetProfileSave = useCallback(
+    (
+      presetId: string,
+      payload: {
+        userName: string
+        roleUser: string
+        aboutUser: string
+        aboutModel: string
+        personalityType: string
+        traits: {
+          warm: TraitLevel
+          enthusiastic: TraitLevel
+          scannable: TraitLevel
+          emoji: TraitLevel
+        }
+      },
+    ) => {
+      if (!presetIds.includes(presetId)) {
+        return
+      }
+
+      setPresetProfiles((prev) => ({
+        ...prev,
+        [presetId]: {
+          ...(prev[presetId] ?? FALLBACK_PRESET_PROFILE),
+          userName: payload.userName,
+          roleUser: payload.roleUser,
+          aboutUser: payload.aboutUser,
+          aboutModel: payload.aboutModel,
+          personalityType: payload.personalityType,
+          traits: payload.traits,
+        },
+      }))
+
+      setPresetInstructionOverrides((prev) => ({
+        ...prev,
+        [presetId]: payload.aboutModel,
+      }))
+    },
+    [presetIds],
+  )
+
+  const handlePresetCreate = useCallback(
+    (presetId: string, profile: PresetProfile) => {
+      const cleanId = presetId.trim()
+      if (!cleanId) {
+        return
+      }
+
+      setPresetIds((prev) => {
+        if (prev.includes(cleanId)) {
+          return prev
+        }
+
+        return [...prev, cleanId]
+      })
+
+      setPresetProfiles((prev) => ({
+        ...prev,
+        [cleanId]: profile,
+      }))
+
+      setPresetInstructionOverrides((prev) => ({
+        ...prev,
+        [cleanId]: profile.aboutModel,
+      }))
+
+      setPreset(cleanId)
+      window.localStorage.setItem(PRESET_STORAGE_KEY, cleanId)
+    },
+    [],
+  )
+
+  const handlePresetDelete = useCallback(
+    (presetId: string) => {
+      if (!presetIds.includes(presetId) || presetIds.length <= 1) {
+        return
+      }
+
+      const nextPresetIds = presetIds.filter((id) => id !== presetId)
+      setPresetIds(nextPresetIds)
+
+      setPresetProfiles((prev) => {
+        const next = { ...prev }
+        delete next[presetId]
+        return next
+      })
+
+      setPresetInstructionOverrides((prev) => {
+        const next = { ...prev }
+        delete next[presetId]
+        return next
+      })
+
+      if (preset === presetId) {
+        applyPresetSelection(nextPresetIds[0])
+      }
+    },
+    [applyPresetSelection, preset, presetIds],
+  )
 
   return (
     <div className="relative flex h-full flex-col" style={{ backgroundColor: theme.bg }}>
@@ -1751,25 +2593,38 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
       <div className="relative z-20 flex min-h-0 flex-1">
         <aside
-          className={`aria-scrollbar-none overflow-y-auto border-r transition-all duration-200 ${
+          className={`aria-soft-scrollbar overflow-y-auto border-r transition-all duration-200 ${
             sidebarVisible
               ? `${compactUi ? 'w-44' : 'w-52'} px-2.5 py-3 opacity-100`
               : 'w-0 px-0 py-0 opacity-0 pointer-events-none'
           }`}
-          style={{ backgroundColor: theme.bgDeep, borderColor: sidebarVisible ? theme.borderDim : 'transparent', scrollbarWidth: 'none' }}
+          style={{ backgroundColor: theme.bgDeep, borderColor: sidebarVisible ? theme.borderDim : 'transparent' }}
           aria-hidden={!sidebarVisible}
         >
           <div className="space-y-3">
-            <div className="flex items-center gap-1">
-              <RadioTower size={8} style={{ color: theme.textVGhost }} />
-              <span className="orbitron text-[7px] tracking-[0.22em]" style={{ color: theme.textVGhost }}>
-                MODOS ACTIVOS
+            <div className="flex items-center justify-between gap-1 px-1">
+              <span className="flex items-center gap-1">
+                <RadioTower size={8} style={{ color: theme.textVGhost }} />
+                <span className="orbitron text-[7px] tracking-[0.22em]" style={{ color: theme.textVGhost }}>
+                  Modos activos
+                </span>
               </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setManagerTab('modes')
+                  setShowModePresetManager(true)
+                }}
+                className="text-[7px]"
+                style={{ color: `${theme.primary}55` }}
+              >
+                Gestionar →
+              </button>
             </div>
 
             <LayoutGroup>
               <div className="space-y-1.5">
-                {MODE_INFOS.map((mode) => {
+                {modeInfos.map((mode) => {
                   const active = mode.id === activeMode
                   const Icon = mode.icon
                   const modeColor = resolveModeColor(mode)
@@ -1783,7 +2638,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
                       whileTap={mode.disabled ? undefined : { scale: 0.98 }}
                       onClick={() => {
                         if (!mode.disabled) {
-                          setActiveMode(mode.id)
+                          activateMode(mode.id)
                         }
                       }}
                       className="relative w-full overflow-hidden rounded-xl border px-3 py-2 text-left"
@@ -1857,6 +2712,10 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
                   type="button"
                   whileHover={{ x: 2 }}
                   whileTap={{ scale: 0.98 }}
+                  onClick={() => {
+                    setManagerTab('modes')
+                    setShowModePresetManager(true)
+                  }}
                   className="flex w-full items-center gap-2 rounded-xl border border-dashed px-3 py-2"
                   style={{ borderColor: '#ffffff0d', color: theme.textGhost }}
                 >
@@ -1868,35 +2727,134 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
             <div className="h-px" style={{ backgroundColor: `${theme.primary}08` }} />
 
-            <div className="flex items-center gap-1">
-              <Sparkles size={8} style={{ color: theme.textVGhost }} />
-              <span className="orbitron text-[7px] tracking-[0.22em]" style={{ color: theme.textVGhost }}>
-                RESPONSE PRESET
+            <div className="flex items-center justify-between gap-1 px-1">
+              <span className="flex items-center gap-1">
+                <Sparkles size={8} style={{ color: theme.textVGhost }} />
+                <span className="orbitron text-[7px] tracking-[0.22em]" style={{ color: theme.textVGhost }}>
+                  Response Preset
+                </span>
               </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setManagerTab('presets')
+                  setShowModePresetManager(true)
+                }}
+                className="text-[7px]"
+                style={{ color: `${theme.primary}55` }}
+              >
+                Gestionar →
+              </button>
             </div>
 
-            <div className="flex flex-wrap gap-1">
-              {PRESETS.map((item) => {
-                const active = item === preset
-                return (
-                  <motion.button
-                    key={item}
-                    type="button"
-                    whileTap={{ scale: 0.93 }}
-                    onClick={() => setPreset(item)}
-                    className="rounded-md border px-2 py-[5px] text-[7px]"
-                    style={{
-                      color: active ? theme.primary : theme.textGhost,
-                      borderColor: active ? `${theme.primary}28` : '#ffffff0c',
-                      backgroundColor: active ? `${theme.primary}12` : '#ffffff05',
-                      textShadow: active ? `0 0 10px ${theme.primary}50` : 'none',
-                    }}
-                  >
-                    {item}
-                  </motion.button>
-                )
-              })}
-            </div>
+            <AnimatePresence>
+              {presetPushStatus === 'pushing' ? (
+                <motion.div
+                  key="preset-pushing"
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  className="mb-1.5 flex items-center gap-1.5 rounded-md border px-2 py-1"
+                  style={{ backgroundColor: `${theme.primary}08`, borderColor: `${theme.primary}18` }}
+                >
+                  <motion.span
+                    className="h-1 w-1 rounded-full"
+                    style={{ backgroundColor: theme.primary }}
+                    animate={{ opacity: [0.3, 1, 0.3] }}
+                    transition={{ repeat: Number.POSITIVE_INFINITY, duration: 0.7 }}
+                  />
+                  <span className="text-[8px]" style={{ color: theme.primary }}>
+                    Aplicando preset...
+                  </span>
+                </motion.div>
+              ) : null}
+
+              {presetPushStatus === 'pushed' ? (
+                <motion.div
+                  key="preset-pushed"
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  className="mb-1.5 flex items-center gap-1.5 rounded-md border px-2 py-1"
+                  style={{ backgroundColor: `${theme.success}08`, borderColor: `${theme.success}18` }}
+                >
+                  <Check size={8} style={{ color: theme.success }} />
+                  <span className="text-[8px]" style={{ color: theme.success }}>
+                    Preset aplicado
+                  </span>
+                </motion.div>
+              ) : null}
+            </AnimatePresence>
+
+            <motion.button
+              type="button"
+              whileHover={{ x: 1 }}
+              onClick={() => {
+                setManagerTab('presets')
+                setShowModePresetManager(true)
+              }}
+              className="relative w-full overflow-hidden rounded-xl border px-3 py-2 text-left"
+              style={{
+                backgroundColor: `${theme.primary}0a`,
+                borderColor: `${theme.primary}22`,
+                clipPath: 'polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 0 100%)',
+              }}
+            >
+              <span className="absolute right-[5px] top-0 h-px w-[5px]" style={{ backgroundColor: theme.primary, opacity: 0.6 }} />
+              <span className="absolute right-0 top-0 h-[5px] w-px" style={{ backgroundColor: theme.primary, opacity: 0.6 }} />
+
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <p className="truncate text-[9px]" style={{ color: theme.primary }}>
+                  {preset}
+                </p>
+                <span className="flex items-center gap-1">
+                  <motion.span
+                    className="h-1 w-1 rounded-full"
+                    style={{ backgroundColor: theme.success }}
+                    animate={{ opacity: [0.4, 1, 0.4] }}
+                    transition={{ repeat: Number.POSITIVE_INFINITY, duration: 1.8 }}
+                  />
+                  <span className="orbitron text-[6px] tracking-[0.16em]" style={{ color: theme.success }}>
+                    ACTIVO
+                  </span>
+                </span>
+              </div>
+
+              <p className="truncate text-[8px]" style={{ color: `${theme.primary}cc` }}>
+                {activePresetProfile.roleUser || 'Perfil activo'}
+              </p>
+
+              <p className="mt-1 line-clamp-2 text-[7px]" style={{ color: theme.textVGhost }}>
+                {activePresetInstruction || 'Sin instrucciones de preset.'}
+              </p>
+
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {activePresetTraits.length > 0
+                  ? activePresetTraits.map((trait) => (
+                      <span
+                        key={trait.key}
+                        className="rounded px-1.5 py-0.5 text-[6px]"
+                        style={{
+                          backgroundColor: `${theme.primary}0a`,
+                          color: `${theme.primary}70`,
+                        }}
+                      >
+                        {trait.label}: {trait.value}
+                      </span>
+                    ))
+                  : (
+                    <span
+                      className="rounded px-1.5 py-0.5 text-[6px]"
+                      style={{
+                        backgroundColor: `${theme.primary}0a`,
+                        color: `${theme.primary}70`,
+                      }}
+                    >
+                      balanced profile
+                    </span>
+                  )}
+              </div>
+            </motion.button>
 
             <div className="h-px" style={{ backgroundColor: `${theme.primary}08` }} />
 
@@ -2309,6 +3267,35 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
           </section>
         </main>
       </div>
+
+      <ModePresetManagerModal
+        key={`${managerTab}-${showModePresetManager ? 'open' : 'closed'}`}
+        open={showModePresetManager}
+        initialTab={managerTab}
+        modes={modeInfos.map((mode) => ({
+          id: mode.id,
+          label: mode.label,
+          subtitle: mode.subtitle,
+          lang: mode.lang,
+          badge: mode.badge,
+          disabled: mode.disabled,
+          promptOverride: mode.promptOverride,
+          iconKey: mode.iconKey,
+          accent: mode.accent,
+          linkedPreset: mode.linkedPreset,
+        }))}
+        presetIds={presetIds}
+        presetInstructions={effectivePresetInstructions}
+        presetProfiles={presetProfiles}
+        activePresetId={preset}
+        onSelectPreset={applyPresetSelection}
+        onClose={() => setShowModePresetManager(false)}
+        onSaveMode={handleModeOverrideSave}
+        onSavePreset={handlePresetInstructionSave}
+        onSavePresetProfile={handlePresetProfileSave}
+        onCreatePreset={handlePresetCreate}
+        onDeletePreset={handlePresetDelete}
+      />
 
       <SettingsPanel
         open={showSettings}
