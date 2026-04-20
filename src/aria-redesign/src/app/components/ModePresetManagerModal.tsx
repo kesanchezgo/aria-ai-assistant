@@ -1008,22 +1008,22 @@ export default function ModePresetManagerModal({
                 <section className="aria-soft-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto p-5">
                   {presetPlaceholder ? (
                     <div className="flex flex-1 flex-col items-center justify-center text-center">
-                      <div className="mb-4 flex h-[48px] w-[48px] items-center justify-center rounded-[14px] border" style={{ borderColor: `${theme.primary}22`, backgroundColor: `${theme.primary}0a` }}>
-                        <Sparkles size={16} style={{ color: theme.primary }} />
+                      <div className="mb-5 flex h-[62px] w-[62px] items-center justify-center rounded-[20px] border" style={{ borderColor: `${theme.primary}22`, backgroundColor: `${theme.primary}0a` }}>
+                        <Sparkles size={20} style={{ color: theme.primary }} />
                       </div>
-                      <p className="text-[12px] leading-[17px]" style={{ color: theme.primary }}>
+                      <p className="text-[16px] leading-[22px]" style={{ color: theme.primary, fontWeight: 400 }}>
                         Selecciona o crea un preset
                       </p>
-                      <p className="mt-1.5 text-[10px] leading-[14px]" style={{ color: theme.textGhost }}>
+                      <p className="mt-2 max-w-[322px] text-[13px] leading-[18px]" style={{ color: theme.textGhost }}>
                         Los presets definen la personalidad de ARIA.
                       </p>
                       <button
                         type="button"
                         onClick={startCreatePreset}
-                        className="mt-4 flex h-[34px] items-center gap-2 rounded-[10px] border px-4 text-[12px]"
+                        className="mt-5 flex h-[44px] items-center gap-2 rounded-[14px] border px-5 text-[16px]"
                         style={{ borderColor: `${theme.primary}33`, color: theme.primary, backgroundColor: `${theme.primary}0a` }}
                       >
-                        <Plus size={12} />
+                        <Plus size={16} />
                         Nuevo preset
                       </button>
                     </div>
