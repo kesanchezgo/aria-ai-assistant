@@ -6,6 +6,7 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent,
+  type SetStateAction,
 } from 'react'
 import {
   Briefcase,
@@ -51,7 +52,9 @@ import {
 import {
   DEFAULT_AUDIO_RUNTIME_OPTIONS,
   DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
+  loadRuntimeConfig,
   transcribeWaveBytes,
+  transcribeWaveBytesWithBridge,
   type AudioRuntimeOptions,
   type RuntimeConfigResult,
   type TranscriptionRuntimeOptions,
@@ -68,10 +71,16 @@ import {
 import {
   buildFallbackReply,
   buildPromptFromUiMode,
+  modePersonalityProfile,
   setSharedPromptMode,
 } from '../../lib/promptPolicy'
+import {
+  bindConversationIdToMode,
+  ensureModeConversation,
+} from '../../lib/modeConversations'
 import { playIncomingAiSound } from '../../lib/notificationSound'
 import { normalizeTranscript } from '../../lib/transcriptNormalizer'
+import { sendWithOpenAiProvider } from '../../lib/chatProvider'
 import ModePresetManagerModal from './ModePresetManagerModal'
 import SettingsPanel from './SettingsPanel'
 
@@ -79,7 +88,14 @@ interface MainWindowProps {
   onSwitchToOverlay: () => void
 }
 
-type ModeId = 'interview' | 'english' | 'meeting' | 'code'
+type ModeId =
+  | 'interview'
+  | 'english'
+  | 'meeting'
+  | 'code'
+  | 'debug'
+  | 'writing'
+  | 'general'
 type PresetId = string
 type ModeIconKey =
   | 'briefcase'
@@ -211,9 +227,8 @@ const MODE_INFOS: ModeInfo[] = [
     icon: MessageSquare,
     accent: 'success',
     lang: 'ES',
-    badge: 'New',
     subtitle: 'Resumen y action items',
-    linkedPreset: 'Interview Mode',
+    linkedPreset: 'Meeting Mode',
   },
   {
     id: 'code',
@@ -222,14 +237,50 @@ const MODE_INFOS: ModeInfo[] = [
     icon: Network,
     accent: 'warning',
     lang: 'EN',
-    badge: 'Soon',
-    subtitle: 'Code quality and suggestions',
-    disabled: true,
-    linkedPreset: 'Interview Mode',
+    subtitle: 'Bugs, riesgos y mejoras',
+    linkedPreset: 'Code Mode',
+  },
+  {
+    id: 'debug',
+    label: 'Debug Hunter',
+    iconKey: 'terminal',
+    icon: Terminal,
+    accent: 'danger',
+    lang: 'EN',
+    subtitle: 'Causa raiz y fix minimo',
+    linkedPreset: 'Debug Mode',
+  },
+  {
+    id: 'writing',
+    label: 'Writing Assistant',
+    iconKey: 'sparkles',
+    icon: Sparkles,
+    accent: 'secondary',
+    lang: 'ES',
+    subtitle: 'Mejora textos sin perder tu voz',
+    linkedPreset: 'Writing Mode',
+  },
+  {
+    id: 'general',
+    label: 'General Assistant',
+    iconKey: 'monitor',
+    icon: Monitor,
+    accent: 'primary',
+    lang: 'ES',
+    subtitle: 'Respuestas claras y directas',
+    linkedPreset: 'General Mode',
   },
 ]
 
-const DEFAULT_PRESET_IDS: PresetId[] = ['Interview Mode', 'English Coach']
+const DEFAULT_PRESET_IDS: PresetId[] = [
+  'Interview Mode',
+  'English Coach',
+  'Meeting Mode',
+  'Code Mode',
+  'Debug Mode',
+  'Writing Mode',
+  'General Mode',
+]
 
 const MODE_ICON_MAP: Record<ModeIconKey, LucideIcon> = {
   briefcase: Briefcase,
@@ -259,6 +310,11 @@ const MODE_ACCENTS: ModeAccent[] = [
 const PRESET_PROMPT_INSTRUCTIONS: PresetInstructions = {
   'Interview Mode': 'Actua como entrevistador tecnico senior y ajusta la profundidad segun la respuesta.',
   'English Coach': 'Corrige ingles de forma breve, natural y orientada a mejorar fluidez conversacional.',
+  'Meeting Mode': 'Resume reuniones en decisiones, riesgos y action items accionables.',
+  'Code Mode': 'Revisa codigo reportando bugs primero, luego riesgos y mejoras.',
+  'Debug Mode': 'Encuentra la causa raiz del error y entrega el fix minimo verificable.',
+  'Writing Mode': 'Mejora textos manteniendo la voz del autor y explicando los cambios.',
+  'General Mode': 'Responde de forma clara, util y breve adaptandote al idioma del usuario.',
 }
 
 const DEFAULT_PRESET_PROFILES: PresetProfiles = {
@@ -284,6 +340,71 @@ const DEFAULT_PRESET_PROFILES: PresetProfiles = {
     traits: {
       warm: 'more',
       enthusiastic: 'more',
+      scannable: 'default',
+      emoji: 'default',
+    },
+  },
+  'Meeting Mode': {
+    userName: 'Kiva',
+    roleUser: 'Participante de reunion',
+    aboutUser: 'Necesito resumenes ejecutivos con decisiones y responsables claros.',
+    aboutModel: PRESET_PROMPT_INSTRUCTIONS['Meeting Mode'],
+    personalityType: 'Professional',
+    traits: {
+      warm: 'default',
+      enthusiastic: 'less',
+      scannable: 'more',
+      emoji: 'less',
+    },
+  },
+  'Code Mode': {
+    userName: 'Kiva',
+    roleUser: 'Backend developer',
+    aboutUser: 'Trabajo con Java y Spring Boot; busco revisiones exigentes y concretas.',
+    aboutModel: PRESET_PROMPT_INSTRUCTIONS['Code Mode'],
+    personalityType: 'Professional',
+    traits: {
+      warm: 'less',
+      enthusiastic: 'less',
+      scannable: 'more',
+      emoji: 'less',
+    },
+  },
+  'Debug Mode': {
+    userName: 'Kiva',
+    roleUser: 'Backend developer',
+    aboutUser: 'Necesito separar sintomas de causa raiz y obtener fixes verificables.',
+    aboutModel: PRESET_PROMPT_INSTRUCTIONS['Debug Mode'],
+    personalityType: 'Professional',
+    traits: {
+      warm: 'less',
+      enthusiastic: 'less',
+      scannable: 'more',
+      emoji: 'less',
+    },
+  },
+  'Writing Mode': {
+    userName: 'Kiva',
+    roleUser: 'Autor',
+    aboutUser: 'Escribo documentos y correos; quiero claridad sin perder mi estilo.',
+    aboutModel: PRESET_PROMPT_INSTRUCTIONS['Writing Mode'],
+    personalityType: 'Listener',
+    traits: {
+      warm: 'more',
+      enthusiastic: 'default',
+      scannable: 'default',
+      emoji: 'less',
+    },
+  },
+  'General Mode': {
+    userName: 'Kiva',
+    roleUser: 'Usuario general',
+    aboutUser: 'Consultas varias del dia a dia.',
+    aboutModel: PRESET_PROMPT_INSTRUCTIONS['General Mode'],
+    personalityType: 'Default',
+    traits: {
+      warm: 'default',
+      enthusiastic: 'default',
       scannable: 'default',
       emoji: 'default',
     },
@@ -963,7 +1084,6 @@ function StatBar({
   color: string
 }) {
   const pct = Math.max(0, Math.min(100, Math.round((value / max) * 100)))
-  const highlight = pct > 75
 
   return (
     <div className="space-y-1">
@@ -971,7 +1091,7 @@ function StatBar({
         <span className="orbitron text-[7px] tracking-[0.22em]" style={{ color: 'var(--aria-text-vghost)' }}>
           {label}
         </span>
-        <span className="mono text-[8px]" style={{ color: highlight ? color : `${color}bb` }}>
+        <span className="mono text-[8px]" style={{ color }}>
           {value}ms
         </span>
       </div>
@@ -1074,12 +1194,14 @@ function MsgBubble({
   msg,
   primary,
   secondary,
+  bgDeep,
   copied,
   onCopy,
 }: {
   msg: ChatMessage
   primary: string
   secondary: string
+  bgDeep: string
   copied: boolean
   onCopy: (id: number, content: string) => void
 }) {
@@ -1101,7 +1223,7 @@ function MsgBubble({
         <span className="flex h-4 w-4 items-center justify-center rounded-md" style={{ backgroundColor: `${accent}16` }}>
           {isAi ? <Zap size={9} style={{ color: accent }} /> : <Volume2 size={9} style={{ color: accent }} />}
         </span>
-        <span className="orbitron text-[7px] tracking-[0.2em]" style={{ color: `${accent}65` }}>
+        <span className="orbitron text-[7px] tracking-[0.2em]" style={{ color: accent }}>
           {isAi ? 'ARIA' : 'AUDIO IN'}
         </span>
         <span className="mono ml-auto text-[7px]" style={{ color: 'var(--aria-text-vghost)' }}>
@@ -1133,7 +1255,7 @@ function MsgBubble({
           type="button"
           onClick={() => onCopy(msg.id, msg.content)}
           className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-md opacity-0 transition group-hover:opacity-100"
-          style={{ backgroundColor: 'var(--aria-bg-deep)dd' }}
+          style={{ backgroundColor: bgDeep }}
         >
           {copied ? <Check size={12} style={{ color: 'var(--aria-success)' }} /> : <Copy size={11} style={{ color: 'var(--aria-text-ghost)' }} />}
         </button>
@@ -1143,7 +1265,7 @@ function MsgBubble({
             <span className="mono text-[7px]" style={{ color: 'var(--aria-text-vghost)' }}>
               ~{tokens} tokens · {words} words
             </span>
-            <span className="orbitron text-[7px] tracking-[0.18em]" style={{ color: `${primary}25` }}>
+            <span className="orbitron text-[7px] tracking-[0.18em]" style={{ color: primary }}>
               ARIA · GPT-4
             </span>
           </div>
@@ -1166,7 +1288,25 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   const [presetIds, setPresetIds] = useState<PresetId[]>(readStoredPresetIds)
   const [preset, setPreset] = useState<PresetId>(() => readStoredPreset(readStoredPresetIds()))
   const [inputText, setInputText] = useState('')
-  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [messagesByMode, setMessagesByMode] = useState<Record<ModeId, ChatMessage[]>>({
+    interview: [],
+    english: [],
+    meeting: [],
+    code: [],
+    debug: [],
+    writing: [],
+    general: [],
+  })
+  const messages = messagesByMode[activeMode]
+  const setMessages = useCallback((update: SetStateAction<ChatMessage[]>) => {
+    setMessagesByMode((current) => {
+      const currentMessages = current[activeMode]
+      const nextMessages = typeof update === 'function' ? update(currentMessages) : update
+      return nextMessages === currentMessages
+        ? current
+        : { ...current, [activeMode]: nextMessages }
+    })
+  }, [activeMode])
   const [showSettings, setShowSettings] = useState(false)
   const [showModePresetManager, setShowModePresetManager] = useState(false)
   const [managerTab, setManagerTab] = useState<ManagerTab>('modes')
@@ -1295,6 +1435,21 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   useEffect(() => {
     setSharedPromptMode(activeMode)
   }, [activeMode])
+
+  useEffect(() => {
+    const syncModeFromOverlay = (event: StorageEvent) => {
+      if (
+        event.key === MODE_STORAGE_KEY
+        && event.newValue
+        && MODE_INFOS.some((mode) => mode.id === event.newValue)
+      ) {
+        setActiveMode(event.newValue as ModeId)
+      }
+    }
+
+    window.addEventListener('storage', syncModeFromOverlay)
+    return () => window.removeEventListener('storage', syncModeFromOverlay)
+  }, [])
 
   useEffect(() => {
     if (typeof window === 'undefined') {
@@ -1514,6 +1669,51 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     }
   }, [clearPresetPushTimers])
 
+  /**
+   * Aplica la personalidad del modo sobre la cuenta.
+   * Solo aplica en modo sesion capturada (backend-api); con API key la
+   * personalidad viaja en el system prompt, asi que se omite.
+   */
+  const syncModePersonality = useCallback(
+    async (modeId: ModeId) => {
+      const client = apiClientRef.current
+      const activeSessionId = sessionIdRef.current
+      if (!client || !activeSessionId) {
+        return
+      }
+
+      const profile = modePersonalityProfile(modeId)
+      if (!profile) {
+        return
+      }
+
+      try {
+        await client.saveAccountPersonalization(activeSessionId, {
+          personality_type_selection: profile.personalityType,
+          personality_traits: {
+            warm: profile.traits.warm,
+            enthusiastic: profile.traits.enthusiastic,
+            scannable: profile.traits.scannable,
+            emoji: profile.traits.emoji,
+          },
+          about_model_message: profile.aboutModel,
+          about_user_message: '',
+          enabled: true,
+          traits_enabled: true,
+        })
+      } catch (error) {
+        console.warn('[MainWindow] syncModePersonality fallo (no bloquea)', error)
+      }
+    },
+    [],
+  )
+
+  useEffect(() => {
+    if (backendSessionId) {
+      void syncModePersonality(activeMode)
+    }
+  }, [activeMode, backendSessionId, syncModePersonality])
+
   const activateMode = useCallback(
     (nextModeId: ModeId) => {
       setActiveMode(nextModeId)
@@ -1522,6 +1722,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       if (linkedPreset) {
         applyPresetSelection(linkedPreset)
       }
+
     },
     [applyPresetSelection, modeInfos],
   )
@@ -1531,14 +1732,14 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       { key: 'stt', label: 'STT', value: `${stats.stt}ms`, color: theme.secondary },
       { key: 'api', label: 'API', value: `${stats.api}ms`, color: theme.success },
       { key: 'p95', label: 'p95', value: `${Math.round(p95LatencyMs)}ms`, color: theme.primary },
-      { key: 'session', label: 'SESSION', value: shownSessionId.toLowerCase(), color: `${theme.primary}55` },
+      { key: 'session', label: 'SESSION', value: shownSessionId.toLowerCase(), color: theme.textMuted },
       { key: 'tokens', label: 'TOKENS', value: String(stats.tokens), color: theme.primary },
       { key: 'words', label: 'WORDS', value: String(stats.words), color: theme.secondary },
       {
         key: 'uptime',
         label: 'UPTIME',
         value: formatElapsed(elapsed),
-        color: listening ? theme.danger : `${theme.primary}40`,
+        color: listening ? theme.danger : theme.textMuted,
       },
       {
         key: 'mode',
@@ -1546,20 +1747,20 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         value: activeMode.toUpperCase(),
         color: activeModeColor,
       },
-      { key: 'preset', label: 'PRESET', value: preset.toUpperCase(), color: `${theme.primary}60` },
+      { key: 'preset', label: 'PRESET', value: preset.toUpperCase(), color: theme.textMuted },
       {
         key: 'sys',
         label: 'SYS',
         value: sysAudio ? 'ACTIVE' : 'MUTED',
-        color: sysAudio ? theme.success : `${theme.primary}30`,
+        color: sysAudio ? theme.success : theme.textMuted,
       },
       {
         key: 'mic',
         label: 'MIC',
         value: micOn ? 'ACTIVE' : 'MUTED',
-        color: micOn ? theme.secondary : `${theme.primary}30`,
+        color: micOn ? theme.secondary : theme.textMuted,
       },
-      { key: 'msgs', label: 'MSGS', value: String(messages.length), color: `${theme.primary}55` },
+      { key: 'msgs', label: 'MSGS', value: String(messages.length), color: theme.textMuted },
     ],
     [
       activeMode,
@@ -1774,6 +1975,24 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     const startedAt = performance.now()
 
     try {
+      const runtime = await loadRuntimeConfig()
+      if (runtime.chat.provider === 'OpenAiCompatible') {
+        const finalText = await sendWithOpenAiProvider(activeMode, prompt)
+        addMessage({ role: 'ai', content: finalText, time: nowClock() })
+        void playIncomingAiSound()
+        const apiMs = Math.max(1, Math.round(performance.now() - startedAt))
+        pushApiSample(apiMs)
+        setStats((prev) => ({
+          ...prev,
+          api: apiMs,
+          p95: Math.max(prev.p95, apiMs),
+          tokens: prev.tokens + messageTokens(finalText),
+          words: prev.words + messageWords(finalText),
+        }))
+        setApiConnection('online')
+        setApiStatusText(`Zen · ${runtime.chat.model}`)
+        return
+      }
       if (!apiClientRef.current || !sessionIdRef.current) {
         const ready = await initializeBackend()
         if (!ready) {
@@ -1785,6 +2004,18 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       const activeSessionId = sessionIdRef.current
       if (!client || !activeSessionId) {
         throw new Error('No hay cliente API activo')
+      }
+
+      // Un chat remoto por modo: evita mezclar dominios en el contexto.
+      // Si no se puede preparar, no enviamos al chat anterior por accidente.
+      const modeConversationId = await ensureModeConversation(
+        client,
+        activeSessionId,
+        activeMode,
+      )
+      if (modeConversationId && modeConversationId !== conversationIdRef.current) {
+        conversationIdRef.current = modeConversationId
+        setConversationId(modeConversationId)
       }
 
       // El watchdog ya corre en loop global; aqui lo hacemos no-bloqueante
@@ -1827,6 +2058,30 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       )
 
       const payloadMeta = parseMessagePayloadMeta(response.response)
+
+      // conversation/init no da id: se asigna en el primer /message.
+      // Bindeamos aca el id real al modo que iniciamos el chat.
+      const boundConversationId = resolveDynamicIdentifier(response.response, [
+        'conversation_id',
+        'conversationId',
+      ])
+
+      if (boundConversationId) {
+        const boundMode = bindConversationIdToMode(
+          boundConversationId,
+          client,
+          activeSessionId,
+        )
+
+        if (boundConversationId !== conversationIdRef.current) {
+          conversationIdRef.current = boundConversationId
+          setConversationId(boundConversationId)
+        }
+
+        if (boundMode) {
+          setApiStatusText(`Chat de modo listo: ${boundMode}`)
+        }
+      }
 
       if (allowRecovery && payloadMeta.conversationDeleted) {
         console.warn(
@@ -2081,7 +2336,33 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
             const sttStartedAt = performance.now()
             const waveBytes = await decodeBlobToWaveBytes(turnBlob, 16000)
-            const rawTranscript = await transcribeWaveBytes(waveBytes)
+
+            if (transcriptionRuntime.engine === 'BridgeSession') {
+              const client = apiClientRef.current
+              const sessionId = sessionIdRef.current
+              if (!client || !sessionId) {
+                throw new Error('No hay sesion activa para voz mediante el puente.')
+              }
+
+              const modeConversationId = await ensureModeConversation(
+                client,
+                sessionId,
+                activeMode,
+              )
+              if (modeConversationId && modeConversationId !== conversationIdRef.current) {
+                conversationIdRef.current = modeConversationId
+                setConversationId(modeConversationId)
+              }
+            }
+
+            // BridgeSession usa la sesion capturada: es el camino rapido.
+            // Si no esta disponible, cae al motor configurado (Whisper/API).
+            const bridged =
+              transcriptionRuntime.engine === 'BridgeSession'
+                ? await transcribeWaveBytesWithBridge(waveBytes, sessionIdRef.current)
+                : null
+
+            const rawTranscript = bridged?.text || (await transcribeWaveBytes(waveBytes))
             const sttMs = Math.max(1, Math.round(performance.now() - sttStartedAt))
 
             setStats((prev) => ({
@@ -2095,6 +2376,20 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
             }
 
             addMessage({ role: 'audio', content: transcript, time: nowClock() })
+
+            const bridgeReply = normalizeTranscript(bridged?.reply ?? '')
+            if (bridgeReply) {
+              addMessage({ role: 'ai', content: bridgeReply, time: nowClock() })
+              void playIncomingAiSound()
+              setStats((prev) => ({
+                ...prev,
+                api: sttMs,
+                tokens: prev.tokens + Math.max(1, Math.ceil(bridgeReply.length / 4)),
+                words: prev.words + bridgeReply.trim().split(/\s+/).filter(Boolean).length,
+              }))
+              return
+            }
+
             const promptPayload = buildFastManualPrompt(
               activeModeInfo,
               transcript,
@@ -2175,7 +2470,6 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       return
     }
 
-    setMessages([])
     setElapsed(0)
     setListening(true)
 
@@ -2548,7 +2842,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
                     <span className="mono ml-2 text-[9px]" style={{ color: item.color }}>
                       {item.value}
                     </span>
-                    <span className="ml-2 text-[8px]" style={{ color: `${theme.primary}20` }}>
+                    <span className="ml-2 text-[8px]" style={{ color: `${theme.primary}55` }}>
                       ◆
                     </span>
                   </div>
@@ -2560,7 +2854,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
           </>
         ) : (
           <div className="ml-2 flex min-w-0 flex-1 items-center gap-2">
-            <span className="orbitron text-[7px] tracking-[0.2em]" style={{ color: `${theme.primary}55` }} title={apiStatusText}>
+            <span className="orbitron text-[7px] tracking-[0.2em]" style={{ color: theme.textVGhost }} title={apiStatusText}>
               LIVE TELEMETRY
             </span>
             <span className="mono text-[9px]" style={{ color: connectionColor }}>
@@ -2584,7 +2878,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
               animate={{ opacity: [0.5, 1, 0.5] }}
               transition={{ duration: MOTION_TEMPO.pulseFast, repeat: Number.POSITIVE_INFINITY }}
             />
-            <span className="orbitron text-[8px] tracking-[0.2em]" style={{ color: `${connectionColor}55` }} title={`${apiStatusText} · ${watchdogSnapshot.message}`}>
+            <span className="orbitron text-[8px] tracking-[0.2em]" style={{ color: connectionColor }} title={`${apiStatusText} · ${watchdogSnapshot.message}`}>
               {connectionLabel}
             </span>
           </div>
@@ -2616,7 +2910,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
                   setShowModePresetManager(true)
                 }}
                 className="text-[7px]"
-                style={{ color: `${theme.primary}55` }}
+                style={{ color: theme.textMuted }}
               >
                 Gestionar →
               </button>
@@ -2692,14 +2986,14 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
                         {mode.badge ? (
                           <span
                             className="orbitron rounded-md border px-1 py-[1px] text-[6px] tracking-[0.16em]"
-                            style={{ borderColor: `${modeColor}25`, color: `${modeColor}bb` }}
+                            style={{ borderColor: `${modeColor}25`, color: modeColor }}
                           >
                             {mode.badge}
                           </span>
                         ) : null}
                         <span
                           className="orbitron rounded-md border px-1 py-[1px] text-[6px] tracking-[0.16em]"
-                          style={{ borderColor: `${modeColor}25`, color: `${modeColor}bb` }}
+                          style={{ borderColor: `${modeColor}25`, color: modeColor }}
                         >
                           {mode.lang}
                         </span>
@@ -2741,7 +3035,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
                   setShowModePresetManager(true)
                 }}
                 className="text-[7px]"
-                style={{ color: `${theme.primary}55` }}
+                style={{ color: theme.textMuted }}
               >
                 Gestionar →
               </button>
@@ -2836,7 +3130,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
                         className="rounded px-1.5 py-0.5 text-[6px]"
                         style={{
                           backgroundColor: `${theme.primary}0a`,
-                          color: `${theme.primary}70`,
+                          color: theme.textMuted,
                         }}
                       >
                         {trait.label}: {trait.value}
@@ -2847,7 +3141,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
                       className="rounded px-1.5 py-0.5 text-[6px]"
                       style={{
                         backgroundColor: `${theme.primary}0a`,
-                        color: `${theme.primary}70`,
+                        color: theme.textMuted,
                       }}
                     >
                       balanced profile
@@ -2878,7 +3172,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
                   Vista Overlay
                 </span>
               </span>
-              <ChevronRight size={12} style={{ color: `${theme.primary}70` }} />
+              <ChevronRight size={12} style={{ color: theme.primary }} />
             </motion.button>
 
             <div className="h-px" style={{ backgroundColor: `${theme.primary}08` }} />
@@ -3015,7 +3309,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
                 <span className="text-[11px] font-semibold" style={{ color: activeModeColor }}>
                   {activeModeInfo.label}
                 </span>
-                <span className="orbitron rounded-md border px-1 py-[1px] text-[7px]" style={{ borderColor: `${activeModeColor}30`, color: `${activeModeColor}bb` }}>
+                <span className="orbitron rounded-md border px-1 py-[1px] text-[7px]" style={{ borderColor: `${activeModeColor}30`, color: activeModeColor }}>
                   {activeModeInfo.lang}
                 </span>
               </div>
@@ -3203,6 +3497,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
                         msg={msg}
                         primary={theme.primary}
                         secondary={theme.secondary}
+                        bgDeep={theme.bgDeep}
                         copied={copiedId === msg.id}
                         onCopy={onCopy}
                       />

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { Eye, Layers, ZoomIn, ZoomOut } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ThemeProvider, useTheme } from './ThemeContext'
@@ -33,9 +33,22 @@ type ViewMode = 'panel' | 'overlay'
 const DESKTOP_BG =
   'https://images.unsplash.com/photo-1498050108023-c5249f4df085?auto=format&fit=crop&w=1900&q=80'
 
+const getInitialViewMode = (): ViewMode => {
+  if (typeof window === 'undefined') {
+    return 'panel'
+  }
+
+  try {
+    const params = new URLSearchParams(window.location.search)
+    return params.get('view') === 'overlay' ? 'overlay' : 'panel'
+  } catch {
+    return 'panel'
+  }
+}
+
 function AppChrome() {
   const { theme } = useTheme()
-  const [view, setView] = useState<ViewMode>('panel')
+  const [view, setView] = useState<ViewMode>(getInitialViewMode)
   const [scaleIdx, setScaleIdx] = useState(getInitialScaleIndex)
   const isElectronHost =
     typeof navigator !== 'undefined' &&
@@ -94,17 +107,43 @@ function AppChrome() {
     [isDesktopRuntime],
   )
 
-  useEffect(() => {
-    void syncWindowMode(view)
-  }, [syncWindowMode, view])
+  const openOverlayView = useCallback(() => {
+    if (isDesktopRuntime) {
+      void setDesktopWindowViewMode('overlay')
+      return
+    }
+
+    setView('overlay')
+  }, [isDesktopRuntime])
+
+  const backToPanelView = useCallback(() => {
+    if (isDesktopRuntime) {
+      void setDesktopWindowViewMode('panel')
+      return
+    }
+
+    setView('panel')
+  }, [isDesktopRuntime])
 
   useEffect(() => {
+    if (isDesktopRuntime) {
+      return
+    }
+
+    void syncWindowMode(view)
+  }, [isDesktopRuntime, syncWindowMode, view])
+
+  useEffect(() => {
+    if (!isDesktopRuntime) {
+      return
+    }
+
     return () => {
       void setDesktopWindowViewMode('panel')
     }
-  }, [])
+  }, [isDesktopRuntime])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (typeof document === 'undefined') {
       return
     }
@@ -181,9 +220,9 @@ function AppChrome() {
               onClick={() => setView('panel')}
               className={`flex items-center gap-1.5 rounded-md py-1.5 text-[10px] ${compactChrome ? 'px-2' : 'px-2.5'}`}
               style={{
-                color: view === 'panel' ? theme.primary : `${theme.primary}30`,
-                backgroundColor: view === 'panel' ? `${theme.primary}12` : 'transparent',
-                border: view === 'panel' ? `1px solid ${theme.primary}26` : '1px solid transparent',
+                color: theme.primary,
+                backgroundColor: `${theme.primary}12`,
+                border: `1px solid ${theme.primary}26`,
               }}
             >
               <Layers size={11} />
@@ -192,10 +231,10 @@ function AppChrome() {
 
             <button
               type="button"
-              onClick={() => setView('overlay')}
+              onClick={openOverlayView}
               className={`flex items-center gap-1.5 rounded-md py-1.5 text-[10px] ${compactChrome ? 'px-2' : 'px-2.5'}`}
               style={{
-                color: `${theme.secondary}30`,
+                color: theme.textMuted,
                 backgroundColor: 'transparent',
                 border: '1px solid transparent',
               }}
@@ -283,7 +322,7 @@ function AppChrome() {
                 transition={{ duration: 0.15 }}
                 className="h-full"
               >
-                <MainWindow onSwitchToOverlay={() => setView('overlay')} />
+                <MainWindow onSwitchToOverlay={openOverlayView} />
               </motion.div>
             ) : (
               <motion.div
@@ -301,7 +340,7 @@ function AppChrome() {
                   onOverlayZoomOut={onGlobalZoomOut}
                   onOverlayZoomIn={onGlobalZoomIn}
                   onOverlayZoomReset={onGlobalZoomReset}
-                  onBackToPanel={() => setView('panel')}
+                  onBackToPanel={backToPanelView}
                 />
               </motion.div>
             )}

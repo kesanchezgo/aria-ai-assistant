@@ -10,9 +10,11 @@ import {
   Mic,
   MicOff,
   Minimize2,
+  MessageSquare,
   Monitor,
   Play,
   ScanLine,
+  Send,
   Square,
   ZoomIn,
   ZoomOut,
@@ -29,11 +31,17 @@ import {
 import {
   DEFAULT_AUDIO_RUNTIME_OPTIONS,
   DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
+  loadRuntimeConfig,
   setDesktopOverlayMousePassthrough,
   transcribeWaveBytes,
+  transcribeWaveBytesWithBridge,
   type AudioRuntimeOptions,
   type TranscriptionRuntimeOptions,
 } from '../../lib/runtimeBridge'
+import {
+  bindConversationIdToMode,
+  ensureModeConversation,
+} from '../../lib/modeConversations'
 import {
   checkBackendSessionHealth,
   ensureBackendSession,
@@ -46,9 +54,12 @@ import {
   buildFallbackReply,
   buildPromptForMode,
   getSharedPromptMode,
+  setSharedPromptMode,
+  type PromptMode,
 } from '../../lib/promptPolicy'
 import { playIncomingAiSound } from '../../lib/notificationSound'
 import { normalizeTranscript } from '../../lib/transcriptNormalizer'
+import { sendWithOpenAiProvider } from '../../lib/chatProvider'
 
 interface OverlayPanelProps {
   desktopBg: string
@@ -63,6 +74,28 @@ interface OverlayPanelProps {
 type OverlayRole = 'audio' | 'ai'
 
 type Side = 'left' | 'right'
+
+interface StoredOverlayPreferences {
+  sysAudio: boolean
+  micOn: boolean
+  side: Side
+  bubbleWidth: number
+  opacity: number
+  fontSize: number
+  compact: boolean
+}
+
+const OVERLAY_PREFERENCES_KEY = 'aria-overlay-preferences-v1'
+
+const readOverlayPreferences = (): Partial<StoredOverlayPreferences> => {
+  if (typeof window === 'undefined') return {}
+  try {
+    const value = JSON.parse(window.localStorage.getItem(OVERLAY_PREFERENCES_KEY) || '{}')
+    return value && typeof value === 'object' ? value as Partial<StoredOverlayPreferences> : {}
+  } catch {
+    return {}
+  }
+}
 
 interface OverlayMessage {
   id: number
@@ -376,6 +409,9 @@ function FloatingBubble({
   fontSize,
   primary,
   secondary,
+  background,
+  backgroundOpacity,
+  labelColor,
   useRoleColor,
   animateTyping,
   onTypingDone,
@@ -385,6 +421,9 @@ function FloatingBubble({
   fontSize: number
   primary: string
   secondary: string
+  background: string
+  backgroundOpacity: number
+  labelColor: string
   useRoleColor: boolean
   animateTyping: boolean
   onTypingDone: (id: number) => void
@@ -430,6 +469,9 @@ function FloatingBubble({
   const isAi = msg.role === 'ai'
   const accent = useRoleColor ? (isAi ? primary : secondary) : primary
   const cursor = animateTyping && content.length < msg.content.length
+  const backgroundAlpha = Math.round(Math.max(0.08, Math.min(1, backgroundOpacity)) * 255)
+    .toString(16)
+    .padStart(2, '0')
 
   return (
     <motion.article
@@ -443,12 +485,25 @@ function FloatingBubble({
       {!compact ? (
         <div className="mb-1 flex items-center gap-2">
           <motion.span
-            className="h-1.5 w-1.5 rounded-full"
-            style={{ backgroundColor: accent }}
-            animate={isAi && cursor ? { opacity: [0.4, 1, 0.4] } : { opacity: 1 }}
+            className="h-2 w-2 shrink-0 rounded-full border"
+            style={{
+              backgroundColor: accent,
+              borderColor: `${background}f2`,
+              boxShadow: `0 0 0 1px ${accent}90, 0 0 10px ${accent}`,
+            }}
+            animate={isAi && cursor ? { opacity: [0.75, 1, 0.75], scale: [0.9, 1.15, 0.9] } : { opacity: 1, scale: 1 }}
             transition={{ duration: MOTION_TEMPO.pulseFast, repeat: Number.POSITIVE_INFINITY }}
           />
-          <span className="orbitron text-[8px] tracking-[0.18em]" style={{ color: `${accent}65` }}>
+          <span
+            className="orbitron rounded-md border px-1.5 py-0.5 text-[9px] font-semibold tracking-[0.18em]"
+            style={{
+              color: labelColor,
+              backgroundColor: `${background}f2`,
+              borderColor: `${accent}80`,
+              boxShadow: `0 0 12px ${accent}20`,
+              textShadow: '0 1px 2px #000000',
+            }}
+          >
             {isAi ? 'ARIA' : 'AUDIO'}
           </span>
           <span className="mono ml-auto text-[8px]" style={{ color: 'var(--aria-text-vghost)' }}>
@@ -462,7 +517,7 @@ function FloatingBubble({
         style={{
           clipPath: 'polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%)',
           borderColor: `${accent}24`,
-          backgroundColor: isAi ? `${primary}0a` : `${secondary}07`,
+          backgroundColor: `${background}${backgroundAlpha}`,
           backdropFilter: 'blur(16px) saturate(1.6)',
           boxShadow: `0 4px 28px ${isAi ? `${primary}12` : `${secondary}0a`}, inset 0 0 0 1px rgba(255,255,255,0.02)`,
         }}
@@ -520,7 +575,7 @@ function FloatingBubble({
             window.setTimeout(() => setCopied(false), 900)
           }}
           className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-md border opacity-0 transition group-hover:opacity-100"
-          style={{ backgroundColor: '#080f1ddd', borderColor: `${accent}35` }}
+          style={{ backgroundColor: 'rgba(6,10,20,0.87)', borderColor: `${accent}35` }}
         >
           {copied ? <span style={{ color: 'var(--aria-success)', fontSize: 11 }}>✓</span> : <span style={{ color: 'var(--aria-text-ghost)', fontSize: 11 }}>⧉</span>}
         </button>
@@ -529,14 +584,27 @@ function FloatingBubble({
   )
 }
 
-function ThinkingDots({ primary }: { primary: string }) {
+function ThinkingDots({
+  primary,
+  background,
+  textColor,
+}: {
+  primary: string
+  background: string
+  textColor: string
+}) {
   return (
     <motion.div
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -8 }}
       className="inline-flex items-center gap-2 rounded-xl border px-3 py-2"
-      style={{ borderColor: `${primary}24`, backgroundColor: `${primary}10`, backdropFilter: 'blur(14px)' }}
+      style={{
+        borderColor: `${primary}80`,
+        backgroundColor: `${background}f2`,
+        backdropFilter: 'blur(14px)',
+        boxShadow: `0 0 18px ${primary}20`,
+      }}
     >
       <motion.span animate={{ rotate: 360 }} transition={{ duration: MOTION_TEMPO.pulseFast, repeat: Number.POSITIVE_INFINITY, ease: 'linear' }}>
         <LoaderCircle size={11} style={{ color: primary }} />
@@ -552,7 +620,10 @@ function ThinkingDots({ primary }: { primary: string }) {
           />
         ))}
       </div>
-      <span className="orbitron text-[8px] tracking-[0.18em]" style={{ color: `${primary}cc` }}>
+      <span
+        className="orbitron text-[9px] font-semibold tracking-[0.18em]"
+        style={{ color: textColor, textShadow: '0 1px 2px #000000' }}
+      >
         procesando...
       </span>
     </motion.div>
@@ -577,21 +648,32 @@ export default function OverlayPanel({
     initialBackendSession?.runtime.audio.targetSource === 'Microphone'
 
   const { theme } = useTheme()
+  const storedPreferencesRef = useRef(readOverlayPreferences())
+  const storedPreferences = storedPreferencesRef.current
 
+  const [overlayMode, setOverlayMode] = useState<PromptMode>(getSharedPromptMode)
   const [isListening, setIsListening] = useState(false)
-  const [sysAudio, setSysAudio] = useState(!initialMicEnabled)
-  const [micOn, setMicOn] = useState(initialMicEnabled)
-  const [side, setSide] = useState<Side>(
-    initialBackendSession?.runtime.overlay.dockSide === 'Left' ? 'left' : 'right',
+  const [sysAudio, setSysAudio] = useState(
+    typeof storedPreferences.sysAudio === 'boolean' ? storedPreferences.sysAudio : !initialMicEnabled,
   )
-  const [bubbleWidth, setBubbleWidth] = useState(310)
+  const [micOn, setMicOn] = useState(
+    typeof storedPreferences.micOn === 'boolean' ? storedPreferences.micOn : initialMicEnabled,
+  )
+  const [side, setSide] = useState<Side>(
+    storedPreferences.side === 'left' || storedPreferences.side === 'right'
+      ? storedPreferences.side
+      : initialBackendSession?.runtime.overlay.dockSide === 'Left' ? 'left' : 'right',
+  )
+  const [bubbleWidth, setBubbleWidth] = useState(
+    Math.max(220, Math.min(420, Number(storedPreferences.bubbleWidth) || 310)),
+  )
   const [opacity, setOpacity] = useState(
-    Math.round((initialBackendSession?.runtime.overlay.opacity ?? 0.9) * 100),
+    Math.max(30, Math.min(100, Number(storedPreferences.opacity) || Math.round((initialBackendSession?.runtime.overlay.opacity ?? 0.9) * 100))),
   )
   const [fontSize, setFontSize] = useState(
-    initialBackendSession?.runtime.overlay.messageFontSize ?? 12,
+    Math.max(10, Math.min(16, Number(storedPreferences.fontSize) || initialBackendSession?.runtime.overlay.messageFontSize || 12)),
   )
-  const [compact, setCompact] = useState(false)
+  const [compact, setCompact] = useState(storedPreferences.compact === true)
   const [maxMessages, setMaxMessages] = useState(
     initialBackendSession?.runtime.overlay.maxMessages ?? 14,
   )
@@ -607,6 +689,9 @@ export default function OverlayPanel({
   const [isToolbarDragging, setIsToolbarDragging] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [barHidden, setBarHidden] = useState(false)
+  const [toolbarActivity, setToolbarActivity] = useState(() => Date.now())
+  const [textChatEnabled, setTextChatEnabled] = useState(false)
+  const [textInput, setTextInput] = useState('')
   const [msgs, setMsgs] = useState<OverlayMessage[]>([])
   const [thinking, setThinking] = useState(false)
   const [lastAnimId, setLastAnimId] = useState<number | null>(null)
@@ -661,7 +746,7 @@ export default function OverlayPanel({
 
   const compactViewport = viewportWidth < 980
   const ultraCompactViewport = viewportWidth < 760
-  const overlayModeLabel = getSharedPromptMode() === 'english' ? 'ENGL' : 'INTV'
+  const overlayModeLabel = overlayMode.toUpperCase().slice(0, 4)
   const widthSliderMin = 220
   const widthSliderMax = 420
   const effectiveBubbleWidth = Math.max(widthSliderMin, Math.min(bubbleWidth, widthSliderMax))
@@ -675,6 +760,35 @@ export default function OverlayPanel({
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [msgs, thinking])
+
+  useEffect(() => {
+    const preferences: StoredOverlayPreferences = {
+      sysAudio,
+      micOn,
+      side,
+      bubbleWidth: Math.max(220, Math.min(420, bubbleWidth)),
+      opacity: Math.max(30, Math.min(100, opacity)),
+      fontSize: Math.max(10, Math.min(16, fontSize)),
+      compact,
+    }
+
+    try {
+      window.localStorage.setItem(OVERLAY_PREFERENCES_KEY, JSON.stringify(preferences))
+    } catch {
+      // El overlay sigue funcionando si el almacenamiento está restringido.
+    }
+  }, [bubbleWidth, compact, fontSize, micOn, opacity, side, sysAudio])
+
+  useEffect(() => {
+    const syncMode = (event: StorageEvent) => {
+      if (event.key === 'aria-main-active-mode' && event.newValue) {
+        setOverlayMode(setSharedPromptMode(event.newValue))
+      }
+    }
+
+    window.addEventListener('storage', syncMode)
+    return () => window.removeEventListener('storage', syncMode)
+  }, [])
 
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth)
@@ -741,6 +855,22 @@ export default function OverlayPanel({
     }
   }, [])
 
+  useEffect(() => {
+    if (barHidden || isToolbarDragging) {
+      return
+    }
+
+    const timer = window.setTimeout(() => {
+      setBarHidden(true)
+    }, 10_000)
+
+    return () => window.clearTimeout(timer)
+  }, [barHidden, isToolbarDragging, toolbarActivity])
+
+  const registerToolbarActivity = () => {
+    setToolbarActivity(Date.now())
+  }
+
   const pushMessage = useCallback((payload: Omit<OverlayMessage, 'id'>) => {
     setMsgs((prev) => [...prev, { ...payload, id: Date.now() + Math.floor(Math.random() * 999) }].slice(-maxMessages))
   }, [maxMessages])
@@ -792,17 +922,21 @@ export default function OverlayPanel({
 
       setAudioRuntime(backend.runtime.audio)
       setTranscriptionRuntime(backend.runtime.transcription)
-      setOpacity(Math.round(backend.runtime.overlay.opacity * 100))
-      setFontSize(backend.runtime.overlay.messageFontSize)
       setMaxMessages(backend.runtime.overlay.maxMessages)
       setEnableAnimations(backend.runtime.overlay.enableAnimations)
       setRoleColor(backend.runtime.overlay.enableRoleColors)
       setShowWaitingDots(backend.runtime.overlay.showWaitingIndicator)
-      setSide(backend.runtime.overlay.dockSide === 'Left' ? 'left' : 'right')
+
+      const saved = storedPreferencesRef.current
+      if (typeof saved.opacity !== 'number') setOpacity(Math.round(backend.runtime.overlay.opacity * 100))
+      if (typeof saved.fontSize !== 'number') setFontSize(backend.runtime.overlay.messageFontSize)
+      if (saved.side !== 'left' && saved.side !== 'right') {
+        setSide(backend.runtime.overlay.dockSide === 'Left' ? 'left' : 'right')
+      }
 
       const targetMic = backend.runtime.audio.targetSource === 'Microphone'
-      setSysAudio(!targetMic)
-      setMicOn(targetMic)
+      if (typeof saved.sysAudio !== 'boolean') setSysAudio(!targetMic)
+      if (typeof saved.micOn !== 'boolean') setMicOn(targetMic)
 
       syncSessionState(backend.sessionId, backend.conversationId)
       setApiConnection('online')
@@ -861,6 +995,20 @@ export default function OverlayPanel({
     setThinking(true)
 
     try {
+      const runtime = await loadRuntimeConfig()
+      if (runtime.chat.provider === 'OpenAiCompatible') {
+        const finalText = await sendWithOpenAiProvider(overlayMode, prompt)
+        pushMessage({ role: 'ai', content: finalText, time: nowClock() })
+        void playIncomingAiSound()
+        setLastAnimId(null)
+        setApiMs(Math.max(1, Math.round(performance.now() - startedAt)))
+        setTokens((prev) => prev + messageTokens(finalText))
+        setWords((prev) => prev + messageWords(finalText))
+        setApiConnection('online')
+        setApiStatusText(`Zen · ${runtime.chat.model}`)
+        return
+      }
+
       if (!apiClientRef.current || !sessionIdRef.current) {
         const ready = await initializeBackend()
         if (!ready) {
@@ -872,6 +1020,18 @@ export default function OverlayPanel({
       const activeSessionId = sessionIdRef.current
       if (!client || !activeSessionId) {
         throw new Error('No hay cliente API activo')
+      }
+
+      // Un chat remoto por modo. Si falla el cambio, no contaminamos
+      // silenciosamente la conversacion del modo anterior.
+      const modeConversationId = await ensureModeConversation(
+        client,
+        activeSessionId,
+        overlayMode,
+      )
+      if (modeConversationId && modeConversationId !== conversationIdRef.current) {
+        conversationIdRef.current = modeConversationId
+        setConversationId(modeConversationId)
       }
 
       // El watchdog ya corre en loop global; aqui lo hacemos no-bloqueante
@@ -917,6 +1077,21 @@ export default function OverlayPanel({
       )
 
       const payloadMeta = parseMessagePayloadMeta(response.response)
+
+      // conversation/init no da id: se asigna en el primer /message.
+      const boundConversationId = resolveDynamicIdentifier(response.response, [
+        'conversation_id',
+        'conversationId',
+      ])
+
+      if (boundConversationId) {
+        bindConversationIdToMode(boundConversationId, client, activeSessionId)
+
+        if (boundConversationId !== conversationIdRef.current) {
+          conversationIdRef.current = boundConversationId
+          setConversationId(boundConversationId)
+        }
+      }
 
       if (allowRecovery && payloadMeta.conversationDeleted) {
         console.warn(
@@ -1261,7 +1436,32 @@ export default function OverlayPanel({
 
             const sttStartedAt = performance.now()
             const waveBytes = await decodeBlobToWaveBytes(turnBlob, 16000)
-            const rawTranscript = await transcribeWaveBytes(waveBytes)
+            const promptMode = overlayMode
+
+            if (transcriptionRuntime.engine === 'BridgeSession') {
+              const client = apiClientRef.current
+              const sessionId = sessionIdRef.current
+              if (!client || !sessionId) {
+                throw new Error('No hay sesion activa para voz mediante el puente.')
+              }
+
+              const modeConversationId = await ensureModeConversation(
+                client,
+                sessionId,
+                promptMode,
+              )
+              if (modeConversationId && modeConversationId !== conversationIdRef.current) {
+                conversationIdRef.current = modeConversationId
+                setConversationId(modeConversationId)
+              }
+            }
+
+            const bridged =
+              transcriptionRuntime.engine === 'BridgeSession'
+                ? await transcribeWaveBytesWithBridge(waveBytes, sessionIdRef.current)
+                : null
+
+            const rawTranscript = bridged?.text || (await transcribeWaveBytes(waveBytes))
             const measuredSttMs = Math.max(1, Math.round(performance.now() - sttStartedAt))
             setSttMs(measuredSttMs)
 
@@ -1270,13 +1470,21 @@ export default function OverlayPanel({
               return
             }
 
-            const promptMode = getSharedPromptMode()
+            pushMessage({ role: 'audio', content: transcript, time: nowClock() })
+
+            const bridgeReply = normalizeTranscript(bridged?.reply ?? '')
+            if (bridgeReply) {
+              pushMessage({ role: 'ai', content: bridgeReply, time: nowClock() })
+              void playIncomingAiSound()
+              setTokens((prev) => prev + messageTokens(bridgeReply))
+              return
+            }
+
             const promptPayload = buildPromptForMode(promptMode, transcript)
             if (!promptPayload) {
               return
             }
 
-            pushMessage({ role: 'audio', content: transcript, time: nowClock() })
             await sendPromptWithBackend(
               promptPayload,
               buildFallbackReply(promptMode, transcript),
@@ -1385,6 +1593,23 @@ export default function OverlayPanel({
     })()
   }
 
+  const sendTextMessage = async () => {
+    const text = textInput.trim()
+    if (!text || thinking) {
+      return
+    }
+
+    const promptMode = overlayMode
+    const prompt = buildPromptForMode(promptMode, text)
+    if (!prompt) {
+      return
+    }
+
+    setTextInput('')
+    pushMessage({ role: 'audio', content: text, time: nowClock() })
+    await sendPromptWithBackend(prompt, buildFallbackReply(promptMode, text))
+  }
+
   const onReturnToPanel = () => {
     void applyMousePassthrough(false)
     onBackToPanel()
@@ -1425,7 +1650,11 @@ export default function OverlayPanel({
             drag
             dragControls={dragControls}
             dragListener={false}
+            onPointerMove={registerToolbarActivity}
+            onPointerDown={registerToolbarActivity}
+            onFocusCapture={registerToolbarActivity}
             onDragStart={() => {
+              registerToolbarActivity()
               setIsToolbarDragging(true)
               void applyMousePassthrough(false)
             }}
@@ -1507,6 +1736,49 @@ export default function OverlayPanel({
                 >
                   {isListening ? <Square size={11} /> : <Play size={11} />}
                   {!ultraCompactViewport ? (isListening ? 'Detener' : 'Escuchar') : null}
+                </button>
+              </ToolbarSection>
+
+              <ToolbarSection>
+                <select
+                  value={overlayMode}
+                  onChange={(event) => {
+                    const nextMode = setSharedPromptMode(event.target.value)
+                    setOverlayMode(nextMode)
+                    window.localStorage.setItem('aria-main-active-mode', nextMode)
+                  }}
+                  className="orbitron max-w-28 bg-transparent px-2 py-2 text-[9px] outline-none"
+                  style={{ color: theme.primary }}
+                  title="Modo y chat activo"
+                  aria-label="Modo y chat activo"
+                >
+                  <option value="interview">Entrevista</option>
+                  <option value="english">Inglés</option>
+                  <option value="meeting">Reunión</option>
+                  <option value="code">Código</option>
+                  <option value="debug">Debug</option>
+                  <option value="writing">Escritura</option>
+                  <option value="general">General</option>
+                </select>
+              </ToolbarSection>
+
+              <ToolbarSection>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTextChatEnabled((prev) => !prev)
+                    setCollapsed(false)
+                  }}
+                  aria-pressed={textChatEnabled}
+                  className="flex items-center gap-1.5 px-3 py-2 text-[10px]"
+                  style={{
+                    color: textChatEnabled ? theme.success : `${theme.primary}45`,
+                    backgroundColor: textChatEnabled ? `${theme.success}0c` : 'transparent',
+                  }}
+                  title={textChatEnabled ? 'Desactivar chat de texto' : 'Activar chat de texto'}
+                >
+                  <MessageSquare size={11} />
+                  {!ultraCompactViewport ? 'Chat' : null}
                 </button>
               </ToolbarSection>
 
@@ -1594,10 +1866,11 @@ export default function OverlayPanel({
 
               <ToolbarSection>
                 <div className="flex items-center gap-2 px-3 py-2" onPointerDown={(event) => event.stopPropagation()}>
-                  <span className="mono text-[9px]" style={{ color: theme.textGhost }}>
-                    W
+                  <span className="mono text-[8px]" style={{ color: theme.textGhost }} title="Ancho de la columna">
+                    Ancho
                   </span>
                   <input
+                    aria-label="Ancho de la columna"
                     type="range"
                     min={widthSliderMin}
                     max={widthSliderMax}
@@ -1610,10 +1883,11 @@ export default function OverlayPanel({
 
               <ToolbarSection>
                 <div className="flex items-center gap-2 px-3 py-2" onPointerDown={(event) => event.stopPropagation()}>
-                  <span className="mono text-[9px]" style={{ color: theme.textGhost }}>
-                    α
+                  <span className="mono text-[8px]" style={{ color: theme.textGhost }} title="Opacidad del fondo del chat">
+                    Fondo
                   </span>
                   <input
+                    aria-label="Opacidad del fondo del chat"
                     type="range"
                     min={30}
                     max={100}
@@ -1626,10 +1900,11 @@ export default function OverlayPanel({
 
               <ToolbarSection>
                 <div className="flex items-center gap-2 px-3 py-2" onPointerDown={(event) => event.stopPropagation()}>
-                  <span className="mono text-[9px]" style={{ color: theme.textGhost }}>
-                    T
+                  <span className="mono text-[8px]" style={{ color: theme.textGhost }} title="Tamaño del texto">
+                    Texto
                   </span>
                   <input
+                    aria-label="Tamaño del texto"
                     type="range"
                     min={10}
                     max={16}
@@ -1687,21 +1962,32 @@ export default function OverlayPanel({
             className="absolute left-1/2 top-1 z-30 flex -translate-x-1/2 items-center gap-1"
             data-overlay-interactive="true"
           >
-            <button
+            <motion.button
               type="button"
-              onClick={() => setBarHidden(false)}
-              className="flex h-5 w-8 items-center justify-center rounded-full border"
-              style={{ backgroundColor: '#05060eb3', borderColor: '#ffffff18', backdropFilter: 'blur(12px)' }}
-              title="Mostrar barra"
+              onClick={() => {
+                setBarHidden(false)
+                registerToolbarActivity()
+              }}
+              className="relative flex h-5 w-8 items-center justify-center overflow-hidden rounded-full border"
+              style={{ backgroundColor: '#05060ee6', borderColor: `${theme.primary}60`, backdropFilter: 'blur(12px)' }}
+              animate={{ boxShadow: [`0 0 4px ${theme.primary}20`, `0 0 14px ${theme.primary}70`, `0 0 4px ${theme.primary}20`] }}
+              transition={{ duration: 2.4, repeat: Number.POSITIVE_INFINITY, ease: 'easeInOut' }}
+              title="Expandir controles"
             >
-              <Eye size={10} style={{ color: `${theme.primary}55` }} />
-            </button>
+              <motion.span
+                className="absolute inset-y-0 w-2"
+                style={{ background: `linear-gradient(90deg, transparent, ${theme.primary}55, transparent)` }}
+                animate={{ x: [-24, 24] }}
+                transition={{ duration: 1.8, repeat: Number.POSITIVE_INFINITY, ease: 'linear' }}
+              />
+              <Eye size={10} style={{ color: theme.primary }} />
+            </motion.button>
 
             <button
               type="button"
               onClick={onReturnToPanel}
               className="flex h-5 items-center gap-1 rounded-full border px-2 text-[9px]"
-              style={{ backgroundColor: '#05060eb3', borderColor: '#ffffff18', backdropFilter: 'blur(12px)', color: `${theme.primary}82` }}
+              style={{ backgroundColor: '#05060eb3', borderColor: '#ffffff18', backdropFilter: 'blur(12px)', color: theme.primary }}
               title="Volver al panel"
             >
               <ArrowLeft size={10} />
@@ -1719,7 +2005,7 @@ export default function OverlayPanel({
           backgroundColor: '#05060ea6',
           borderColor: '#ffffff18',
           backdropFilter: 'blur(12px)',
-          color: `${theme.primary}45`,
+          color: `${theme.primary}99`,
         }}
         data-overlay-interactive="true"
         title="Volver al panel principal"
@@ -1742,7 +2028,6 @@ export default function OverlayPanel({
               width: effectiveBubbleWidth,
               paddingTop: 58,
               paddingBottom: 44,
-              opacity: opacity / 100,
             }}
             data-overlay-interactive="true"
           >
@@ -1793,6 +2078,9 @@ export default function OverlayPanel({
                         fontSize={fontSize}
                         primary={theme.primary}
                         secondary={theme.secondary}
+                        background={theme.bgDeep}
+                        backgroundOpacity={opacity / 100}
+                        labelColor={theme.textPrimary}
                         useRoleColor={roleColor}
                         animateTyping={enableAnimations && msg.role === 'ai' && msg.id === lastAnimId}
                         onTypingDone={(id) => {
@@ -1804,13 +2092,65 @@ export default function OverlayPanel({
                     ))}
 
                     <AnimatePresence>
-                      {showWaitingDots && thinking ? <ThinkingDots key="thinking" primary={theme.primary} /> : null}
+                      {showWaitingDots && thinking ? (
+                                              <ThinkingDots
+                                                key="thinking"
+                                                primary={theme.primary}
+                                                background={theme.bgDeep}
+                                                textColor={theme.textPrimary}
+                                              />
+                                            ) : null}
                     </AnimatePresence>
                   </div>
                 )}
               </AnimatePresence>
               <div ref={endRef} />
             </div>
+
+            <AnimatePresence initial={false}>
+              {textChatEnabled ? (
+                <motion.form
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 10 }}
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    void sendTextMessage()
+                  }}
+                  className="mx-3 mt-2 flex items-center gap-2 rounded-xl border p-1.5"
+                  style={{
+                    borderColor: `${theme.primary}35`,
+                    backgroundColor: `${theme.bgDeep}${Math.round((opacity / 100) * 255).toString(16).padStart(2, '0')}`,
+                    backdropFilter: 'blur(20px) saturate(1.5)',
+                    boxShadow: `0 0 24px ${theme.primary}12`,
+                  }}
+                  data-overlay-interactive="true"
+                >
+                  <input
+                    value={textInput}
+                    onChange={(event) => setTextInput(event.target.value)}
+                    placeholder="Escribe a ARIA..."
+                    className="mono min-w-0 flex-1 bg-transparent px-2 py-1.5 text-[10px] outline-none"
+                    style={{ color: theme.textPrimary }}
+                    autoComplete="off"
+                    aria-label="Mensaje para ARIA"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!textInput.trim() || thinking}
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border"
+                    style={{
+                      color: textInput.trim() && !thinking ? theme.primary : theme.textGhost,
+                      borderColor: `${theme.primary}30`,
+                      backgroundColor: `${theme.primary}12`,
+                    }}
+                    title="Enviar mensaje"
+                  >
+                    <Send size={12} />
+                  </button>
+                </motion.form>
+              ) : null}
+            </AnimatePresence>
           </motion.aside>
         ) : null}
       </AnimatePresence>
@@ -1855,21 +2195,24 @@ export default function OverlayPanel({
 
       {!compactViewport ? (
         <div
-          className="absolute top-12 z-20 space-y-1"
+          className="absolute top-12 z-20 space-y-1 rounded-lg border px-2 py-1.5"
           style={{
             [side === 'right' ? 'left' : 'right']: 10,
-            opacity: 0.65,
+            backgroundColor: `${theme.bgDeep}ed`,
+            borderColor: `${theme.primary}55`,
+            backdropFilter: 'blur(14px)',
+            boxShadow: `0 0 16px ${theme.primary}14`,
           }}
           title={`${apiStatusText} · ${watchdogSnapshot.message} · api:${apiConnection} · stt:${sttMs}ms · apiMs:${apiMs}ms · tok:${tokens} · words:${words} · sid:${(backendSessionId || '--------').slice(0, 8)} · cid:${(conversationId || '--------').slice(0, 8)}`}
           data-overlay-interactive="true"
         >
-          <div className="mono text-[7px]" style={{ color: `${theme.primary}25` }}>
-            SYS <span style={{ color: sysAudio ? theme.primary : theme.textGhost }}>{sysAudio ? 'ON' : 'OFF'}</span>
+          <div className="mono text-[8px] font-semibold" style={{ color: theme.textPrimary }}>
+            SYS <span style={{ color: sysAudio ? theme.primary : theme.textMuted }}>{sysAudio ? 'ON' : 'OFF'}</span>
           </div>
-          <div className="mono text-[7px]" style={{ color: `${theme.primary}25` }}>
-            MIC <span style={{ color: micOn ? theme.secondary : theme.textGhost }}>{micOn ? 'ON' : 'OFF'}</span>
+          <div className="mono text-[8px] font-semibold" style={{ color: theme.textPrimary }}>
+            MIC <span style={{ color: micOn ? theme.secondary : theme.textMuted }}>{micOn ? 'ON' : 'OFF'}</span>
           </div>
-          <div className="mono text-[7px]" style={{ color: `${theme.primary}25` }}>
+          <div className="mono text-[8px] font-semibold" style={{ color: theme.textPrimary }}>
             MODE <span style={{ color: theme.success }}>{overlayModeLabel}</span>
           </div>
         </div>

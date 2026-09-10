@@ -18,13 +18,17 @@ import { useTheme } from '../ThemeContext'
 import { APP_THEMES, DEFAULT_THEME_ID, type AppTheme } from '../themes'
 import {
   DEFAULT_AUDIO_RUNTIME_OPTIONS,
+  DEFAULT_CHAT_RUNTIME_OPTIONS,
   DEFAULT_OVERLAY_RUNTIME_OPTIONS,
   DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS,
   DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
+  listChatModels,
   loadRuntimeConfig,
   probeRuntimeApi,
+  probeRuntimeChat,
   probeRuntimeTranscription,
   saveRuntimeConfig,
+  type ChatRuntimeUpdatePayload,
   type RuntimeConfigUpdatePayload,
   type RuntimeConfigResult,
 } from '../../lib/runtimeBridge'
@@ -33,6 +37,7 @@ import { DEFAULT_API_RUNTIME_CONFIG } from '../../lib/ariaApi'
 type SettingsTab =
   | 'appearance'
   | 'api'
+  | 'chat'
   | 'stt'
   | 'audio'
   | 'overlay'
@@ -55,6 +60,14 @@ interface SettingsState {
   apiSessionBundlePath: string
   apiStrictImportCheck: boolean
   apiBootstrapCaptureFile: string
+  chatProvider: string
+  chatBaseUrl: string
+  chatEndpoint: string
+  chatModel: string
+  chatTimeoutSeconds: string
+  chatApiKey: string
+  chatHasApiKey: boolean
+  chatApiKeyAction: 'keep' | 'replace' | 'delete'
   sttEnabled: boolean
   sttEngine: string
   sttWhisperExePath: string
@@ -85,6 +98,12 @@ interface SettingsState {
   sessionAutoRecover: boolean
 }
 
+const ENGINE_OPTIONS = [
+  'Puente ChatGPT (sesion, recomendado)',
+  'Whisper local',
+  'API compatible con OpenAI',
+]
+
 const DEFAULTS: SettingsState = {
   apiBaseUrl: DEFAULT_API_RUNTIME_CONFIG.baseUrl,
   apiTimeoutSeconds: String(DEFAULT_API_RUNTIME_CONFIG.timeoutSeconds),
@@ -96,8 +115,16 @@ const DEFAULTS: SettingsState = {
   apiSessionBundlePath: DEFAULT_API_RUNTIME_CONFIG.sessionBundlePath,
   apiStrictImportCheck: DEFAULT_API_RUNTIME_CONFIG.sessionImportStrictCheck,
   apiBootstrapCaptureFile: DEFAULT_API_RUNTIME_CONFIG.bootstrapCaptureFile,
+  chatProvider: DEFAULT_CHAT_RUNTIME_OPTIONS.provider,
+  chatBaseUrl: DEFAULT_CHAT_RUNTIME_OPTIONS.baseUrl,
+  chatEndpoint: DEFAULT_CHAT_RUNTIME_OPTIONS.endpoint,
+  chatModel: DEFAULT_CHAT_RUNTIME_OPTIONS.model,
+  chatTimeoutSeconds: String(DEFAULT_CHAT_RUNTIME_OPTIONS.timeoutSeconds),
+  chatApiKey: '',
+  chatHasApiKey: false,
+  chatApiKeyAction: 'keep',
   sttEnabled: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.enabled,
-  sttEngine: 'Whisper local CPU (recomendado)',
+  sttEngine: ENGINE_OPTIONS[0],
   sttWhisperExePath: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.whisperExecutablePath,
   sttWhisperModelPath: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.whisperModelPath,
   sttThreads: String(DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.whisperThreads),
@@ -134,7 +161,8 @@ const DEFAULTS: SettingsState = {
 
 const TABS: Array<{ id: SettingsTab; label: string; icon: ReactNode }> = [
   { id: 'appearance', label: 'Apariencia', icon: <Palette size={14} /> },
-  { id: 'api', label: 'API', icon: <KeyRound size={14} /> },
+  { id: 'api', label: 'Puente', icon: <KeyRound size={14} /> },
+  { id: 'chat', label: 'Chat', icon: <Sparkles size={14} /> },
   { id: 'stt', label: 'STT', icon: <Mic size={14} /> },
   { id: 'audio', label: 'Audio', icon: <Monitor size={14} /> },
   { id: 'overlay', label: 'Overlay', icon: <Layers size={14} /> },
@@ -169,11 +197,27 @@ const toNumber = (value: string, fallback: number, min: number, max: number) => 
 }
 
 const toEngineLabel = (engine: string) => {
-  return engine === 'OpenAiCompatible' ? 'OpenAI API' : 'Whisper local CPU (recomendado)'
+  if (engine === 'BridgeSession') {
+    return ENGINE_OPTIONS[0]
+  }
+
+  if (engine === 'OpenAiCompatible') {
+    return 'API compatible con OpenAI'
+  }
+
+  return 'Whisper local'
 }
 
-const toEngineValue = (engineLabel: string): 'WhisperLocal' | 'OpenAiCompatible' => {
-  return engineLabel.toLowerCase().includes('openai') ? 'OpenAiCompatible' : 'WhisperLocal'
+const toEngineValue = (
+  engineLabel: string,
+): 'BridgeSession' | 'WhisperLocal' | 'OpenAiCompatible' => {
+  const label = engineLabel.toLowerCase()
+
+  if (label.includes('puente') || label.includes('sesion') || label.includes('sesión')) {
+    return 'BridgeSession'
+  }
+
+  return label.includes('openai') ? 'OpenAiCompatible' : 'WhisperLocal'
 }
 
 const formToRuntimePayload = (form: SettingsState): RuntimeConfigUpdatePayload => {
@@ -189,6 +233,15 @@ const formToRuntimePayload = (form: SettingsState): RuntimeConfigUpdatePayload =
       sessionBundlePath: form.apiSessionBundlePath,
       sessionImportStrictCheck: form.apiStrictImportCheck,
       bootstrapCaptureFile: form.apiBootstrapCaptureFile,
+    },
+    chat: {
+      provider: form.chatProvider === 'OpenAiCompatible' ? 'OpenAiCompatible' : 'BridgeSession',
+      baseUrl: form.chatBaseUrl,
+      endpoint: form.chatEndpoint,
+      model: form.chatModel,
+      timeoutSeconds: toInteger(form.chatTimeoutSeconds, DEFAULT_CHAT_RUNTIME_OPTIONS.timeoutSeconds, 5, 240),
+      apiKey: form.chatApiKey || undefined,
+      apiKeyAction: form.chatApiKeyAction,
     },
     audio: {
       silenceToCloseMs: toInteger(form.audioSilenceToCloseMs, DEFAULT_AUDIO_RUNTIME_OPTIONS.silenceToCloseMs, 250, 20_000),
@@ -256,6 +309,14 @@ const runtimeToForm = (runtime: RuntimeConfigResult): SettingsState => {
     apiSessionBundlePath: runtime.config.sessionBundlePath,
     apiStrictImportCheck: runtime.config.sessionImportStrictCheck,
     apiBootstrapCaptureFile: runtime.config.bootstrapCaptureFile,
+    chatProvider: runtime.chat.provider,
+    chatBaseUrl: runtime.chat.baseUrl,
+    chatEndpoint: runtime.chat.endpoint,
+    chatModel: runtime.chat.model,
+    chatTimeoutSeconds: String(runtime.chat.timeoutSeconds),
+    chatApiKey: '',
+    chatHasApiKey: runtime.chat.hasApiKey,
+    chatApiKeyAction: 'keep',
     sttEnabled: runtime.transcription.enabled,
     sttEngine: toEngineLabel(runtime.transcription.engine),
     sttWhisperExePath: runtime.transcription.whisperExecutablePath,
@@ -356,7 +417,7 @@ function ThemeCard({
 
 function LabelCell({ label }: { label: string }) {
   return (
-    <div className="orbitron pt-1 text-[10px] tracking-[0.18em] md:pt-2 md:text-[10px]" style={{ color: 'var(--aria-text-vghost)' }}>
+    <div className="orbitron pt-1 text-[10px] tracking-[0.18em] md:pt-2 md:text-[10px]" style={{ color: 'var(--aria-text-muted)' }}>
       {label}
     </div>
   )
@@ -448,6 +509,10 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
   const [form, setForm] = useState<SettingsState>(DEFAULTS)
   const [probeState, setProbeState] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle')
   const [probeMessage, setProbeMessage] = useState('')
+  const [chatModels, setChatModels] = useState<Array<{ id: string; free: boolean }>>([])
+  const [chatProbeState, setChatProbeState] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle')
+  const [chatProbeMessage, setChatProbeMessage] = useState('')
+  const [modelsLoading, setModelsLoading] = useState(false)
   const [sttProbeState, setSttProbeState] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle')
   const [sttProbeMessage, setSttProbeMessage] = useState('')
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'ok' | 'error'>('idle')
@@ -473,6 +538,9 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
   const subtitle = useMemo(() => {
     if (activeTab === 'api') {
       return 'Configuracion de API y sesiones'
+    }
+    if (activeTab === 'chat') {
+      return 'Proveedor de chat, modelo y credencial segura'
     }
     if (activeTab === 'stt') {
       return 'Configuracion STT y transcripcion'
@@ -544,6 +612,36 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
 
     setProbeState('error')
     setProbeMessage(result.error || 'Error al conectar con la API.')
+  }
+
+  const chatPayload = (): ChatRuntimeUpdatePayload => ({
+    provider: form.chatProvider === 'OpenAiCompatible' ? 'OpenAiCompatible' : 'BridgeSession',
+    baseUrl: form.chatBaseUrl,
+    endpoint: form.chatEndpoint,
+    model: form.chatModel,
+    timeoutSeconds: toInteger(form.chatTimeoutSeconds, DEFAULT_CHAT_RUNTIME_OPTIONS.timeoutSeconds, 5, 240),
+  })
+
+  const runChatProbe = async () => {
+    setChatProbeState('loading')
+    setChatProbeMessage('')
+    const result = await probeRuntimeChat(chatPayload())
+    setChatProbeState(result.ok ? 'ok' : 'error')
+    setChatProbeMessage(result.ok ? `Proveedor ${'provider' in result && result.provider ? result.provider : form.chatProvider} operativo.` : result.error || 'No se pudo validar el proveedor.')
+  }
+
+  const loadModels = async () => {
+    setModelsLoading(true)
+    const result = await listChatModels(chatPayload())
+    setModelsLoading(false)
+    if (result.ok) {
+      setChatModels(result.models)
+      setChatProbeState('ok')
+      setChatProbeMessage(`${result.models.length} modelos disponibles.`)
+    } else {
+      setChatProbeState('error')
+      setChatProbeMessage(result.error || 'No se pudieron listar modelos.')
+    }
   }
 
   const runSttProbe = async () => {
@@ -762,6 +860,52 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
               </div>
             ) : null}
 
+            {activeTab === 'chat' ? (
+              <div className="grid grid-cols-1 gap-y-3 md:grid-cols-[180px_1fr] md:gap-x-8">
+                <LabelCell label="Proveedor" />
+                <SelectField value={form.chatProvider} onChange={(value) => updateField('chatProvider', value)} options={['BridgeSession', 'OpenAiCompatible']} />
+
+                <LabelCell label="Base URL" />
+                <TextField value={form.chatBaseUrl} onChange={(value) => updateField('chatBaseUrl', value)} />
+
+                <LabelCell label="Endpoint" />
+                <TextField value={form.chatEndpoint} onChange={(value) => updateField('chatEndpoint', value)} />
+
+                <LabelCell label="Modelo" />
+                <div className="space-y-2">
+                  <TextField value={form.chatModel} onChange={(value) => updateField('chatModel', value)} />
+                  {chatModels.length > 0 ? (
+                    <select value={form.chatModel} onChange={(event) => updateField('chatModel', event.target.value)} className="h-10 w-full rounded-xl border px-3 text-[12px] outline-none" style={{ backgroundColor: 'var(--aria-bg-card)', borderColor: 'var(--aria-border-dim)', color: 'var(--aria-text-primary)' }}>
+                      {!chatModels.some((model) => model.id === form.chatModel) ? <option value={form.chatModel}>{form.chatModel}</option> : null}
+                      {chatModels.map((model) => <option key={model.id} value={model.id}>{model.free ? 'Gratis' : 'Pago'} · {model.id}</option>)}
+                    </select>
+                  ) : null}
+                </div>
+
+                <LabelCell label="Timeout (segundos)" />
+                <TextField value={form.chatTimeoutSeconds} onChange={(value) => updateField('chatTimeoutSeconds', value)} />
+
+                <LabelCell label="API key" />
+                <div className="space-y-2">
+                  <TextField type="password" value={form.chatApiKey} onChange={(value) => setForm((prev) => ({ ...prev, chatApiKey: value, chatApiKeyAction: value ? 'replace' : prev.chatApiKeyAction }))} />
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[11px]" style={{ color: form.chatHasApiKey && form.chatApiKeyAction !== 'delete' ? theme.success : theme.textVGhost }}>
+                      {form.chatApiKeyAction === 'delete' ? 'La clave se borrará al guardar.' : form.chatHasApiKey ? 'Clave cifrada almacenada.' : 'Sin clave almacenada.'}
+                    </span>
+                    <button type="button" onClick={() => setForm((prev) => ({ ...prev, chatApiKey: '', chatApiKeyAction: 'delete' }))} className="rounded-lg border px-3 py-1.5 text-[11px]" style={{ borderColor: theme.danger, color: theme.danger }}>Borrar clave</button>
+                  </div>
+                </div>
+
+                <LabelCell label="Acciones" />
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={() => void loadModels()} disabled={modelsLoading || form.chatProvider !== 'OpenAiCompatible'} className="h-10 rounded-xl border px-4 orbitron text-[11px]" style={{ borderColor: theme.primaryDim, color: theme.primary }}>{modelsLoading ? 'Listando...' : 'Listar modelos'}</button>
+                  <button type="button" onClick={() => void runChatProbe()} className="h-10 rounded-xl border px-4 orbitron text-[11px]" style={{ borderColor: theme.secondaryDim, color: theme.secondary }}>{chatProbeState === 'loading' ? 'Probando...' : 'Probar chat'}</button>
+                  {chatProbeMessage ? <p className="w-full text-[11px]" style={{ color: chatProbeState === 'error' ? theme.danger : theme.success }}>{chatProbeMessage}</p> : null}
+                  <p className="w-full text-[11px]" style={{ color: theme.textVGhost }}>La clave se cifra con Electron safeStorage y nunca vuelve al renderer. Guarda una clave nueva antes de listar o probar modelos.</p>
+                </div>
+              </div>
+            ) : null}
+
             {activeTab === 'stt' ? (
               <div className="grid grid-cols-1 gap-y-3 md:grid-cols-[180px_1fr] md:gap-x-8">
                 <LabelCell label="Estado" />
@@ -777,13 +921,7 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
                 <SelectField
                   value={form.sttEngine}
                   onChange={(value) => updateField('sttEngine', value)}
-                  options={[
-                    'Whisper local CPU (recomendado)',
-                    'Whisper local GPU',
-                    'OpenAI API',
-                    'Azure Speech',
-                    'Google Speech',
-                  ]}
+                  options={ENGINE_OPTIONS}
                 />
 
                 <LabelCell label="Whisper exe path" />
@@ -839,7 +977,7 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
                     </p>
                   ) : null}
                   <p className="mt-2 text-[11px]" style={{ color: theme.textVGhost }}>
-                    Whisper local usa CPU/RAM y evita costo por token. Usa modelo small para balancear velocidad y precision.
+                    El puente ChatGPT transcribe con tu sesion capturada (sin API key) y es el mas rapido. Whisper local usa CPU/RAM y sirve como respaldo offline. Las opciones de API externa requieren clave propia.
                   </p>
                 </div>
               </div>

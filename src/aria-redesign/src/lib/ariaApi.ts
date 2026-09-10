@@ -380,6 +380,112 @@ export class AriaApiClient {
     )
   }
 
+  switchConversation(
+    sessionId: string,
+    conversationId: string,
+    autoRecover = true,
+    signal?: AbortSignal,
+  ) {
+    return this.requestJson<DynamicApiResponse>(
+      `sessions/${encodeURIComponent(sessionId)}/conversation/switch`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          conversation_id: conversationId,
+          auto_recover: autoRecover,
+        }),
+      },
+      signal,
+    )
+  }
+
+  renameConversation(
+    sessionId: string,
+    conversationId: string,
+    title: string,
+    autoRecover = true,
+    signal?: AbortSignal,
+  ) {
+    return this.requestJson<DynamicApiResponse>(
+      `sessions/${encodeURIComponent(sessionId)}/conversation/title`,
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          conversation_id: conversationId,
+          new_title: title,
+          auto_recover: autoRecover,
+        }),
+      },
+      signal,
+    )
+  }
+
+  /** La app real no emite DELETE: oculta con PATCH {"is_visible": false}. */
+  deleteConversation(
+    sessionId: string,
+    conversationId: string,
+    autoRecover = true,
+    signal?: AbortSignal,
+  ) {
+    return this.requestJson<DynamicApiResponse>(
+      `sessions/${encodeURIComponent(sessionId)}/conversation/${encodeURIComponent(conversationId)}?auto_recover=${String(autoRecover)}`,
+      { method: 'DELETE' },
+      signal,
+    )
+  }
+
+  getAccountPersonalization(sessionId: string, signal?: AbortSignal) {
+    return this.requestJson<DynamicApiResponse>(
+      `sessions/${encodeURIComponent(sessionId)}/personalization/account`,
+      { method: 'GET' },
+      signal,
+    )
+  }
+
+  saveAccountPersonalization(
+    sessionId: string,
+    payload: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) {
+    return this.requestJson<DynamicApiResponse>(
+      `sessions/${encodeURIComponent(sessionId)}/personalization/account`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ payload }),
+      },
+      signal,
+    )
+  }
+
+  voiceChat(
+    sessionId: string,
+    payload: {
+      audio_base64: string
+      filename?: string
+      content_type?: string
+      auto_recover?: boolean
+    },
+    signal?: AbortSignal,
+  ) {
+    return this.requestJson<DynamicApiResponse>(
+      `sessions/${encodeURIComponent(sessionId)}/voice/chat`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          filename: 'audio.wav',
+          content_type: 'audio/wav',
+          auto_recover: true,
+          ...payload,
+        }),
+      },
+      signal,
+    )
+  }
+
   startNewConversation(sessionId: string, autoRecover = true, signal?: AbortSignal) {
     return this.requestJson<DynamicApiResponse>(
       `sessions/${encodeURIComponent(sessionId)}/conversation/new?auto_recover=${String(autoRecover)}`,

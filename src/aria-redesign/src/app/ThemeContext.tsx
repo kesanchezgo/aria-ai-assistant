@@ -70,6 +70,17 @@ export function ThemeProvider({ children }: PropsWithChildren) {
     window.localStorage.setItem(STORAGE_KEY, theme.id)
   }, [theme])
 
+  useEffect(() => {
+    const syncThemeFromStorage = (event: StorageEvent) => {
+      if (event.key === STORAGE_KEY && event.newValue) {
+        setThemeIdState(event.newValue)
+      }
+    }
+
+    window.addEventListener('storage', syncThemeFromStorage)
+    return () => window.removeEventListener('storage', syncThemeFromStorage)
+  }, [])
+
   const value = useMemo(
     () => ({ theme, themeId: theme.id, setThemeId }),
     [theme, setThemeId],

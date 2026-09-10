@@ -265,8 +265,8 @@ export default function ModePresetManagerModal({
   const { theme } = useTheme()
   const fieldBg = 'rgba(255,255,255,0.03)'
   const fieldBorder = 'rgba(129,140,248,0.06)'
-  const fieldText = 'rgba(196,200,255,0.86)'
-  const fieldTextMuted = 'rgba(196,200,255,0.5)'
+  const fieldText = 'rgba(196,200,255,0.92)'
+  const fieldTextMuted = 'rgba(196,200,255,0.85)'
 
   const [tab, setTab] = useState<ManagerTab>(initialTab)
   const [saveState, setSaveState] = useState<'idle' | 'ok'>('idle')

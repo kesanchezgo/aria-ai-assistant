@@ -4,7 +4,7 @@ import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, desktopCapturer, ipcMain, screen, session } from 'electron'
+import { app, BrowserWindow, desktopCapturer, ipcMain, safeStorage, screen, session } from 'electron'
 import { normalizeTranscript } from '../../src/lib/transcriptNormalizer'
 
 interface AppSettings {
@@ -26,6 +26,13 @@ interface AppSettings {
     SpeechDbThreshold?: number
     MinTurnDurationMs?: number
     TargetSource?: string
+  }
+  Chat?: {
+    Provider?: string
+    BaseUrl?: string
+    Endpoint?: string
+    Model?: string
+    TimeoutSeconds?: number
   }
   Transcription?: {
     Enabled?: boolean
@@ -98,7 +105,7 @@ interface SessionHealthRuntimeUpdatePayload {
 
 interface TranscriptionRuntimeUpdatePayload {
   enabled?: boolean
-  engine?: 'WhisperLocal' | 'OpenAiCompatible'
+  engine?: 'BridgeSession' | 'WhisperLocal' | 'OpenAiCompatible'
   whisperExecutablePath?: string
   whisperModelPath?: string
   whisperThreads?: number
@@ -111,8 +118,19 @@ interface TranscriptionRuntimeUpdatePayload {
   timeoutSeconds?: number
 }
 
+interface ChatRuntimeUpdatePayload {
+  provider?: 'BridgeSession' | 'OpenAiCompatible'
+  baseUrl?: string
+  endpoint?: string
+  model?: string
+  timeoutSeconds?: number
+  apiKey?: string
+  apiKeyAction?: 'keep' | 'replace' | 'delete'
+}
+
 interface RuntimeConfigUpdatePayload {
   api?: ApiRuntimeUpdatePayload
+  chat?: ChatRuntimeUpdatePayload
   audio?: AudioRuntimeUpdatePayload
   transcription?: TranscriptionRuntimeUpdatePayload
   overlay?: OverlayRuntimeUpdatePayload
@@ -154,7 +172,7 @@ interface OverlayMousePassthroughResult {
 
 interface TranscriptionRuntimeOptions {
   enabled: boolean
-  engine: 'WhisperLocal' | 'OpenAiCompatible'
+  engine: 'BridgeSession' | 'WhisperLocal' | 'OpenAiCompatible'
   whisperExecutablePath: string
   whisperModelPath: string
   whisperThreads: number
@@ -194,14 +212,90 @@ interface ApiProxyStreamEvent {
   error?: string
 }
 
+const DEFAULT_CHAT_BASE_URL = 'https://opencode.ai/zen/v1/'
+const DEFAULT_CHAT_ENDPOINT = 'responses'
+const DEFAULT_CHAT_MODEL = 'deepseek-v4-flash-free'
+const CHAT_SECRET_FILE = 'chat-api-key.bin'
+
 const activeApiStreamRequests = new Map<string, AbortController>()
 let mainWindowRef: BrowserWindow | null = null
+let overlayWindowRef: BrowserWindow | null = null
 let panelBoundsBeforeOverlay: Electron.Rectangle | null = null
 let panelWasMaximizedBeforeOverlay = false
-let panelWasFullScreenBeforeOverlay = false
 let overlayMousePassthroughEnabled = false
 
+const useTransparentWindow = process.platform !== 'win32'
+const WINDOW_SWITCH_FADE_MS = 150
+const WINDOW_SWITCH_STEP_MS = 16
+const OVERLAY_PREWARM_DELAY_MS = 220
+
 const currentDir = dirname(fileURLToPath(import.meta.url))
+let windowViewTransitionQueue: Promise<void> = Promise.resolve()
+let overlayWindowInitializationPromise: Promise<BrowserWindow> | null = null
+
+const clampOpacity = (value: number) => Math.max(0, Math.min(1, value))
+
+const setWindowOpacitySafely = (targetWindow: BrowserWindow, opacity: number) => {
+  if (targetWindow.isDestroyed()) {
+    return false
+  }
+
+  try {
+    targetWindow.setOpacity(clampOpacity(opacity))
+    return true
+  } catch {
+    return false
+  }
+}
+
+const sleep = (milliseconds: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, milliseconds)
+  })
+
+const fadeWindowOpacity = async (targetWindow: BrowserWindow, targetOpacity: number) => {
+  if (targetWindow.isDestroyed()) {
+    return
+  }
+
+  const to = clampOpacity(targetOpacity)
+  let from = to
+  try {
+    from = clampOpacity(targetWindow.getOpacity())
+  } catch {
+    // Si la plataforma no soporta lectura de opacidad, cae al estado objetivo.
+  }
+
+  if (Math.abs(from - to) < 0.01) {
+    setWindowOpacitySafely(targetWindow, to)
+    return
+  }
+
+  const steps = Math.max(1, Math.round(WINDOW_SWITCH_FADE_MS / WINDOW_SWITCH_STEP_MS))
+  for (let index = 1; index <= steps; index += 1) {
+    if (targetWindow.isDestroyed()) {
+      return
+    }
+
+    const nextOpacity = from + ((to - from) * index) / steps
+    if (!setWindowOpacitySafely(targetWindow, nextOpacity)) {
+      return
+    }
+
+    if (index < steps) {
+      await sleep(WINDOW_SWITCH_STEP_MS)
+    }
+  }
+}
+
+const enqueueWindowViewTransition = <T>(operation: () => Promise<T>) => {
+  const next = windowViewTransitionQueue.then(operation, operation)
+  windowViewTransitionQueue = next.then(
+    () => undefined,
+    () => undefined,
+  )
+  return next
+}
 
 const isAccessible = async (path: string) => {
   try {
@@ -275,6 +369,73 @@ const loadSettings = async () => {
 
 const ensureTrailingSlash = (value: string) => (value.endsWith('/') ? value : `${value}/`)
 
+const chatSecretPath = () => join(app.getPath('userData'), CHAT_SECRET_FILE)
+
+const hasChatApiKey = async () => {
+  try {
+    return (await readFile(chatSecretPath())).length > 0
+  } catch {
+    return false
+  }
+}
+
+const readChatApiKey = async () => {
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('El almacenamiento seguro del sistema no está disponible.')
+  }
+
+  try {
+    const encrypted = await readFile(chatSecretPath())
+    return safeStorage.decryptString(encrypted).trim()
+  } catch {
+    return ''
+  }
+}
+
+const updateChatApiKey = async (chat?: ChatRuntimeUpdatePayload) => {
+  const action = chat?.apiKeyAction ?? (chat?.apiKey ? 'replace' : 'keep')
+  if (action === 'keep') {
+    return
+  }
+  if (action === 'delete') {
+    await rm(chatSecretPath(), { force: true })
+    return
+  }
+
+  const apiKey = chat?.apiKey?.trim() ?? ''
+  if (!apiKey) {
+    throw new Error('Introduce una API key válida para reemplazarla.')
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('El almacenamiento seguro del sistema no está disponible.')
+  }
+  await writeFile(chatSecretPath(), safeStorage.encryptString(apiKey))
+}
+
+const getChatRuntime = (settings: AppSettings | null, override?: ChatRuntimeUpdatePayload) => {
+  const section = settings?.Chat
+  return {
+    provider: override?.provider ?? (section?.Provider === 'OpenAiCompatible' ? 'OpenAiCompatible' : 'BridgeSession'),
+    baseUrl: ensureTrailingSlash((override?.baseUrl || section?.BaseUrl || DEFAULT_CHAT_BASE_URL).trim()),
+    endpoint: (override?.endpoint || section?.Endpoint || DEFAULT_CHAT_ENDPOINT).trim().replace(/^\/+/, ''),
+    model: (override?.model || section?.Model || DEFAULT_CHAT_MODEL).trim(),
+    timeoutSeconds: Math.max(5, Number(override?.timeoutSeconds ?? section?.TimeoutSeconds) || 60),
+  }
+}
+
+const chatHeaders = async () => {
+  const apiKey = await readChatApiKey()
+  if (!apiKey) {
+    throw new Error('Configura una API key para el proveedor de chat.')
+  }
+  return { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }
+}
+
+const readChatError = async (response: Response) => {
+  const body = await response.text()
+  throw new Error(`Chat API falló (${response.status}): ${body || response.statusText}`)
+}
+
 const resolveMaybeRelativePath = (value: string, baseDirectory: string) => {
   const trimmed = value.trim()
   if (!trimmed) {
@@ -291,6 +452,7 @@ const resolveMaybeRelativePath = (value: string, baseDirectory: string) => {
 const buildRuntimeConfig = (settings: AppSettings | null) => {
   const api = settings?.Api
   const audio = settings?.Audio
+  const chat = settings?.Chat
   const transcription = settings?.Transcription
   const overlay = settings?.Overlay
   const sessionHealth = settings?.SessionHealth
@@ -314,6 +476,14 @@ const buildRuntimeConfig = (settings: AppSettings | null) => {
       speechDbThreshold: audio?.SpeechDbThreshold,
       minTurnDurationMs: audio?.MinTurnDurationMs,
       targetSource: audio?.TargetSource,
+    },
+    chat: {
+      provider: chat?.Provider === 'OpenAiCompatible' ? 'OpenAiCompatible' : 'BridgeSession',
+      baseUrl: ensureTrailingSlash((chat?.BaseUrl || DEFAULT_CHAT_BASE_URL).trim()),
+      endpoint: (chat?.Endpoint || DEFAULT_CHAT_ENDPOINT).trim(),
+      model: (chat?.Model || DEFAULT_CHAT_MODEL).trim(),
+      timeoutSeconds: Math.max(5, Number(chat?.TimeoutSeconds) || 60),
+      hasApiKey: false,
     },
     transcription: {
       enabled: transcription?.Enabled,
@@ -353,10 +523,15 @@ const normalizeTranscriptionOptions = (
 ): TranscriptionRuntimeOptions => {
   const section = settings?.Transcription
   const baseDir = settingsPath ? dirname(settingsPath) : process.cwd()
-  const selectedEngine =
-    String(section?.Engine || '').toLowerCase() === 'openaicompatible'
+  const rawEngine = String(section?.Engine || '').toLowerCase()
+  const selectedEngine: TranscriptionRuntimeOptions['engine'] =
+    rawEngine === 'openaicompatible'
       ? 'OpenAiCompatible'
-      : 'WhisperLocal'
+      : rawEngine === 'whisperlocal'
+        ? 'WhisperLocal'
+        : rawEngine === 'bridgesession'
+          ? 'BridgeSession'
+          : 'BridgeSession'
 
   return {
     enabled: section?.Enabled ?? true,
@@ -545,6 +720,19 @@ const applyRuntimeUpdateToSettings = (
     }
   }
 
+  if (payload.chat) {
+    const currentChat = asObject(rawSettings.Chat)
+    nextSettings.Chat = {
+      ...currentChat,
+      Provider: payload.chat.provider === 'OpenAiCompatible' ? 'OpenAiCompatible' : 'BridgeSession',
+      BaseUrl: ensureTrailingSlash(readString(payload.chat.baseUrl, readString(currentChat.BaseUrl, DEFAULT_CHAT_BASE_URL))),
+      Endpoint: readString(payload.chat.endpoint, readString(currentChat.Endpoint, DEFAULT_CHAT_ENDPOINT)),
+      Model: readString(payload.chat.model, readString(currentChat.Model, DEFAULT_CHAT_MODEL)),
+      TimeoutSeconds: readInteger(payload.chat.timeoutSeconds, readInteger(currentChat.TimeoutSeconds, 60, 5, 240), 5, 240),
+    }
+    delete (nextSettings.Chat as Record<string, unknown>).ApiKey
+  }
+
   if (payload.audio) {
     const currentAudio = asObject(rawSettings.Audio)
     nextSettings.Audio = {
@@ -595,7 +783,9 @@ const applyRuntimeUpdateToSettings = (
           ? 'OpenAiCompatible'
           : payload.transcription.engine === 'WhisperLocal'
             ? 'WhisperLocal'
-            : readString(currentTranscription.Engine, 'WhisperLocal'),
+            : payload.transcription.engine === 'BridgeSession'
+              ? 'BridgeSession'
+              : readString(currentTranscription.Engine, 'BridgeSession'),
       WhisperExecutablePath: readString(
         payload.transcription.whisperExecutablePath,
         readString(currentTranscription.WhisperExecutablePath, '', true),
@@ -750,7 +940,14 @@ const applyTranscriptionOverride = (
 
   return {
     enabled: readBoolean(override.enabled, baseOptions.enabled),
-    engine: override.engine === 'OpenAiCompatible' ? 'OpenAiCompatible' : override.engine === 'WhisperLocal' ? 'WhisperLocal' : baseOptions.engine,
+    engine:
+      override.engine === 'OpenAiCompatible'
+        ? 'OpenAiCompatible'
+        : override.engine === 'WhisperLocal'
+          ? 'WhisperLocal'
+          : override.engine === 'BridgeSession'
+            ? 'BridgeSession'
+            : baseOptions.engine,
     whisperExecutablePath: readString(override.whisperExecutablePath, baseOptions.whisperExecutablePath, true),
     whisperModelPath: readString(override.whisperModelPath, baseOptions.whisperModelPath, true),
     whisperThreads: readInteger(override.whisperThreads, baseOptions.whisperThreads, 1, 32),
@@ -937,6 +1134,68 @@ const transcribeWithOpenAiCompatible = async (
   return extractTextFromUnknown(payload, false, 0)
 }
 
+/**
+ * Transcribe usando el backend local (POST /sessions/{id}/voice/chat).
+ * Ese endpoint usa la sesion capturada de ChatGPT: no requiere API key
+ * y es bastante mas rapido que Whisper en CPU.
+ */
+const transcribeWithBridgeSession = async (
+  waveBytes: Uint8Array,
+  sessionId: string,
+): Promise<{ text: string; reply: string }> => {
+  if (!sessionId) {
+    throw new Error('No hay sesion activa para transcribir con el puente.')
+  }
+
+  const { settings } = await loadSettings()
+  const rawBase = String(settings?.Api?.BaseUrl || 'http://127.0.0.1:8010/')
+  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`
+
+  const timeoutMs = Math.max(5, Number(settings?.Api?.TimeoutSeconds) || 45) * 1000
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+
+  try {
+    const response = await fetch(
+      new URL(`sessions/${encodeURIComponent(sessionId)}/voice/chat`, base).toString(),
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          audio_base64: Buffer.from(waveBytes).toString('base64'),
+          filename: 'audio.wav',
+          content_type: 'audio/wav',
+          auto_recover: true,
+        }),
+        signal: controller.signal,
+      },
+    )
+
+    const raw = await response.text()
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${raw.slice(0, 200)}`)
+    }
+
+    const parsed = JSON.parse(raw) as {
+      transcript?: string
+      reply?: string
+      error?: string
+      ok?: boolean
+    }
+
+    if (parsed.error) {
+      throw new Error(String(parsed.error))
+    }
+
+    return {
+      text: String(parsed.transcript ?? '').trim(),
+      reply: String(parsed.reply ?? '').trim(),
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 const transcribeWithWhisperLocal = async (
   waveBytes: Uint8Array,
   options: TranscriptionRuntimeOptions,
@@ -1087,92 +1346,239 @@ const resolveOverlayDisplayBounds = () => {
   return screen.getPrimaryDisplay().bounds
 }
 
-const applyWindowViewMode = (
+const resolveRendererViewUrl = (view: WindowViewMode) => {
+  const baseUrl = process.env.ELECTRON_RENDERER_URL
+  if (!baseUrl) {
+    return null
+  }
+
+  const url = new URL(baseUrl)
+  url.searchParams.set('view', view)
+  return url.toString()
+}
+
+const loadRendererView = async (targetWindow: BrowserWindow, view: WindowViewMode) => {
+  const resolvedUrl = resolveRendererViewUrl(view)
+  if (resolvedUrl) {
+    await targetWindow.loadURL(resolvedUrl)
+    return
+  }
+
+  await targetWindow.loadFile(join(currentDir, '../renderer/index.html'), {
+    query: {
+      view,
+    },
+  })
+}
+
+const restoreMainWindowForPanel = (targetWindow: BrowserWindow) => {
+  if (targetWindow.isDestroyed()) {
+    return
+  }
+
+  if (targetWindow.isFullScreen()) {
+    targetWindow.setFullScreen(false)
+  }
+
+  if (targetWindow.isMinimized()) {
+    targetWindow.restore()
+  }
+
+  targetWindow.setAlwaysOnTop(false)
+  targetWindow.setVisibleOnAllWorkspaces(false)
+  targetWindow.setIgnoreMouseEvents(false)
+  targetWindow.setSkipTaskbar(false)
+  targetWindow.setMovable(true)
+  targetWindow.setResizable(true)
+  targetWindow.setFullScreenable(true)
+  targetWindow.setClosable(true)
+  targetWindow.setMinimizable(true)
+  targetWindow.setMaximizable(true)
+  targetWindow.setHasShadow(true)
+  targetWindow.setAutoHideMenuBar(false)
+  targetWindow.setMenuBarVisibility(true)
+  targetWindow.setBackgroundColor('#05080f')
+
+  if (panelWasMaximizedBeforeOverlay) {
+    targetWindow.maximize()
+  } else if (panelBoundsBeforeOverlay) {
+    targetWindow.setBounds(panelBoundsBeforeOverlay)
+  }
+
+  panelBoundsBeforeOverlay = null
+  panelWasMaximizedBeforeOverlay = false
+  overlayMousePassthroughEnabled = false
+  targetWindow.show()
+  targetWindow.focus()
+}
+
+const createOverlayWindow = async (preloadEntry: string) => {
+  if (overlayWindowRef && !overlayWindowRef.isDestroyed()) {
+    if (overlayWindowInitializationPromise) {
+      return overlayWindowInitializationPromise
+    }
+
+    return overlayWindowRef
+  }
+
+  if (overlayWindowInitializationPromise) {
+    return overlayWindowInitializationPromise
+  }
+
+  overlayWindowInitializationPromise = (async () => {
+    const displayBounds = resolveOverlayDisplayBounds()
+    const overlayWindow = new BrowserWindow({
+      x: displayBounds.x,
+      y: displayBounds.y,
+      width: displayBounds.width,
+      height: displayBounds.height,
+      show: false,
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      hasShadow: false,
+      autoHideMenuBar: true,
+      skipTaskbar: true,
+      movable: false,
+      resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      alwaysOnTop: true,
+      webPreferences: {
+        preload: preloadEntry,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+      },
+    })
+
+    overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+
+    overlayWindowRef = overlayWindow
+    overlayWindow.on('closed', () => {
+      if (overlayWindowRef === overlayWindow) {
+        overlayWindowRef = null
+      }
+
+      overlayWindowInitializationPromise = null
+      overlayMousePassthroughEnabled = false
+
+      const mainWindow = mainWindowRef
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+        restoreMainWindowForPanel(mainWindow)
+      }
+    })
+
+    await loadRendererView(overlayWindow, 'overlay')
+    return overlayWindow
+  })()
+
+  try {
+    return await overlayWindowInitializationPromise
+  } finally {
+    overlayWindowInitializationPromise = null
+  }
+}
+
+const applyWindowViewMode = async (
   targetWindow: BrowserWindow,
   mode: WindowViewMode,
-): WindowViewModeResult => {
-  try {
-    if (mode === 'overlay') {
-      if (!panelBoundsBeforeOverlay) {
-        panelBoundsBeforeOverlay = targetWindow.getBounds()
-        panelWasMaximizedBeforeOverlay = targetWindow.isMaximized()
-        panelWasFullScreenBeforeOverlay = targetWindow.isFullScreen()
+): Promise<WindowViewModeResult> => {
+  return enqueueWindowViewTransition(async () => {
+    try {
+      const mainWindow = mainWindowRef ?? targetWindow
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        return {
+          ok: false,
+          mode,
+          error: 'Ventana principal no disponible.',
+        }
       }
 
-      if (targetWindow.isMaximized()) {
-        targetWindow.unmaximize()
+      if (mode === 'overlay') {
+        if (!panelBoundsBeforeOverlay) {
+          panelBoundsBeforeOverlay = mainWindow.getBounds()
+          panelWasMaximizedBeforeOverlay = mainWindow.isMaximized()
+        }
+
+        const preloadEntry = await resolvePreloadEntryPath()
+        const overlayWindow = await createOverlayWindow(preloadEntry)
+        const displayBounds = resolveOverlayDisplayBounds()
+        overlayWindow.setBounds(displayBounds)
+        overlayWindow.setBackgroundColor('#00000000')
+        overlayWindow.setIgnoreMouseEvents(false)
+        overlayWindow.setAlwaysOnTop(true, 'screen-saver', 1)
+        overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+        overlayWindow.show()
+        overlayWindow.focus()
+
+        if (!mainWindow.isDestroyed() && mainWindow.isVisible()) {
+          await fadeWindowOpacity(mainWindow, 0)
+          if (!mainWindow.isDestroyed()) {
+            mainWindow.hide()
+            setWindowOpacitySafely(mainWindow, 1)
+          }
+        }
+
+        overlayMousePassthroughEnabled = false
+
+        return {
+          ok: true,
+          mode,
+        }
       }
 
-      if (targetWindow.isFullScreen()) {
-        targetWindow.setFullScreen(false)
+      const overlayWindow =
+        overlayWindowRef && !overlayWindowRef.isDestroyed() ? overlayWindowRef : null
+      const overlayIsVisible = !!(overlayWindow && overlayWindow.isVisible())
+
+      if (!overlayIsVisible && mainWindow.isVisible() && !panelBoundsBeforeOverlay) {
+        return {
+          ok: true,
+          mode,
+        }
       }
 
-      const displayBounds = resolveOverlayDisplayBounds()
-      targetWindow.setBounds(displayBounds)
-      targetWindow.setBackgroundColor('#00000000')
-      targetWindow.setHasShadow(false)
-      targetWindow.setAutoHideMenuBar(true)
-      targetWindow.setMenuBarVisibility(false)
-      targetWindow.setIgnoreMouseEvents(false)
-      targetWindow.setAlwaysOnTop(true, 'screen-saver', 1)
-      targetWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-      targetWindow.setSkipTaskbar(true)
-      targetWindow.setMovable(false)
-      targetWindow.setResizable(false)
-      targetWindow.setMinimizable(false)
-      targetWindow.setMaximizable(false)
-      targetWindow.setFullScreen(true)
-      targetWindow.focus()
-      overlayMousePassthroughEnabled = false
+      if (overlayWindow) {
+        overlayWindow.setIgnoreMouseEvents(false)
+      }
+
+      if (overlayIsVisible) {
+        setWindowOpacitySafely(mainWindow, 0)
+      }
+
+      restoreMainWindowForPanel(mainWindow)
+
+      if (overlayIsVisible) {
+        await Promise.all([
+          fadeWindowOpacity(mainWindow, 1),
+          (async () => {
+            await sleep(Math.min(60, WINDOW_SWITCH_FADE_MS))
+            if (overlayWindow && !overlayWindow.isDestroyed()) {
+              overlayWindow.hide()
+            }
+          })(),
+        ])
+      } else {
+        setWindowOpacitySafely(mainWindow, 1)
+        if (overlayWindow && !overlayWindow.isDestroyed()) {
+          overlayWindow.hide()
+        }
+      }
 
       return {
         ok: true,
         mode,
       }
+    } catch (error) {
+      return {
+        ok: false,
+        mode,
+        error: error instanceof Error ? error.message : String(error),
+      }
     }
-
-    targetWindow.setAlwaysOnTop(false)
-    targetWindow.setVisibleOnAllWorkspaces(false)
-    targetWindow.setIgnoreMouseEvents(false)
-    targetWindow.setSkipTaskbar(false)
-    targetWindow.setMovable(true)
-    targetWindow.setResizable(true)
-    targetWindow.setMinimizable(true)
-    targetWindow.setMaximizable(true)
-    targetWindow.setHasShadow(true)
-    targetWindow.setAutoHideMenuBar(false)
-    targetWindow.setMenuBarVisibility(true)
-    targetWindow.setBackgroundColor('#05080f')
-
-    if (targetWindow.isFullScreen()) {
-      targetWindow.setFullScreen(false)
-    }
-
-    if (panelWasFullScreenBeforeOverlay) {
-      targetWindow.setFullScreen(true)
-    } else if (panelWasMaximizedBeforeOverlay) {
-      targetWindow.maximize()
-    } else if (panelBoundsBeforeOverlay) {
-      targetWindow.setBounds(panelBoundsBeforeOverlay)
-    }
-
-    panelBoundsBeforeOverlay = null
-    panelWasMaximizedBeforeOverlay = false
-    panelWasFullScreenBeforeOverlay = false
-    overlayMousePassthroughEnabled = false
-    targetWindow.focus()
-
-    return {
-      ok: true,
-      mode,
-    }
-  } catch (error) {
-    return {
-      ok: false,
-      mode,
-      error: error instanceof Error ? error.message : String(error),
-    }
-  }
+  })
 }
 
 const setOverlayMousePassthrough = (
@@ -1200,11 +1606,20 @@ const createWindow = async () => {
   const preloadEntry = await resolvePreloadEntryPath()
 
   const mainWindow = new BrowserWindow({
-    width: 1460,
-    height: 920,
-    minWidth: 1200,
-    minHeight: 720,
-    transparent: true,
+    width: 1220,
+    height: 780,
+    minWidth: 1024,
+    minHeight: 640,
+    center: true,
+    show: false,
+    transparent: useTransparentWindow,
+    frame: true,
+    titleBarStyle: 'default',
+    thickFrame: true,
+    closable: true,
+    minimizable: true,
+    maximizable: true,
+    fullscreenable: true,
     backgroundColor: '#05080f',
     title: 'ARIA v2.1',
     autoHideMenuBar: true,
@@ -1222,17 +1637,38 @@ const createWindow = async () => {
       mainWindowRef = null
     }
 
+    if (overlayWindowRef && !overlayWindowRef.isDestroyed()) {
+      overlayWindowRef.close()
+      overlayWindowRef = null
+    }
+
     panelBoundsBeforeOverlay = null
     panelWasMaximizedBeforeOverlay = false
-    panelWasFullScreenBeforeOverlay = false
+    overlayWindowInitializationPromise = null
     overlayMousePassthroughEnabled = false
   })
 
-  if (process.env.ELECTRON_RENDERER_URL) {
-    await mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
-  } else {
-    await mainWindow.loadFile(join(currentDir, '../renderer/index.html'))
+  mainWindow.once('ready-to-show', () => {
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.show()
+      mainWindow.focus()
+    }
+  })
+
+  await loadRendererView(mainWindow, 'panel')
+
+  if (!mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+    mainWindow.show()
+    mainWindow.focus()
   }
+
+  setTimeout(() => {
+    if (!mainWindow.isDestroyed()) {
+      void createOverlayWindow(preloadEntry).catch(() => {
+        // Si la precarga falla, se reintentara al solicitar overlay.
+      })
+    }
+  }, OVERLAY_PREWARM_DELAY_MS)
 }
 
 app.whenReady().then(async () => {
@@ -1260,14 +1696,18 @@ app.whenReady().then(async () => {
   ipcMain.handle('aria:get-runtime-config', async () => {
     const { settingsPath, settings } = await loadSettings()
     if (!settingsPath) {
+      const runtime = buildRuntimeConfig(null)
+      runtime.chat.hasApiKey = await hasChatApiKey()
       return {
-        ...buildRuntimeConfig(null),
+        ...runtime,
         settingsPath: null,
       }
     }
 
+    const runtime = buildRuntimeConfig(settings)
+    runtime.chat.hasApiKey = await hasChatApiKey()
     return {
-      ...buildRuntimeConfig(settings),
+      ...runtime,
       settingsPath,
     }
   })
@@ -1336,6 +1776,7 @@ app.whenReady().then(async () => {
         const safePayload = asObject(payload) as RuntimeConfigUpdatePayload
         const current = writable.raw || {}
         const next = applyRuntimeUpdateToSettings(current, safePayload)
+        await updateChatApiKey(safePayload.chat)
 
         await writeFile(
           writable.settingsPath,
@@ -1356,6 +1797,77 @@ app.whenReady().then(async () => {
       }
     },
   )
+
+  ipcMain.handle('aria:chat-list-models', async (_event, override?: ChatRuntimeUpdatePayload) => {
+    try {
+      const { settings } = await loadSettings()
+      const chat = getChatRuntime(settings, override)
+      const response = await withTimeout(
+        async (signal) => fetch(new URL('models', chat.baseUrl), { headers: await chatHeaders(), signal }),
+        chat.timeoutSeconds * 1000,
+      )
+      if (!response.ok) {
+        await readChatError(response)
+      }
+      const payload = await response.json() as { data?: Array<Record<string, unknown>> }
+      const models = (Array.isArray(payload.data) ? payload.data : []).map((item) => {
+        const id = String(item.id || '').trim()
+        const pricing = asObject(item.pricing)
+        const freeByMetadata = item.free === true || item.is_free === true
+          || (Number(pricing.input ?? pricing.prompt ?? 1) === 0 && Number(pricing.output ?? pricing.completion ?? 1) === 0)
+        return { id, free: id.toLowerCase().endsWith('-free') || freeByMetadata, metadata: item }
+      }).filter((item) => item.id)
+      return { ok: true, models }
+    } catch (error) {
+      return { ok: false, models: [], error: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  ipcMain.handle('aria:chat-probe', async (_event, override?: ChatRuntimeUpdatePayload) => {
+    try {
+      const { settings } = await loadSettings()
+      const chat = getChatRuntime(settings, override)
+      if (chat.provider === 'BridgeSession') {
+        return { ok: true, provider: chat.provider }
+      }
+      const response = await withTimeout(
+        async (signal) => fetch(new URL('models', chat.baseUrl), { headers: await chatHeaders(), signal }),
+        chat.timeoutSeconds * 1000,
+      )
+      if (!response.ok) {
+        await readChatError(response)
+      }
+      return { ok: true, provider: chat.provider, statusCode: response.status }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  ipcMain.handle('aria:chat-response', async (_event, payload: { input?: unknown[]; instructions?: string }) => {
+    try {
+      const { settings } = await loadSettings()
+      const chat = getChatRuntime(settings)
+      if (chat.provider !== 'OpenAiCompatible') {
+        throw new Error('El proveedor de chat activo no es OpenAiCompatible.')
+      }
+      const response = await withTimeout(
+        async (signal) => fetch(new URL(chat.endpoint, chat.baseUrl), {
+          method: 'POST',
+          headers: await chatHeaders(),
+          body: JSON.stringify({ model: chat.model, instructions: payload.instructions || undefined, input: payload.input || [], stream: false }),
+          signal,
+        }),
+        chat.timeoutSeconds * 1000,
+      )
+      if (!response.ok) {
+        await readChatError(response)
+      }
+      const data = await response.json() as Record<string, unknown>
+      return { ok: true, data }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  })
 
   ipcMain.handle(
     'aria:probe-api',
@@ -1439,6 +1951,63 @@ app.whenReady().then(async () => {
             ok: false,
             engine: options.engine,
             error: 'STT deshabilitado en configuracion.',
+          }
+        }
+
+        if (options.engine === 'BridgeSession') {
+          // No se puede transcribir sin audio aca: validamos que el backend
+          // este vivo y tenga sesion, que es lo que el puente necesita.
+          const rawBase = String(settings?.Api?.BaseUrl || 'http://127.0.0.1:8010/')
+          const apiBase = rawBase.endsWith('/') ? rawBase : `${rawBase}/`
+
+          try {
+            const healthResponse = await fetch(new URL('health', apiBase).toString())
+            if (!healthResponse.ok) {
+              return {
+                ok: false,
+                engine: options.engine,
+                error: `Backend no disponible: HTTP ${healthResponse.status}`,
+              }
+            }
+
+            const sessionsResponse = await fetch(new URL('sessions', apiBase).toString())
+            if (!sessionsResponse.ok) {
+              return {
+                ok: false,
+                engine: options.engine,
+                error: `No se pudo consultar sesiones: HTTP ${sessionsResponse.status}`,
+              }
+            }
+
+            const sessionsJson = (await sessionsResponse.json()) as {
+              count?: number
+              sessions?: unknown[]
+            }
+            const activeSessions = Array.isArray(sessionsJson.sessions)
+              ? sessionsJson.sessions.length
+              : Math.max(0, Number(sessionsJson.count) || 0)
+
+            if (activeSessions === 0) {
+              return {
+                ok: false,
+                engine: options.engine,
+                error:
+                  'Backend vivo pero sin sesiones activas. Reinicia la sesion desde la app.',
+              }
+            }
+
+            return {
+              ok: true,
+              engine: options.engine,
+            }
+          } catch (error) {
+            return {
+              ok: false,
+              engine: options.engine,
+              error: `Backend no disponible: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            }
           }
         }
 
@@ -1697,6 +2266,29 @@ app.whenReady().then(async () => {
   })
 
 
+  ipcMain.handle(
+    'aria:transcribe-audio-bridge',
+    async (_event, rawWaveBytes: unknown, rawSessionId: unknown) => {
+      const waveBytes = normalizeWaveBytes(rawWaveBytes)
+      if (waveBytes.length === 0) {
+        return { text: '', reply: '' }
+      }
+
+      const sessionId = String(rawSessionId ?? '').trim()
+
+      try {
+        const result = await transcribeWithBridgeSession(waveBytes, sessionId)
+        return { text: result.text, reply: result.reply }
+      } catch (error) {
+        return {
+          text: '',
+          reply: '',
+          error: error instanceof Error ? error.message : String(error),
+        }
+      }
+    },
+  )
+
   ipcMain.handle('aria:transcribe-audio', async (_event, rawWaveBytes: unknown) => {
     const waveBytes = normalizeWaveBytes(rawWaveBytes)
     if (waveBytes.length === 0) {
@@ -1711,6 +2303,8 @@ app.whenReady().then(async () => {
     }
 
     try {
+      // BridgeSession se resuelve en el renderer (necesita sessionId vivo).
+      // Si llega aqui sin sesion, caemos a Whisper para no perder el turno.
       const text =
         options.engine === 'OpenAiCompatible'
           ? await transcribeWithOpenAiCompatible(waveBytes, options)

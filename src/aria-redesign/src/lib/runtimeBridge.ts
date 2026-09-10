@@ -1,5 +1,25 @@
 import { DEFAULT_API_RUNTIME_CONFIG, normalizeApiRuntimeConfig, type ApiRuntimeConfig } from './ariaApi'
 
+export type ChatProvider = 'BridgeSession' | 'OpenAiCompatible'
+
+export interface ChatRuntimeOptions {
+  provider: ChatProvider
+  baseUrl: string
+  endpoint: string
+  model: string
+  timeoutSeconds: number
+  hasApiKey: boolean
+}
+
+export const DEFAULT_CHAT_RUNTIME_OPTIONS: ChatRuntimeOptions = {
+  provider: 'BridgeSession',
+  baseUrl: 'https://opencode.ai/zen/v1/',
+  endpoint: 'responses',
+  model: 'deepseek-v4-flash-free',
+  timeoutSeconds: 60,
+  hasApiKey: false,
+}
+
 export interface AudioRuntimeOptions {
   silenceToCloseMs: number
   maxTurnSeconds: number
@@ -20,7 +40,7 @@ export interface OverlayRuntimeOptions {
 
 export interface TranscriptionRuntimeOptions {
   enabled: boolean
-  engine: 'WhisperLocal' | 'OpenAiCompatible'
+  engine: TranscriptionEngine
   whisperExecutablePath: string
   whisperModelPath: string
   whisperThreads: number
@@ -48,9 +68,20 @@ export const DEFAULT_AUDIO_RUNTIME_OPTIONS: AudioRuntimeOptions = {
   targetSource: 'SystemLoopback',
 }
 
+/**
+ * BridgeSession: transcribe con la sesion capturada de ChatGPT
+ * (POST /voice/chat). No requiere API key y es el mas rapido.
+ * WhisperLocal: proceso local, sin red, mas lento.
+ * OpenAiCompatible: proveedor externo con API key propia.
+ */
+export type TranscriptionEngine =
+  | 'BridgeSession'
+  | 'WhisperLocal'
+  | 'OpenAiCompatible'
+
 export const DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS: TranscriptionRuntimeOptions = {
   enabled: true,
-  engine: 'WhisperLocal',
+  engine: 'BridgeSession',
   whisperExecutablePath: '',
   whisperModelPath: '',
   whisperThreads: 8,
@@ -80,8 +111,14 @@ export const DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS: SessionHealthRuntimeOptions
   autoRecover: true,
 }
 
+export interface ChatRuntimeUpdatePayload extends Partial<Omit<ChatRuntimeOptions, 'hasApiKey'>> {
+  apiKey?: string
+  apiKeyAction?: 'keep' | 'replace' | 'delete'
+}
+
 export interface RuntimeConfigUpdatePayload {
   api?: Partial<ApiRuntimeConfig>
+  chat?: ChatRuntimeUpdatePayload
   audio?: Partial<AudioRuntimeOptions>
   transcription?: Partial<TranscriptionRuntimeOptions>
   overlay?: Partial<OverlayRuntimeOptions>
@@ -121,6 +158,7 @@ export interface OverlayMousePassthroughResult {
 
 interface RuntimeBridgePayload {
   api?: Partial<ApiRuntimeConfig>
+  chat?: Partial<ChatRuntimeOptions>
   audio?: Partial<AudioRuntimeOptions>
   transcription?: Partial<TranscriptionRuntimeOptions>
   overlay?: Partial<OverlayRuntimeOptions>
@@ -137,6 +175,13 @@ interface AriaDesktopBridge {
     enabled: boolean,
   ) => Promise<OverlayMousePassthroughResult>
   loadSessionBundle: (bundlePath?: string) => Promise<unknown | null>
+  transcribeAudioWithBridge?: (
+    waveBytes: Uint8Array,
+    sessionId: string,
+  ) => Promise<{ text?: string; reply?: string; error?: string }>
+  listChatModels?: (payload?: ChatRuntimeUpdatePayload) => Promise<{ ok: boolean; models: Array<{ id: string; free: boolean; metadata?: unknown }>; error?: string }>
+  probeChat?: (payload?: ChatRuntimeUpdatePayload) => Promise<{ ok: boolean; provider?: string; statusCode?: number; error?: string }>
+  sendChatResponse?: (payload: { input: unknown[]; instructions?: string }) => Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }>
   apiRequest: (payload: {
     route: string
     method: string
@@ -168,6 +213,7 @@ declare global {
 
 export interface RuntimeConfigResult {
   config: ApiRuntimeConfig
+  chat: ChatRuntimeOptions
   audio: AudioRuntimeOptions
   transcription: TranscriptionRuntimeOptions
   overlay: OverlayRuntimeOptions
@@ -189,6 +235,7 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfigResult> => {
         ...DEFAULT_API_RUNTIME_CONFIG,
         ...fromEnv,
       }),
+      chat: DEFAULT_CHAT_RUNTIME_OPTIONS,
       audio: DEFAULT_AUDIO_RUNTIME_OPTIONS,
       transcription: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
       overlay: DEFAULT_OVERLAY_RUNTIME_OPTIONS,
@@ -204,6 +251,7 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfigResult> => {
         ...payload.api,
         ...fromEnv,
       }),
+      chat: normalizeChatRuntimeOptions(payload.chat),
       audio: normalizeAudioRuntimeOptions(payload.audio),
       transcription: normalizeTranscriptionRuntimeOptions(payload.transcription),
       overlay: normalizeOverlayRuntimeOptions(payload.overlay),
@@ -216,12 +264,39 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfigResult> => {
         ...DEFAULT_API_RUNTIME_CONFIG,
         ...fromEnv,
       }),
+      chat: DEFAULT_CHAT_RUNTIME_OPTIONS,
       audio: DEFAULT_AUDIO_RUNTIME_OPTIONS,
       transcription: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
       overlay: DEFAULT_OVERLAY_RUNTIME_OPTIONS,
       sessionHealth: DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS,
     }
   }
+}
+
+const normalizeChatRuntimeOptions = (value?: Partial<ChatRuntimeOptions>): ChatRuntimeOptions => ({
+  provider: value?.provider === 'OpenAiCompatible' ? 'OpenAiCompatible' : 'BridgeSession',
+  baseUrl: value?.baseUrl?.trim() || DEFAULT_CHAT_RUNTIME_OPTIONS.baseUrl,
+  endpoint: value?.endpoint?.trim() || DEFAULT_CHAT_RUNTIME_OPTIONS.endpoint,
+  model: value?.model?.trim() || DEFAULT_CHAT_RUNTIME_OPTIONS.model,
+  timeoutSeconds: Math.max(5, Number(value?.timeoutSeconds) || DEFAULT_CHAT_RUNTIME_OPTIONS.timeoutSeconds),
+  hasApiKey: Boolean(value?.hasApiKey),
+})
+
+export const listChatModels = async (chat?: ChatRuntimeUpdatePayload) =>
+  window.ariaDesktop?.listChatModels?.(chat) ?? { ok: false, models: [], error: 'Disponible solo en desktop.' }
+
+export const probeRuntimeChat = async (chat?: ChatRuntimeUpdatePayload) =>
+  window.ariaDesktop?.probeChat?.(chat) ?? { ok: false, error: 'Disponible solo en desktop.' }
+
+export const sendOpenAiChatResponse = async (input: unknown[], instructions?: string) => {
+  if (!window.ariaDesktop?.sendChatResponse) {
+    throw new Error('Responses API está disponible solo en desktop.')
+  }
+  const result = await window.ariaDesktop.sendChatResponse({ input, instructions })
+  if (!result.ok || !result.data) {
+    throw new Error(result.error || 'Responses API no devolvió una respuesta válida.')
+  }
+  return result.data
 }
 
 export const loadSessionBundle = async (bundlePath?: string) => {
@@ -231,6 +306,33 @@ export const loadSessionBundle = async (bundlePath?: string) => {
 
   try {
     return await window.ariaDesktop.loadSessionBundle(bundlePath)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Transcribe usando el puente GPT (POST /sessions/{id}/voice/chat).
+ * Usa la sesion capturada, no API key: es el camino rapido (~1-2s).
+ * Devuelve null si el bridge no esta disponible para que el caller
+ * pueda caer a Whisper/OpenAI-compatible.
+ */
+export const transcribeWaveBytesWithBridge = async (
+  waveBytes: Uint8Array,
+  sessionId: string,
+): Promise<{ text: string; reply: string } | null> => {
+  if (!window.ariaDesktop?.transcribeAudioWithBridge) {
+    return null
+  }
+
+  if (!sessionId) {
+    return null
+  }
+
+  try {
+    const result = await window.ariaDesktop.transcribeAudioWithBridge(waveBytes, sessionId)
+    const text = result?.text?.trim() ?? ''
+    return text ? { text, reply: result?.reply?.trim() ?? '' } : null
   } catch {
     return null
   }
@@ -386,7 +488,12 @@ const normalizeAudioRuntimeOptions = (raw: Partial<AudioRuntimeOptions> | undefi
 const normalizeTranscriptionRuntimeOptions = (
   raw: Partial<TranscriptionRuntimeOptions> | undefined,
 ): TranscriptionRuntimeOptions => {
-  const selectedEngine = raw?.engine === 'OpenAiCompatible' ? 'OpenAiCompatible' : 'WhisperLocal'
+  const selectedEngine: TranscriptionEngine =
+    raw?.engine === 'OpenAiCompatible'
+      ? 'OpenAiCompatible'
+      : raw?.engine === 'WhisperLocal'
+        ? 'WhisperLocal'
+        : 'BridgeSession'
 
   return {
     enabled: raw?.enabled ?? DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.enabled,

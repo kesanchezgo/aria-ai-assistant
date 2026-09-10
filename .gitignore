@@ -45,6 +45,10 @@ capture.ndjson
 appsettings.Local.json
 appsettings.Development.local.json
 
+# Local agent instructions (intentionally untracked)
+AGENTS.md
+CLAUDE.md
+
 # OS files
 .DS_Store
 Thumbs.db

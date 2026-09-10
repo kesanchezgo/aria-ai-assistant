@@ -20,9 +20,9 @@
   --aria-text-primary: #ebebff;
   --aria-text-sec: #c4c8ff;
   --aria-text-audio: #d4b8ff;
-  --aria-text-muted: rgba(129, 140, 248, 0.5);
-  --aria-text-ghost: rgba(129, 140, 248, 0.28);
-  --aria-text-vghost: rgba(129, 140, 248, 0.14);
+  --aria-text-muted: #babfef;
+  --aria-text-ghost: #afb4e2;
+  --aria-text-vghost: #a4a9d4;
   --aria-scanline: rgba(129, 140, 248, 0.009);
   --aria-gridline: rgba(129, 140, 248, 0.055);
 }

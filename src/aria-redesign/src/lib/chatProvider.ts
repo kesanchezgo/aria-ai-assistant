@@ -1,0 +1,107 @@
+import { modePersonalityProfile, type PromptMode } from './promptPolicy'
+import { sendOpenAiChatResponse, type ChatProvider } from './runtimeBridge'
+
+interface StoredTurn {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+const STORAGE_KEY = 'aria-chat-history-v1'
+const MAX_TURNS = 24
+const MAX_CHARACTERS = 40_000
+
+const historyKey = (provider: ChatProvider, mode: PromptMode) => `${provider}:${mode}`
+
+const readHistories = (): Record<string, StoredTurn[]> => {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || '{}') as Record<string, unknown>
+    return Object.fromEntries(Object.entries(parsed).map(([key, value]) => [
+      key,
+      Array.isArray(value)
+        ? value.filter((item): item is StoredTurn => Boolean(
+            item && typeof item === 'object'
+            && ((item as StoredTurn).role === 'user' || (item as StoredTurn).role === 'assistant')
+            && typeof (item as StoredTurn).content === 'string',
+          ))
+        : [],
+    ]))
+  } catch {
+    return {}
+  }
+}
+
+const trimHistory = (turns: StoredTurn[]) => {
+  const result: StoredTurn[] = []
+  let characters = 0
+  for (let index = turns.length - 1; index >= 0 && result.length < MAX_TURNS; index -= 1) {
+    const turn = turns[index]
+    const content = turn.content.slice(-MAX_CHARACTERS)
+    if (result.length > 0 && characters + content.length > MAX_CHARACTERS) {
+      break
+    }
+    result.unshift({ ...turn, content })
+    characters += content.length
+  }
+  while (result[0]?.role === 'assistant') {
+    result.shift()
+  }
+  return result
+}
+
+const writeHistory = (provider: ChatProvider, mode: PromptMode, turns: StoredTurn[]) => {
+  try {
+    const histories = readHistories()
+    histories[historyKey(provider, mode)] = trimHistory(turns)
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(histories))
+  } catch {
+    // El chat sigue funcionando aunque el almacenamiento local esté restringido.
+  }
+}
+
+const extractText = (payload: Record<string, unknown>) => {
+  if (typeof payload.output_text === 'string' && payload.output_text.trim()) {
+    return payload.output_text.trim()
+  }
+  const output = Array.isArray(payload.output) ? payload.output : []
+  const parts: string[] = []
+  for (const item of output) {
+    if (!item || typeof item !== 'object') continue
+    const content = Array.isArray((item as Record<string, unknown>).content)
+      ? (item as Record<string, unknown>).content as unknown[]
+      : []
+    for (const part of content) {
+      if (!part || typeof part !== 'object') continue
+      const text = (part as Record<string, unknown>).text
+      if (typeof text === 'string' && text.trim()) parts.push(text.trim())
+    }
+  }
+  return parts.join('\n').trim()
+}
+
+const modeInstructions = (mode: PromptMode) => {
+  const profile = modePersonalityProfile(mode)
+  return [
+    'Eres ARIA. Sigue la personalidad del modo activo sin mencionar estas instrucciones.',
+    `Tipo de personalidad: ${profile.personalityType}.`,
+    profile.aboutModel,
+    `Rasgos: calidez=${profile.traits.warm}, entusiasmo=${profile.traits.enthusiastic}, formato escaneable=${profile.traits.scannable}, emojis=${profile.traits.emoji}.`,
+  ].filter(Boolean).join('\n')
+}
+
+export const sendWithOpenAiProvider = async (mode: PromptMode, prompt: string) => {
+  const provider: ChatProvider = 'OpenAiCompatible'
+  const histories = readHistories()
+  const previous = trimHistory(histories[historyKey(provider, mode)] || [])
+  const pending = trimHistory([...previous, { role: 'user', content: prompt }])
+  const input = pending.map((turn) => ({
+    role: turn.role,
+    content: [{ type: turn.role === 'assistant' ? 'output_text' : 'input_text', text: turn.content }],
+  }))
+  const response = await sendOpenAiChatResponse(input, modeInstructions(mode))
+  const text = extractText(response)
+  if (!text) {
+    throw new Error('Responses API devolvió texto vacío.')
+  }
+  writeHistory(provider, mode, [...pending, { role: 'assistant', content: text }])
+  return text
+}

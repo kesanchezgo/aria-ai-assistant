@@ -19,11 +19,18 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
     ipcRenderer.invoke('aria:load-session-bundle', bundlePath),
   saveRuntimeConfig: (payload: {
     api?: Record<string, unknown>
+    chat?: Record<string, unknown>
     audio?: Record<string, unknown>
     transcription?: Record<string, unknown>
     overlay?: Record<string, unknown>
     sessionHealth?: Record<string, unknown>
   }) => ipcRenderer.invoke('aria:save-runtime-config', payload),
+  listChatModels: (payload?: Record<string, unknown>) =>
+    ipcRenderer.invoke('aria:chat-list-models', payload),
+  probeChat: (payload?: Record<string, unknown>) =>
+    ipcRenderer.invoke('aria:chat-probe', payload),
+  sendChatResponse: (payload: { input: unknown[]; instructions?: string }) =>
+    ipcRenderer.invoke('aria:chat-response', payload),
   probeApi: (payload?: {
     api?: Record<string, unknown>
   }) => ipcRenderer.invoke('aria:probe-api', payload),
@@ -56,4 +63,6 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
   },
   transcribeAudio: (waveBytes: Uint8Array) =>
     ipcRenderer.invoke('aria:transcribe-audio', waveBytes),
+  transcribeAudioWithBridge: (waveBytes: Uint8Array, sessionId: string) =>
+    ipcRenderer.invoke('aria:transcribe-audio-bridge', waveBytes, sessionId),
 })
