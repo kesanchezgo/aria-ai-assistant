@@ -1,8 +1,8 @@
 import type { MemoryContextPayload } from './runtimeBridge'
 
-const MEMORY_BLOCK_CHAR_LIMIT = 4_600
+const MEMORY_BLOCK_CHAR_LIMIT = 5_600
 const MEMORY_SUMMARY_LIMIT = 300
-const MEMORY_KERNEL_LIMIT = 3_200
+const MEMORY_KERNEL_LIMIT = 4_400
 
 const compact = (text: string, max: number): string =>
   text.length <= max ? text : `${text.slice(0, max)}…`
@@ -90,7 +90,7 @@ export const buildIdentityAboutUser = async (): Promise<string> => {
     const payload = result.data
     const sections: string[] = []
     const kernel = payload.kernel.trim()
-    if (kernel) sections.push(compact(kernel, 1_500))
+    if (kernel) sections.push(compact(kernel, 2_800))
     if (payload.facts.length > 0) {
       sections.push(
         `Hechos estables del usuario:\n${payload.facts
