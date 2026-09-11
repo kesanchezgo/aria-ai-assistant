@@ -57,3 +57,7 @@ docs/perfil/
 
 # Voz biometrica de Kiva (nunca commitear)
 voz_kiva/
+
+# Python
+__pycache__/
+*.pyc
