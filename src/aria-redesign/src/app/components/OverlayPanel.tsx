@@ -1192,7 +1192,9 @@ export default function OverlayPanel({
       setTokens((prev) => prev + messageTokens(fallbackText))
       setWords((prev) => prev + messageWords(fallbackText))
       setApiConnection('offline')
-      setApiStatusText('Error de API. Respuesta temporal en modo fallback.')
+      setApiStatusText(
+        `Error de API: ${error instanceof Error ? error.message : String(error)}. Fallback temporal.`,
+      )
     } finally {
       setThinking(false)
     }

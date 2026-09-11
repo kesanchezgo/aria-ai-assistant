@@ -2196,7 +2196,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         words: prev.words + messageWords(fallbackText),
       }))
       setApiConnection('offline')
-      setApiStatusText('Error de API. Respuesta temporal en modo fallback.')
+      setApiStatusText(
+        `Error de API: ${error instanceof Error ? error.message : String(error)}. Fallback temporal.`,
+      )
     }
   }
 
