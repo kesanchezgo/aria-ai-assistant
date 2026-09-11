@@ -52,3 +52,5 @@ CLAUDE.md
 # OS files
 .DS_Store
 Thumbs.db
+# Personal profiling transcripts (privacy)
+docs/perfil/
