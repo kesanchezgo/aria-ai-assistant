@@ -1,0 +1,64 @@
+# Clon de voz KIVA — seleccion tecnologica y protocolo
+
+Objetivo: la voz de Kiva en local, con tecnologia de frontera (2024-2026),
+CPU primero, escalable a GPU. Toda eleccion lleva referencia verificada.
+
+## Estado del arte (Scopus 2026-09)
+
+| Tecnica | Paper / referencia | Que aporta |
+|---|---|---|
+| Flow matching zero-shot (F5-TTS) | SCOPUS_ID:105047316602 (caching eficiente de flow matching condicional, 2027 in press) | Calidad SOTA clonando con 5-15 s de referencia |
+| Personalizacion espontanea | SCOPUS_ID:105024095609 PerTTS (2026) | Estilo ESPONTANEO (no leido): clave para que suene a Kiva, no a locutor |
+| Estilo desentangled | SCOPUS_ID:105032684006 (2026) | Separar timbre de estilo: control de emocion sin perder identidad |
+| ECAPA-TDNN clonado | SCOPUS_ID:105040839621 (2026) | Verificacion de similitud del clon (metrica para el paper) |
+| Clon para gemelo personal | SCOPUS_ID:105041649779 (2026) | Comparativa zero-shot aplicada a hermanos digitales: nuestro caso |
+| Watermarking de voz sintetica | SCOPUS_ID:105004169175 (2025) | Etica: marcar audio generado por KIVA al interactuar con terceros |
+
+## Shortlist local (licencia + CPU)
+
+1. **F5-TTS** (MIT, ~330M params): mejor calidad zero-shot; CPU lento
+   (~0.3-0.5x real-time), GPU/RTX ideal. Cache de steps (ref 2027) mitiga.
+2. **OpenVoice v2** (MIT, MyShell): control de tono/emocion POR SEPARADO del
+   timbre — encaja con el "estilo desentangled" de SCOPUS_ID:105032684006;
+   mas rapido en CPU. Candidato default inicial.
+3. **CosyVoice 2** (Apache-2.0, Alibaba): LLM-based, streaming, clon zero-shot.
+4. XTTS-v2: descartado (licencia no comercial y de 2023).
+
+Decision propuesta: **OpenVoice v2 primero** (velocidad + control de estilo =
+personalidad), **F5-TTS como upgrade** de calidad cuando haya GPU o para
+grabaciones del paper. Verificacion de similitud con ECAPA (umbral cosine)
+para reportar FFR-vocal en el paper de memoria.
+
+## Pipeline ARIA
+
+```
+respuesta LLM (texto) -> POST http://127.0.0.1:8020/synthesize {text, speaker=kiva}
+                     -> wav 24/44.1k -> overlay reproduce + visualizer
+```
+
+- Servicio python local en `src/voice/` (FastAPI + engine plugin), arrancado
+  on-demand desde Electron o a mano.
+- Config: Configuracion -> Voz: habilitada, engine, velocidad, "leer
+  respuestas en voz alta: nunca / overlay / siempre".
+- Entrada de voz YA existe (STT puente/Whisper). Cierre del circulo: KIVA
+  escucha con tus oidos y habla con tu garganta.
+
+## Protocolo de grabacion (para el clon)
+
+- 10-15 min total, WAV 44.1 kHz mono 24-bit, cuarto silencioso, micro a
+  15-20 cm, sin musica/reverberacion/ecualizacion.
+- Guion: 5 min lectura balanceada (se entrega), 5 min MONOLOGO ESPONTANEO
+  (contar un dia de trabajo, una pelea tecnica, un proyecto — PerTTS
+  demuestra que el estilo espontaneo es lo que hace creible el clon),
+  2-3 min con emociones dirigidas (calmo, molesto, riendo, tecnico).
+- Consentimiento: marca de agua (SCOPUS_ID:105004169175) en audio generado
+  cuando hable con terceros. Regla de identidad ya definida en el kernel.
+
+## Roadmap
+
+- [ ] Entrevista de identidad respondida (docs/ENTREVISTA_KIVA.md)
+- [ ] Grabacion segun protocolo (tuya, 15 min)
+- [ ] `src/voice/` servicio + OpenVoice v2 + prueba de similitud ECAPA
+- [ ] Integracion Electron (toggle + reproduccion overlay)
+- [ ] Seccion "voice twin" en paper + benchmark de voz (SIM-O, UTMOS)
+- [ ] Upgrade F5-TTS (calidad maxima)
