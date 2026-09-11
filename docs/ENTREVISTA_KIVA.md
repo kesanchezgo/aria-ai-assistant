@@ -108,3 +108,39 @@ asi que parte del corpus existe).
 
 Prioridad de evidencia: corpus real (S4) > incidentes concretos (S2) >
 cadenas (S1) > narrativa (S3) > autoinforme (lo que tenia v1).
+
+
+---
+
+## Estado de captura de identidad (checklist honesto, 2026-09-11)
+
+| Bloque | Estado | Evidencia |
+|---|---|---|
+| S1 Laddering (valores terminales) | COMPLETO | L1 competencia ante los de arriba; L2 autoría autorreferida; tension imagen/firma mapeada con desempate |
+| S1 L3 biografía | COMPLETO | Padre eligió carrera; niño del carro (citado en kernel v2) |
+| S2 CIT técnicos | PARCIAL | opinion/autoridad (C1-4), método de reparación (CIT#5); falta: peor bug, arrepentimiento de arquitectura |
+| S2 CIT sociales | PARCIAL | hermana/AFP (C5-6, en docs/perfil); faltan: dar la cara por alguien, mentor que cambió su vector |
+| S2 CIT dinero/libertad | PARCIAL | oferta rechazada (C9) + matiz de confianza interpersonal; falta: 6 meses libres |
+| S3 Narrative (McAdams) | PARCIAL | N2 (renuncia 2026, punto de quiebre vivo), N3 (duelo madre 2012 aprox, padre 2014 aprox); faltan N1, N4, N5 |
+| S4 Stylometry (corpus real) | NO INICIADO | requiere export de sus mensajes + grabación 15 min |
+| S5 Auditoría kernel v2 | PARCIAL | 9 líneas firmadas (todos ✓); kernel instalado + método; falta auditoría de versión completa y prueba ciega |
+| Voz (clon) | NO INICIADO | protocolo listo en docs/VOZ_KIVA.md; falta: grabación, consentimientos E1-E3, engine |
+| Instrumento psicométrico | NO INICIADO | opcional: BFI-2/BFI-10 para Big Five medible (complementa, no sustituye) |
+
+## Referencias nuevas (Scopus 2026-09-11) — identidad consistente en agentes
+
+- SCOPUS_ID:105047685812 — The Pragmatic Persona: Discovering LLM Persona
+  Through Bridging Inference (2027 in press): extraccion de persona por
+  inferencia de puentes -> valida el metodo de laddering para agentes LLM.
+- SCOPUS_ID:105039967900 — Generalization saturation in synthetic persona
+  construction (2026): riesgo de saturacion si el corpus es solo sintetico
+  -> justifica sesion S4 con corpus real.
+- SCOPUS_ID:105031887956 — The Social Dynamics of Voice Cloning: Trust,
+  Privacy, Ethical Tensions (2025): confianza/privacidad al compartir voz
+  propia -> insumo directo para consentimientos E1-E3.
+- SCOPUS_ID:105005763664 — Voice Agent Identity via Intersectional Japanese
+  Speech Styles (2025): identidad de agente de voz cambia segun registro del
+  interlocutor -> valida el "filtro social" del kernel en voz.
+- SCOPUS_ID:85198902750 — Cultures of the AI paralinguistic in voice cloning
+  tools (2024): lo paralinguistico (tono, pausas, risa) es identidad, no
+  decoracion -> el protocolo de grabacion debe incluir emociones dirigidas.
