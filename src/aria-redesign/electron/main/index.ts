@@ -8,6 +8,8 @@ import { app, BrowserWindow, desktopCapturer, ipcMain, safeStorage, screen, sess
 import { normalizeTranscript } from '../../src/lib/transcriptNormalizer'
 import { registerMemoryIpc } from '../memory/ipc'
 import { getMemoryService } from '../memory/service'
+import { buildChatRequestBody, normalizeChatResponseData } from './chatCompat'
+import type { ChatInputItem } from './chatCompat'
 
 interface AppSettings {
   Api?: {
@@ -1878,11 +1880,17 @@ app.whenReady().then(async () => {
       if (chat.provider !== 'OpenAiCompatible') {
         throw new Error('El proveedor de chat activo no es OpenAiCompatible.')
       }
+      const { body } = buildChatRequestBody(
+        chat.model,
+        chat.endpoint,
+        payload.instructions,
+        (Array.isArray(payload.input) ? payload.input : []) as ChatInputItem[],
+      )
       const response = await withTimeout(
         async (signal) => fetch(new URL(chat.endpoint, chat.baseUrl), {
           method: 'POST',
           headers: await chatHeaders(),
-          body: JSON.stringify({ model: chat.model, instructions: payload.instructions || undefined, input: payload.input || [], stream: false }),
+          body: JSON.stringify(body),
           signal,
         }),
         chat.timeoutSeconds * 1000,
@@ -1891,7 +1899,7 @@ app.whenReady().then(async () => {
         await readChatError(response)
       }
       const data = await response.json() as Record<string, unknown>
-      return { ok: true, data }
+      return { ok: true, data: normalizeChatResponseData(chat.endpoint, data) }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }

@@ -18,7 +18,7 @@
     "smoke:embeddings": "tsx ../../scripts/smoke-embeddings.ts",
     "membench": "node ../../scripts/run-electron-ts.js run-membench.ts",
     "postinstall": "node ../../scripts/fix-electron-native.js",
-    "test:memory:node": "node --import tsx --test ../../tests/memory-engine.test.ts ../../tests/memory-service.test.ts"
+    "test:memory:node": "node --import tsx --test ../../tests/memory-engine.test.ts ../../tests/memory-service.test.ts ../../tests/chat-compat.test.ts"
   },
   "dependencies": {
     "@huggingface/transformers": "^3.7.5",

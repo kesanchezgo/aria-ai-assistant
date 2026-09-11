@@ -50,3 +50,26 @@ npm run smoke:embeddings   # descarga el modelo ONNX y valida similitud
   (o apuntar `ARIA_IDENTITY_PATH` a un recurso de userData).
 * Para Electron se añadirá `electron-rebuild` si el binario de
   `better-sqlite3` no coincide con el ABI de Electron 41.
+
+
+## 7. Proveedor con proxy local (opencode serve / gmifree)
+
+ARIA soporta los dos wire shapes del proveedor `OpenAiCompatible`:
+
+- `Endpoint: responses` -> body `{ instructions, input }` (OpenCode Zen)
+- `Endpoint: chat/completions` -> body `{ messages }` (opencode serve y la
+  mayoria de proxies OpenAI-compatibles)
+
+Para usar el proxy local en `http://127.0.0.1:6660`:
+
+| Campo (Configuracion -> Chat) | Valor |
+|---|---|
+| Proveedor | `OpenAiCompatible` |
+| BaseUrl | `http://127.0.0.1:6660/v1/` |
+| Endpoint | `chat/completions` |
+| API key | `gmifree` (la que defina el proxy; se guarda en safeStorage) |
+| Modelo | `Listar modelos` y elegir (p. ej. `muse-spark-1.3-contributor-free`) |
+
+La memoria cognitiva, la inyeccion de identidad KIVA y la consolidacion
+funcionan identico en ambos endpoints: el bloque de memoria viaja como
+system message (completions) o como instructions (responses).
