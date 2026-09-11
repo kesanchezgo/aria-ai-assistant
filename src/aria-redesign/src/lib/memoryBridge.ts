@@ -1,8 +1,8 @@
 import type { MemoryContextPayload } from './runtimeBridge'
 
-const MEMORY_BLOCK_CHAR_LIMIT = 3_500
+const MEMORY_BLOCK_CHAR_LIMIT = 4_600
 const MEMORY_SUMMARY_LIMIT = 300
-const MEMORY_KERNEL_LIMIT = 2_000
+const MEMORY_KERNEL_LIMIT = 3_200
 
 const compact = (text: string, max: number): string =>
   text.length <= max ? text : `${text.slice(0, max)}…`
@@ -58,7 +58,9 @@ export const buildMemoryInstructions = async (
     if (!result?.ok || !result.data) return baseInstructions
     const block = buildMemoryBlock(result.data)
     if (!block.trim()) return baseInstructions
-    return baseInstructions ? `${baseInstructions}\n\n${block}` : block
+    // Identity first: a persona claimed after the mode profile loses the
+    // conflict and the model answers as the generic assistant.
+    return baseInstructions ? `${block}\n\n${baseInstructions}` : block
   } catch {
     return baseInstructions
   }

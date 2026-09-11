@@ -1268,7 +1268,7 @@ function MsgBubble({
               ~{tokens} tokens · {words} words
             </span>
             <span className="orbitron text-[7px] tracking-[0.18em]" style={{ color: primary }}>
-              ARIA · GPT-4
+              KIVA
             </span>
           </div>
         ) : null}

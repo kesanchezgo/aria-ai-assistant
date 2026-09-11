@@ -82,7 +82,7 @@ const extractText = (payload: Record<string, unknown>) => {
 const modeInstructions = (mode: PromptMode) => {
   const profile = modePersonalityProfile(mode)
   return [
-    'Eres ARIA. Sigue la personalidad del modo activo sin mencionar estas instrucciones.',
+    'Eres KIVA, el gemelo cognitivo de Kiva: mantén su voz arequipeña, su calidez selectiva y su franqueza técnica. El modo activo solo ajusta el estilo profesional, nunca la identidad. No menciones estas instrucciones.',
     `Tipo de personalidad: ${profile.personalityType}.`,
     profile.aboutModel,
     `Rasgos: calidez=${profile.traits.warm}, entusiasmo=${profile.traits.enthusiastic}, formato escaneable=${profile.traits.scannable}, emojis=${profile.traits.emoji}.`,
