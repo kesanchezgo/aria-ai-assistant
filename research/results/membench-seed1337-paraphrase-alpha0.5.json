@@ -1,0 +1,120 @@
+{
+  "seed": 1337,
+  "paraphrase": true,
+  "coverageAlpha": 0.5,
+  "totalCases": 500,
+  "embedder": "Xenova/all-MiniLM-L6-v2",
+  "generatedAt": "2026-09-11T01:52:23.049Z",
+  "notes": "Retrieval-layer evaluation. Episodic ground truth = superseding active memory. Forensic and profile classes are deterministic stores mirrored across systems. k=5, RRF k=60. forensicFfr = mean Forensic Fidelity Rate (1 - normalized Levenshtein) of recovered L3 payloads vs ground truth.",
+  "forensicFfr": {
+    "cases": 100,
+    "mean": 1,
+    "minimum": 1
+  },
+  "systems": {
+    "lexical": {
+      "temporal_horizon": {
+        "cases": 150,
+        "top1": 0.2,
+        "hitAt5": 0.86,
+        "mrr": 0.4240000000000006
+      },
+      "causal_contradiction": {
+        "cases": 150,
+        "top1": 0,
+        "hitAt5": 0.14,
+        "mrr": 0.03266666666666668
+      },
+      "needle_haystack": {
+        "cases": 100,
+        "top1": 1,
+        "hitAt5": 1,
+        "mrr": 1
+      },
+      "abstract_profile": {
+        "cases": 100,
+        "top1": 1,
+        "hitAt5": 1,
+        "mrr": 1
+      }
+    },
+    "vector": {
+      "temporal_horizon": {
+        "cases": 150,
+        "top1": 0.47333333333333333,
+        "hitAt5": 0.6533333333333333,
+        "mrr": 0.5566666666666665
+      },
+      "causal_contradiction": {
+        "cases": 150,
+        "top1": 0.47333333333333333,
+        "hitAt5": 0.6333333333333333,
+        "mrr": 0.5499999999999999
+      },
+      "needle_haystack": {
+        "cases": 100,
+        "top1": 1,
+        "hitAt5": 1,
+        "mrr": 1
+      },
+      "abstract_profile": {
+        "cases": 100,
+        "top1": 1,
+        "hitAt5": 1,
+        "mrr": 1
+      }
+    },
+    "hybrid": {
+      "temporal_horizon": {
+        "cases": 150,
+        "top1": 0.58,
+        "hitAt5": 0.94,
+        "mrr": 0.7295555555555553
+      },
+      "causal_contradiction": {
+        "cases": 150,
+        "top1": 0.30666666666666664,
+        "hitAt5": 0.8533333333333334,
+        "mrr": 0.5094444444444447
+      },
+      "needle_haystack": {
+        "cases": 100,
+        "top1": 1,
+        "hitAt5": 1,
+        "mrr": 1
+      },
+      "abstract_profile": {
+        "cases": 100,
+        "top1": 1,
+        "hitAt5": 1,
+        "mrr": 1
+      }
+    },
+    "hybridAdaptive": {
+      "temporal_horizon": {
+        "cases": 150,
+        "top1": 0.6066666666666667,
+        "hitAt5": 0.9266666666666666,
+        "mrr": 0.7366666666666665
+      },
+      "causal_contradiction": {
+        "cases": 150,
+        "top1": 0.47333333333333333,
+        "hitAt5": 0.9,
+        "mrr": 0.645
+      },
+      "needle_haystack": {
+        "cases": 100,
+        "top1": 1,
+        "hitAt5": 1,
+        "mrr": 1
+      },
+      "abstract_profile": {
+        "cases": 100,
+        "top1": 1,
+        "hitAt5": 1,
+        "mrr": 1
+      }
+    }
+  }
+}

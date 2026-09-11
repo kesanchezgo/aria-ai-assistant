@@ -25,6 +25,8 @@ export interface HybridSearchFilters {
    * fusion. Defaults to false (canonical naive RRF).
    */
   adaptive?: boolean
+  /** Coverage exponent for adaptive fusion (default 1). */
+  coverageAlpha?: number
 }
 
 export interface ScoredMemory {
@@ -239,7 +241,7 @@ export class HybridRetriever {
     for (let i = 0; i < lexicalRows.length; i += 1) {
       const rank = i + 1
       const row = lexicalRows[i]
-      const weight = adaptive ? coverage : 1
+      const weight = adaptive ? Math.pow(coverage, filters.coverageAlpha ?? 1) : 1
       if (weight <= 0) break
       fused.set(row.id, { row, score: weight / (this.rrfK + rank), lexicalRank: rank, vectorRank: null, vectorDistance: null })
     }

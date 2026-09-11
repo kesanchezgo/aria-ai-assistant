@@ -45,8 +45,19 @@ FFR forense (100 agujas, Levenshtein normalizado contra el payload original):
    a ~0, el léxico se silencia y la contaminación desaparece:
    causal 0.307 -> 0.533 (+73% relativo), superando al vector puro (0.473).
    Costo en overlap: -0.026 / -0.007. Peor caso global: 0.307 -> 0.533.
-   Próximas ablations: exponente de cobertura (coverage^alpha), mezcla
-   naive+adaptativa, pesos por IDF de término.
+
+### Ablation del exponente de cobertura (coverage^alpha)
+
+| alpha | Paráf. temporal | Paráf. causal | Overlap temporal | Overlap causal |
+|---|---|---|---|---|
+| 0.5 | **0.607** | 0.473 | 0.947 | 0.993 |
+| 1.0 | 0.587 | **0.533** | 0.947 | 0.993 |
+| 2.0 | 0.520 | 0.513 | 0.947 | 0.987 |
+
+En overlap la cobertura es casi binaria (~1 o ~0) y el alpha no cambia nada.
+En paráfrasis: alpha bajo favorece temporal, alpha 1 favorece causal, alpha 2
+sobre-suprime el léxico parcial. Sweet spot empirico: alpha en [0.5, 1].
+Siguiente: pesos por IDF de termino y mezcla naive/adaptativa.
 4. **Bugs de instrumentación detectados y corregidos durante la calibración:**
    stopwords sin filtrar en `buildFtsQuery` (contaminaba queries reales
    también) y agotamiento del espacio de temas del dataset (fallbacks
@@ -61,6 +72,7 @@ FFR forense (100 agujas, Levenshtein normalizado contra el payload original):
 - [x] Prewarm del modelo al arranque; asset de identidad empaquetado a out/main
 - [x] Membench v1: overlap + paráfrasis + FFR forense + reportes JSON
 - [x] Fusión adaptativa (coverage-weighted RRF) implementada y validada
-- [ ] Ablations de la fusión adaptativa (alpha, IDF, mezcla naive/adaptativa)
+- [x] Ablation del exponente de cobertura (alpha 0.5/1/2, ambos modos)
+- [ ] Pesos por IDF de término y mezcla naive/adaptativa
 - [ ] Judge LLM para TC-Acc/FFR end-to-end (F4)
 - [ ] Baselines externos (vanilla RAG, MemGPT-pattern) (F4)

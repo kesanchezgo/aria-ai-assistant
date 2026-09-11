@@ -28,6 +28,7 @@ export interface SystemReport {
 export interface MembenchReport {
   seed: number
   paraphrase: boolean
+  coverageAlpha: number
   totalCases: number
   embedder: string
   generatedAt: string
@@ -124,6 +125,7 @@ async function episodicIds(
   system: RetrievalSystem,
   query: string,
   populated: Populated,
+  coverageAlpha?: number,
 ): Promise<string[]> {
   if (system === 'lexical') {
     return populated.retriever.lexicalSearch(query, { projectId: 'membench' }, 5).map((row) => row.id)
@@ -136,6 +138,7 @@ async function episodicIds(
     projectId: 'membench',
     limit: 5,
     adaptive: system === 'hybridAdaptive',
+    coverageAlpha: system === 'hybridAdaptive' ? coverageAlpha : undefined,
   })
   return results.map((memory) => memory.id)
 }
@@ -147,7 +150,7 @@ async function episodicIds(
  * - Needle (forensic FTS) and profile (core facts) classes are deterministic
  *   stores; measured once and mirrored into every system report.
  */
-export async function runMembench(seed = 1337, options: DatasetOptions = {}): Promise<MembenchReport> {
+export async function runMembench(seed = 1337, options: DatasetOptions & { coverageAlpha?: number } = {}): Promise<MembenchReport> {
   const dataset: Dataset = generateDataset(seed, { temporal: 150, causal: 150, needle: 100, profile: 100 }, options)
   const embedder = await createDefaultEmbedder(true)
   const populated = await populate(dataset, embedder)
@@ -167,7 +170,7 @@ export async function runMembench(seed = 1337, options: DatasetOptions = {}): Pr
       const episodic = testCase as EpisodicCase
       const targetId = populated.episodicTargets.get(episodic.newSummary) as string
       for (const system of ['lexical', 'vector', 'hybrid', 'hybridAdaptive'] as const) {
-        const ids = await episodicIds(system, episodic.query, populated)
+        const ids = await episodicIds(system, episodic.query, populated, options.coverageAlpha)
         episodicRanks[system][testCase.kind].push(rankOf(ids, targetId))
       }
     } else if (testCase.kind === 'needle_haystack') {
@@ -197,6 +200,7 @@ export async function runMembench(seed = 1337, options: DatasetOptions = {}): Pr
   const report: MembenchReport = {
     seed,
     paraphrase: options.paraphrase === true,
+    coverageAlpha: options.coverageAlpha ?? 1,
     totalCases: dataset.cases.length,
     embedder: embedder.modelId,
     generatedAt: new Date().toISOString(),

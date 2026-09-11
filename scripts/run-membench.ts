@@ -10,11 +10,13 @@ async function main(): Promise<void> {
   const seedArg = process.argv.find((arg) => arg.startsWith('--seed='))
   const seed = seedArg ? Number(seedArg.split('=')[1]) : 1337
   const paraphrase = process.argv.includes('--paraphrase')
-  console.log(`membench: seed=${String(seed)} paraphrase=${String(paraphrase)}`)
-  const report = await runMembench(seed, { paraphrase })
+  const alphaArg = process.argv.find((arg) => arg.startsWith('--alpha='))
+  const alpha = alphaArg ? Number(alphaArg.split('=')[1]) : 1
+  console.log(`membench: seed=${String(seed)} paraphrase=${String(paraphrase)} alpha=${String(alpha)}`)
+  const report = await runMembench(seed, { paraphrase, coverageAlpha: alpha })
   const outDir = path.join(__dirname, '..', 'research', 'results')
   fs.mkdirSync(outDir, { recursive: true })
-  const suffix = paraphrase ? '-paraphrase' : ''
+  const suffix = `${paraphrase ? '-paraphrase' : ''}${alpha === 1 ? '' : `-alpha${String(alpha)}`}`
   const file = path.join(outDir, `membench-seed${String(seed)}${suffix}.json`)
   fs.writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`, 'utf8')
   for (const [system, data] of Object.entries(report.systems)) {
