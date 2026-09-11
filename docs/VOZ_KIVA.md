@@ -74,6 +74,37 @@ vs tu audio real) y MOS. Default operativo: **Chatterbox es-mx-latam**
 fine-tuning y comparativa cientifica. Ese A/B es tambien una seccion del
 paper (patron: SCOPUS_ID:105041649779, comparativa de clon zero-shot).
 
+## Hardware real del dueno (verificado con nvidia-smi, 2026-09-11)
+
+GPU: **GTX 1050 Ti, 4 GB VRAM** (driver 560.94). Conclusion por escenario:
+
+| Escenario | GTX 1050 Ti 4GB | Veredicto |
+|---|---|---|
+| Inference zero-shot (F5-Spanish / Chatterbox) | El modelo (~1.4-2 GB) + activaciones caben en 4 GB | **LOCAL OK** (privacidad total, sin subir voz) |
+| Fine-tuning de F5-Spanish | Requiere 8-16 GB (gradientes + optimizador) | **NO local** -> nube solo si hace falta |
+
+**PLAN POR FASES (minimiza riesgo y exposicion):**
+- **Fase 1 (ya): zero-shot 100% local.** Curar 6 clips < 12 s, sintetizar con
+  F5-Spanish CC0 en tu GPU, medir ECAPA. Cero datos en la nube.
+- **Fase 2 (solo si ECAPA < objetivo): fine-tuning en nube gratis.** Aqui la
+  verificacion de vigencia (2026-09-11, fuentes oficiales):
+  - **Colab free:** confirmado gratuito con GPU, PERO (a) recursos NO
+    garantizados y limits fluctuan sin publicarse, sesiones max 12 h;
+    (b) el FAQ prohbe explicitamente "crear deepfakes" en runtimes gratis;
+    (c) el free tier TERMINA sesiones que generan contenido via web UI
+    (el f5-tts_finetune-gradio podria caer en esa categoria: entrenar por
+    CELS de notebook, no por la UI Gradio). Riesgo de sesion cortada: medio.
+  - **Kaggle:** docs en JS, no verificables por curl (pagina renderizada).
+    La cuota ~30 h/semana de T4 es de larga data PERO requiere verificacion
+    del usuario: entrar a kaggle.com -> Settings -> Accelerator y leer la
+    cuota vigente de tu cuenta (2 minutos).
+  - **Alternativa pago:** RunPod/Vast (~$0.2-0.5/h, maquina efimera, se
+    destruye al terminar = cero residuo de tu voz).
+- **Nota Colab anti-abuso:** el FAQ lista "crear deepfakes" como prohibido.
+  Clonar TU PROPIA voz con consentimiento no es deepfake de un tercero, pero
+  si el detector confunde la carga de trabajo, la sesion cae. Otro motivo
+  para la Fase 1 local.
+
 ## Requisitos de computo (inference vs fine-tuning)
 
 | Escenario | Donde | Requisito | Tiempo aproximado |
