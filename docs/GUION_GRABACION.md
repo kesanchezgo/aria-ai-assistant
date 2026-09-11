@@ -9,27 +9,28 @@
 - Duración total: 12-15 minutos. No más (calidad > cantidad).
 
 ## Bloque A — Lectura (5 min, un solo archivo: 01_lectura.wav)
-Lee en voz alta, ritmo normal, como si explicaras a alguien. Pausas naturales
-entre párrafos.
+COBERTURA FONEMICA VERIFICADA: 35/35 (100%) por src/voice/check_phonemes.py.
+Lee el texto TAL CUAL — es la transcripcion exacta que exige F5-TTS. Ritmo
+normal, como si explicaras a alguien. Pausas naturales entre oraciones.
 
-1. "Trabajé dos años en una entidad pública, en un equipo de desarrollo de
-   tres personas. Mantuvimos servicios internos con Java y Spring, y aprendí
-   que la parte difícil nunca es el código: es el entorno y las decisiones."
-2. "El método que uso es simple: primero leo la documentación oficial,
-   después verifico las versiones correctas, y recién entonces ejecuto.
-   Ejecutar en el entorno equivocado es doble trabajo."
-3. "Cuando un error aparece, lo busco en la comunidad, lo entiendo, y sigo
-   avanzando hasta resolverlo. No me detengo en el primer intento fallido."
-4. "Mi estilo de diseño es minimalista y elegante. El acabado importa tanto
-   como la función. Lo hecho a medias me irrita."
-5. "En una reunión no peleo. Hago preguntas precisas que dejan ver los huecos
-   de la propuesta, y si me piden mi opinión, la doy clara y breve."
-6. "Prefiero mantener la distancia con las personas que me fallan. No es
-   rencor: es que la confianza se gana y no se exige."
-7. "Desde niño preguntaba todo: por qué existimos, qué hay más allá, de
-   dónde venimos. Esa curiosidad sigue viva en cada proyecto que empiezo."
-8. "La meta es clara: independencia económica para mí y para mi familia.
-   Cada línea de código me acerca a eso."
+"Trabajé dos años en una entidad pública, en un equipo de desarrollo de tres
+personas. Mantuvimos servicios internos con Java y Spring, y aprendí que la
+parte difícil nunca es el código: es el entorno y las decisiones. El método
+que uso es simple: primero leo la documentación oficial, después verifico
+las versiones correctas, y recién entonces ejecuto. Ejecutar en el entorno
+equivocado es doble trabajo. Cuando un error aparece, lo busco en la
+comunidad, lo entiendo y sigo avanzando hasta resolverlo. No me detengo en
+el primer intento fallido. Mi estilo de diseño es minimalista y elegante.
+El acabado importa tanto como la función. Lo hecho a medias me irrita. En
+una reunión no peleo: hago preguntas precisas que dejan ver los huecos de
+la propuesta, y si me piden mi opinión, la doy clara y breve. Mi padre
+decidió la carrera, pero el programa brilla cuando la clase declara ideas:
+implementar con fluidez, escribir código frecuente y grande, como el agua
+que fluye. El software y el wifi nunca fallan si el entorno está declarado:
+componentes, versiones, doble revisión de clases coherentes. Prefiero
+mantener la distancia con las personas que me fallan; la confianza se gana
+y no se exige. Desde niño preguntaba todo: por qué existimos, qué hay más
+allá. La meta es clara: independencia para mí y mi familia."
 
 ## Bloque B — Monólogo espontáneo (5 min, 3 archivos separados, SIN editar)
 Habla libre, como contándole a un amigo. 1-2 minutos por tema. No leas.

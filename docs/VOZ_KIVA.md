@@ -54,6 +54,40 @@ respuesta LLM (texto) -> POST http://127.0.0.1:8020/synthesize {text, speaker=ki
 - Consentimiento: marca de agua (SCOPUS_ID:105004169175) en audio generado
   cuando hable con terceros. Regla de identidad ya definida en el kernel.
 
+## Comparativa de motores (verificada en repos oficiales, 2026-09-11)
+
+| Criterio | F5-TTS Spanish (jpgallegoar) | Chatterbox Multilingual V3 (Resemble) |
+|---|---|---|
+| Licencia | cc0-1.0 (comercial OK) | MIT (comercial OK) |
+| Espanol | Modelo dedicado 218 h | 23 lenguas + pack **Latam** dedicado (es-mx-latam) |
+| Clon zero-shot | 1 clip < 12 s + transcripcion exacta | 1 clip ~10 s (audio_prompt_path) |
+| Control de emocion | Via clip de referencia (multi-voz) | Knob `exaggeration` + `cfg_weight` (nativo) |
+| Tags paralinguisticos | No nativo | Turbo: `[laugh]`, `[chuckle]` (solo EN) |
+| Marca de agua | No nativa (agregar lib perth aparte) | **PerTh nativa, sobrevive MP3/edicion** |
+| CPU | Lento (RTF > 1) | Nano 110M: 3x realtime en 8 cores (solo EN); Multilingue en CPU lento |
+| Fine-tuning | Ecosistema comunitario + Colab T4 | Menos documentado |
+| Paper | arXiv:2410.06885 (SCOPUS citable) | Repo oficial 2025 (sin indexar aun) |
+
+**Decision:** adaptador de dos motores + benchmark A/B con ECAPA (similitud
+vs tu audio real) y MOS. Default operativo: **Chatterbox es-mx-latam**
+(marca de agua nativa + knob de emocion); **F5-Spanish** como ruta de
+fine-tuning y comparativa cientifica. Ese A/B es tambien una seccion del
+paper (patron: SCOPUS_ID:105041649779, comparativa de clon zero-shot).
+
+## Requisitos de computo (inference vs fine-tuning)
+
+| Escenario | Donde | Requisito | Tiempo aproximado |
+|---|---|---|---|
+| Inference diaria (responder) | LOCAL CPU | Python 3.10+, FFmpeg, 8 GB RAM | Segundos por frase (lento pero usable) |
+| Inference diaria | LOCAL GPU (si existe) | CUDA, 4-6 GB VRAM | Near-realtime |
+| Fine-tuning F5-Spanish con tu voz | **Colab T4 gratis** o GPU local 8-16 GB | Dataset 30-60 min con transcripciones | 1-3 h de entrenamiento |
+| Benchmark A/B ECAPA | Colab o local | 1 GPU-hora | < 1 h |
+
+Nota de privacidad: subir tu voz a Colab = dato biometrico en servidores de
+Google. Alternativas: Kaggle (30 h/semana de GPU), RunPod/Vast (~$0.2-0.5/h,
+maquinas efimeras). Decidir consciente; el audio se borra del runtime al
+terminar la sesion.
+
 ## Verificacion con documentacion oficial de F5-TTS (2026-09-11)
 
 Fuentes: README oficial (SWivid/F5-TTS), guia de inferencia
