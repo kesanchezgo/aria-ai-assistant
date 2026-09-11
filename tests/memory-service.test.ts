@@ -71,6 +71,21 @@ test('memory service lists, invalidates and deletes inspector data', async () =>
   assert.equal(service.listProfile().length, 0)
 })
 
+test('service exposes forensic log and search for the decision ledger', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hocma-ledger-'))
+  const service = await MemoryService.create(path.join(dir, 'aria.db'))
+  const artifact = service.logForensic({
+    eventType: 'raw_log',
+    scope: 'personal',
+    sessionId: 'decision-ledger',
+    payload: '[decision-ledger] ORDEN: rehacer el panel. MI OPINION: conservarlo. JUSTIFICACION: a11y',
+  })
+  assert.equal(artifact.bytes > 0, true)
+  const found = service.searchForensic({ query: 'decision-ledger' })
+  assert.equal(found.results.length, 1)
+  assert.equal(found.results[0].integrity, 'verified')
+})
+
 test('judge prompt and answer parsing are deterministic', async () => {
   const { buildJudgePrompt, parseJudgeAnswer } = await import(
     '../src/aria-redesign/electron/memory/eval/judge'

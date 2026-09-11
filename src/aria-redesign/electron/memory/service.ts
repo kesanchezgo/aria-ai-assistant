@@ -7,7 +7,7 @@ import type { EmbeddingEngine } from './embeddings'
 import { HybridRetriever, RRF_K } from './retrieval'
 import type { MemoryScope, MemoryStatus, ScoredMemory } from './retrieval'
 import { MemoryTools } from './tools'
-import type { LoggedMemory } from './tools'
+import type { ForensicArtifact, ForensicSearchResult, LoggedMemory } from './tools'
 import { heuristicConsolidationCandidate } from './orchestrator'
 import { loadIdentityKernel } from './identity'
 
@@ -250,6 +250,15 @@ export class MemoryService {
       confidence: row.confidence,
       updatedAt: row.updated_at,
     }))
+  }
+
+  /** Decision-ledger primitive: immutable, SHA-256 + timestamped artifact. */
+  logForensic(raw: unknown): ForensicArtifact {
+    return this.tools.logForensicArtifact(raw)
+  }
+
+  searchForensic(raw: unknown): ForensicSearchResult {
+    return this.tools.searchForensicStore(raw)
   }
 
   /** Manual invalidation: the ledger is append-only, nothing is deleted. */

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Brain, RefreshCw, Search, Trash2, X } from 'lucide-react'
+import { Brain, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react'
 import { HUD_EASE } from '../motionTokens'
 import { useTheme } from '../ThemeContext'
 
-type InspectorTab = 'memorias' | 'hechos'
+type InspectorTab = 'memorias' | 'hechos' | 'decisiones'
 
 interface EpisodicRow {
   id: string
@@ -50,6 +50,11 @@ export const MemoryInspectorModal = ({ open, onClose }: { open: boolean; onClose
   const [profile, setProfile] = useState<ProfileRow[]>([])
   const [status, setStatus] = useState<EngineStatus | null>(null)
   const [loading, setLoading] = useState(false)
+  const [ledgerOrder, setLedgerOrder] = useState('')
+  const [ledgerOpinion, setLedgerOpinion] = useState('')
+  const [ledgerJustification, setLedgerJustification] = useState('')
+  const [ledgerSaving, setLedgerSaving] = useState(false)
+  const [ledgerMsg, setLedgerMsg] = useState('')
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -86,6 +91,45 @@ export const MemoryInspectorModal = ({ open, onClose }: { open: boolean; onClose
   const removePreference = async (keyName: string) => {
     await window.ariaDesktop?.memoryDeletePreference?.({ keyName })
     void refresh()
+  }
+
+  const registerDecision = async () => {
+    const order = ledgerOrder.trim()
+    const opinion = ledgerOpinion.trim()
+    const justification = ledgerJustification.trim()
+    if (!order || !opinion) {
+      setLedgerMsg('Falta la orden o tu opinion. La justificacion es tu armadura: complétala también.')
+      return
+    }
+    setLedgerSaving(true)
+    try {
+      const stamp = new Date().toISOString()
+      const log = await window.ariaDesktop?.memoryLog?.({
+        scope: 'personal',
+        author: 'user',
+        category: 'decision',
+        summary: `Orden ajena ejecutada: ${order}`,
+        rationale: `Mi opinion: ${opinion}. Justificacion: ${justification || 'pendiente de armar'}.`,
+      })
+      await window.ariaDesktop?.memoryForensicLog?.({
+        eventType: 'raw_log',
+        scope: 'personal',
+        sessionId: 'decision-ledger',
+        payload: `[decision-ledger ${stamp}]\nORDEN: ${order}\nMI OPINION: ${opinion}\nJUSTIFICACION: ${justification || 'pendiente'}\nEJECUTADA: si`,
+        metadata: { order, opinion, justification, stamp },
+      })
+      if (log?.ok) {
+        setLedgerMsg('Registrada con sello de tiempo y hash verifiable.')
+        setLedgerOrder('')
+        setLedgerOpinion('')
+        setLedgerJustification('')
+        void refresh()
+      } else {
+        setLedgerMsg(`No se pudo registrar: ${log?.error ?? 'sin respuesta'}`)
+      }
+    } finally {
+      setLedgerSaving(false)
+    }
   }
 
   return (
@@ -166,7 +210,7 @@ export const MemoryInspectorModal = ({ open, onClose }: { open: boolean; onClose
             </div>
 
             <div style={{ display: 'flex', gap: 8, padding: '10px 18px 0' }}>
-              {(['memorias', 'hechos'] as InspectorTab[]).map((candidate) => (
+              {(['memorias', 'hechos', 'decisiones'] as InspectorTab[]).map((candidate) => (
                 <button
                   key={candidate}
                   type="button"
@@ -337,6 +381,91 @@ export const MemoryInspectorModal = ({ open, onClose }: { open: boolean; onClose
               {tab === 'hechos' && !loading && profile.length === 0 && (
                 <div style={{ fontSize: 11, color: theme.textMuted, padding: 12 }}>Sin hechos permanentes todavia.</div>
               )}
+
+              {tab === 'decisiones' && (
+                <div
+                  style={{
+                    border: `1px solid ${theme.primaryDim}66`,
+                    borderRadius: 10,
+                    padding: 12,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ fontSize: 10, color: theme.textMuted, lineHeight: 1.5 }}>
+                    Alguien decidio sin pedirte opinion. Registra aqui: orden, tu postura y tu
+                    justificacion. KIVA sella esto con fecha y hash: acatar sin perder autoría.
+                  </div>
+                  <input
+                    value={ledgerOrder}
+                    onChange={(event) => setLedgerOrder(event.target.value)}
+                    placeholder="La orden: que decidieron, quien"
+                    style={{ background: 'transparent', border: `1px solid ${theme.primaryDim}`, borderRadius: 8, padding: '8px 10px', color: theme.textPrimary, fontSize: 12, outline: 'none' }}
+                  />
+                  <input
+                    value={ledgerOpinion}
+                    onChange={(event) => setLedgerOpinion(event.target.value)}
+                    placeholder="Mi opinion: que habria hecho yo"
+                    style={{ background: 'transparent', border: `1px solid ${theme.primaryDim}`, borderRadius: 8, padding: '8px 10px', color: theme.textPrimary, fontSize: 12, outline: 'none' }}
+                  />
+                  <input
+                    value={ledgerJustification}
+                    onChange={(event) => setLedgerJustification(event.target.value)}
+                    placeholder="Mi justificacion: por que mi opcion es mejor (tu armadura)"
+                    style={{ background: 'transparent', border: `1px solid ${theme.primaryDim}`, borderRadius: 8, padding: '8px 10px', color: theme.textPrimary, fontSize: 12, outline: 'none' }}
+                  />
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      onClick={() => void registerDecision()}
+                      disabled={ledgerSaving}
+                      className="orbitron"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        fontSize: 9,
+                        letterSpacing: 1.4,
+                        padding: '8px 14px',
+                        borderRadius: 8,
+                        cursor: ledgerSaving ? 'default' : 'pointer',
+                        border: `1px solid ${theme.primaryDim}`,
+                        color: theme.primary,
+                        background: `${theme.primary}14`,
+                        opacity: ledgerSaving ? 0.6 : 1,
+                      }}
+                    >
+                      <Plus size={12} />
+                      REGISTRAR
+                    </button>
+                    {ledgerMsg && <span style={{ fontSize: 10, color: theme.textMuted }}>{ledgerMsg}</span>}
+                  </div>
+                </div>
+              )}
+
+              {tab === 'decisiones' &&
+                !loading &&
+                episodic
+                  .filter((item) => item.category === 'decision')
+                  .map((item) => (
+                    <div
+                      key={item.id}
+                      style={{
+                        border: `1px solid ${theme.primaryDim}66`,
+                        borderRadius: 10,
+                        padding: '10px 12px',
+                      }}
+                    >
+                      <div style={{ fontSize: 9, color: theme.textMuted, marginBottom: 3 }}>
+                        {item.timestamp.slice(0, 10)} · decision
+                      </div>
+                      <div style={{ fontSize: 12, color: theme.textPrimary }}>{item.summary}</div>
+                      {item.rationale && (
+                        <div style={{ fontSize: 10.5, color: theme.textMuted, marginTop: 3, lineHeight: 1.45 }}>{item.rationale}</div>
+                      )}
+                    </div>
+                  ))}
             </div>
           </motion.div>
         </motion.div>

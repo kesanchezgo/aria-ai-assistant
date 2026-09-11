@@ -82,6 +82,10 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
     ipcRenderer.invoke('aria:memory-list', payload),
   memoryInvalidate: (payload: { id?: string }) =>
     ipcRenderer.invoke('aria:memory-invalidate', payload),
+  memoryForensicLog: (payload: Record<string, unknown>) =>
+    ipcRenderer.invoke('aria:memory-forensic-log', payload),
+  memoryForensicSearch: (payload: Record<string, unknown>) =>
+    ipcRenderer.invoke('aria:memory-forensic-search', payload),
   memoryDeletePreference: (payload: { keyName?: string }) =>
     ipcRenderer.invoke('aria:memory-delete-preference', payload),
 })

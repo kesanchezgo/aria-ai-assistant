@@ -55,6 +55,12 @@ export function registerMemoryIpc(ipcMain: IpcMain): void {
         return service.listEpisodic(payload?.query ?? null, payload?.limit ?? 50)
       }),
   )
+  ipcMain.handle('aria:memory-forensic-log', (_event, payload: Record<string, unknown>) =>
+    guard(async () => (await getMemoryService()).logForensic(payload)),
+  )
+  ipcMain.handle('aria:memory-forensic-search', (_event, payload: Record<string, unknown>) =>
+    guard(async () => (await getMemoryService()).searchForensic(payload)),
+  )
   ipcMain.handle('aria:memory-invalidate', (_event, payload: { id?: string }) =>
     guard(async () => {
       const service = await getMemoryService()

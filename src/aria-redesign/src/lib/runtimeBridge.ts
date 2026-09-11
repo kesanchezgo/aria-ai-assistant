@@ -254,6 +254,8 @@ interface AriaDesktopBridge {
   }) => Promise<MemoryIpcResult<Array<Record<string, unknown>>>>
   memoryInvalidate?: (payload: { id?: string }) => Promise<MemoryIpcResult<{ invalidated: boolean }>>
   memoryDeletePreference?: (payload: { keyName?: string }) => Promise<MemoryIpcResult<{ deleted: boolean }>>
+  memoryForensicLog?: (payload: Record<string, unknown>) => Promise<MemoryIpcResult<{ id: string; sha256: string; compressed: boolean; bytes: number }>>
+  memoryForensicSearch?: (payload: Record<string, unknown>) => Promise<MemoryIpcResult<{ results: unknown[] }>>
 }
 
 declare global {
