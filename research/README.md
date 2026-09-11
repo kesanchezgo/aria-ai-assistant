@@ -46,6 +46,29 @@ FFR forense (100 agujas, Levenshtein normalizado contra el payload original):
    causal 0.307 -> 0.533 (+73% relativo), superando al vector puro (0.473).
    Costo en overlap: -0.026 / -0.007. Peor caso global: 0.307 -> 0.533.
 
+### Baseline sin grafo causal (patron MemGPT: todo candidate, sin filtro de estado)
+
+| Sistema | Temporal top1 (MRR) | Causal top1 (MRR) |
+|---|---|---|
+| HOCMA hibrido (grafo causal) | **0.973 (0.983)** | **1.000 (1.000)** |
+| Sin grafo causal (noCausal) | 0.000 (0.483) | 0.047 (0.512) |
+
+Sin el filtro de estado del ledger, la recuperacion sirve la decision
+OBLETA entre las primeras posiciones (MRR ~0.5): el fallo clasico de
+"responder con el hecho viejo". El grafo causal (supersedes/invalidated)
+es la diferencia entre 0.000 y ~1.000 en TC-Acc de recuperacion.
+
+### Latencia de recuperacion (hibrido, local, 300 pares)
+
+p50 = 3 ms, p95 = 4 ms. La memoria no cuesta latencia perceptible.
+
+### Judge LLM end-to-end (TC-Acc de respuesta)
+
+Implementado y enchufable: `npm run membench -- --judge` con variables
+`ARIA_JUDGE_BASE_URL` / `ARIA_JUDGE_API_KEY` / `ARIA_JUDGE_MODEL`
+(OpenAI-compatible; p.ej. el puente local cuando este activo). Sin backend
+configurado el bench corre igual y reporta `judge.enabled: false`.
+
 ### Ablation del exponente de cobertura (coverage^alpha)
 
 | alpha | Paráf. temporal | Paráf. causal | Overlap temporal | Overlap causal |
@@ -73,6 +96,10 @@ Siguiente: pesos por IDF de termino y mezcla naive/adaptativa.
 - [x] Membench v1: overlap + paráfrasis + FFR forense + reportes JSON
 - [x] Fusión adaptativa (coverage-weighted RRF) implementada y validada
 - [x] Ablation del exponente de cobertura (alpha 0.5/1/2, ambos modos)
-- [ ] Pesos por IDF de término y mezcla naive/adaptativa
+- [x] Baseline noCausal (patron MemGPT): evidencia del grafo causal
+- [x] Latencias p50/p95 en el reporte
+- [x] Judge LLM enchufable (env vars, skip graceful)
+- [ ] Pesos por IDF de termino y mezcla naive/adaptativa
+- [ ] Corrida del judge con el puente vivo (requiere sesion capturada)
 - [ ] Judge LLM para TC-Acc/FFR end-to-end (F4)
 - [ ] Baselines externos (vanilla RAG, MemGPT-pattern) (F4)

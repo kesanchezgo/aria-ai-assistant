@@ -1,14 +1,47 @@
 {
   "seed": 1337,
   "paraphrase": false,
+  "coverageAlpha": 1,
   "totalCases": 500,
   "embedder": "Xenova/all-MiniLM-L6-v2",
-  "generatedAt": "2026-09-11T01:44:40.051Z",
+  "generatedAt": "2026-09-11T02:37:31.595Z",
   "notes": "Retrieval-layer evaluation. Episodic ground truth = superseding active memory. Forensic and profile classes are deterministic stores mirrored across systems. k=5, RRF k=60. forensicFfr = mean Forensic Fidelity Rate (1 - normalized Levenshtein) of recovered L3 payloads vs ground truth.",
   "forensicFfr": {
     "cases": 100,
     "mean": 1,
     "minimum": 1
+  },
+  "latencyMs": {
+    "lexical": {
+      "mean": 0.49333333333333335,
+      "p50": 0,
+      "p95": 1
+    },
+    "vector": {
+      "mean": 2.533333333333333,
+      "p50": 2,
+      "p95": 3
+    },
+    "hybrid": {
+      "mean": 3.19,
+      "p50": 3,
+      "p95": 4
+    },
+    "hybridAdaptive": {
+      "mean": 3.15,
+      "p50": 3,
+      "p95": 4
+    },
+    "noCausal": {
+      "mean": 3.13,
+      "p50": 3,
+      "p95": 4
+    }
+  },
+  "judge": {
+    "enabled": false,
+    "cases": 0,
+    "tcAcc": 0
   },
   "systems": {
     "lexical": {
@@ -101,6 +134,32 @@
         "top1": 0.9933333333333333,
         "hitAt5": 1,
         "mrr": 0.9966666666666667
+      },
+      "needle_haystack": {
+        "cases": 100,
+        "top1": 1,
+        "hitAt5": 1,
+        "mrr": 1
+      },
+      "abstract_profile": {
+        "cases": 100,
+        "top1": 1,
+        "hitAt5": 1,
+        "mrr": 1
+      }
+    },
+    "noCausal": {
+      "temporal_horizon": {
+        "cases": 150,
+        "top1": 0,
+        "hitAt5": 1,
+        "mrr": 0.48300000000000004
+      },
+      "causal_contradiction": {
+        "cases": 150,
+        "top1": 0.04666666666666667,
+        "hitAt5": 0.9933333333333333,
+        "mrr": 0.5122222222222222
       },
       "needle_haystack": {
         "cases": 100,

@@ -70,3 +70,20 @@ test('memory service lists, invalidates and deletes inspector data', async () =>
   assert.equal(deleted.deleted, true)
   assert.equal(service.listProfile().length, 0)
 })
+
+test('judge prompt and answer parsing are deterministic', async () => {
+  const { buildJudgePrompt, parseJudgeAnswer } = await import(
+    '../src/aria-redesign/electron/memory/eval/judge'
+  )
+  const candidates = [
+    { id: 'aaa', summary: 'Session cache uses Redis with 60s TTL' },
+    { id: 'bbb', summary: 'Session cache uses Valkey instead of Redis' },
+  ]
+  const prompt = buildJudgePrompt('which cache backend is current?', candidates)
+  assert.ok(prompt.includes('bbb'))
+  assert.ok(prompt.includes('Session cache uses Valkey instead of Redis'))
+  assert.equal(parseJudgeAnswer('bbb', candidates), 'bbb')
+  assert.equal(parseJudgeAnswer('The current one is [bbb].', candidates), 'bbb')
+  assert.equal(parseJudgeAnswer('candidate 2', candidates), 'bbb')
+  assert.equal(parseJudgeAnswer('I cannot decide', candidates), null)
+})

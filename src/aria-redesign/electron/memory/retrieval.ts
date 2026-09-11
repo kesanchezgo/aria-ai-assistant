@@ -27,6 +27,12 @@ export interface HybridSearchFilters {
   adaptive?: boolean
   /** Coverage exponent for adaptive fusion (default 1). */
   coverageAlpha?: number
+  /**
+   * Include superseded/deprecated memories as candidates. Used by the
+   * no-causal baseline (MemGPT-pattern) to measure how often retrieval
+   * surfaces a stale decision when the ledger is not filtered.
+   */
+  includeInactive?: boolean
 }
 
 export interface ScoredMemory {
@@ -158,7 +164,7 @@ export class HybridRetriever {
       FROM episodic_fts f
       JOIN episodic_memory em ON em.rowid = f.rowid
       WHERE episodic_fts MATCH ?
-        AND em.status = 'active'
+        AND (? IS NULL OR em.status = ?)
         AND (? IS NULL OR em.scope = ?)
         AND (? IS NULL OR em.project_id = ?)
         AND (? IS NULL OR em.timestamp >= ?)
@@ -169,9 +175,10 @@ export class HybridRetriever {
     const projectId = filters.projectId ?? null
     const from = filters.fromIso ?? null
     const to = filters.toIso ?? null
+    const status = filters.includeInactive ? null : 'active'
     const rows = this.db
       .prepare(sql)
-      .all(match, scope, scope, projectId, projectId, from, from, to, to, limit) as EpisodicRow[]
+      .all(match, status, status, scope, scope, projectId, projectId, from, from, to, to, limit) as EpisodicRow[]
     const queryTerms = queryTermsOf(query)
     const coverage = computeTermCoverage(queryTerms, rows)
     return { rows, coverage }
@@ -210,7 +217,8 @@ export class HybridRetriever {
       const memoryId = memoryIdByRowid.get(hit.vec_rowid)
       if (!memoryId) continue
       const row = rowById.get(memoryId)
-      if (!row || row.status !== 'active') continue
+      if (!row) continue
+      if (!filters.includeInactive && row.status !== 'active') continue
       if (filters.scope && row.scope !== filters.scope) continue
       if (filters.projectId && row.project_id !== filters.projectId) continue
       if (filters.fromIso && row.timestamp < filters.fromIso) continue
