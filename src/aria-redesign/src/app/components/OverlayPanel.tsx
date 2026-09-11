@@ -32,6 +32,7 @@ import {
   DEFAULT_AUDIO_RUNTIME_OPTIONS,
   DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
   loadRuntimeConfig,
+  probeRuntimeChat,
   setDesktopOverlayMousePassthrough,
   transcribeWaveBytes,
   transcribeWaveBytesWithBridge,
@@ -946,6 +947,21 @@ export default function OverlayPanel({
       )
       return true
     } catch {
+      // El indicador sigue al proveedor de chat ACTIVO: con OpenAiCompatible
+      // el puente puede estar muerto y el chat sano.
+      try {
+        const runtime = await loadRuntimeConfig()
+        if (runtime.chat.provider === 'OpenAiCompatible') {
+          const probe = await probeRuntimeChat()
+          setApiConnection(probe.ok ? 'online' : 'offline')
+          setApiStatusText(
+            probe.ok ? `Chat · ${runtime.chat.model}` : `Chat no disponible: ${probe.error ?? 'sin respuesta'}`,
+          )
+          return false
+        }
+      } catch {
+        // keep bridge status below
+      }
       setApiConnection('offline')
       setApiStatusText('Backend no disponible. Overlay en modo fallback.')
       return false

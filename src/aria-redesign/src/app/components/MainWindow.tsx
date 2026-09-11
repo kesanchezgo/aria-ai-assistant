@@ -53,6 +53,7 @@ import {
   DEFAULT_AUDIO_RUNTIME_OPTIONS,
   DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
   loadRuntimeConfig,
+  probeRuntimeChat,
   transcribeWaveBytes,
   transcribeWaveBytesWithBridge,
   type AudioRuntimeOptions,
@@ -1936,6 +1937,23 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       )
       return true
     } catch {
+      // El indicador debe reflejar el proveedor de chat ACTIVO: con
+      // OpenAiCompatible el puente puede estar muerto y el chat sano.
+      try {
+        const runtime = await loadRuntimeConfig()
+        if (runtime.chat.provider === 'OpenAiCompatible') {
+          const probe = await probeRuntimeChat()
+          setApiConnection(probe.ok ? 'online' : 'offline')
+          setApiStatusText(
+            probe.ok
+              ? `Chat · ${runtime.chat.model}`
+              : `Chat no disponible: ${probe.error ?? 'sin respuesta'}`,
+          )
+          return false
+        }
+      } catch {
+        // seguimos con el estado de puente abajo
+      }
       setApiConnection('offline')
       setApiStatusText('Backend no disponible. Fallback activo.')
       return false
@@ -1994,7 +2012,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
           words: prev.words + messageWords(finalText),
         }))
         setApiConnection('online')
-        setApiStatusText(`Zen · ${runtime.chat.model}`)
+        setApiStatusText(`Chat · ${runtime.chat.model}`)
         return
       }
       if (!apiClientRef.current || !sessionIdRef.current) {
