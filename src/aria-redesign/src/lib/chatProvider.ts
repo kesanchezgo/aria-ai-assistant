@@ -1,5 +1,6 @@
 import { modePersonalityProfile, type PromptMode } from './promptPolicy'
 import { sendOpenAiChatResponse, type ChatProvider } from './runtimeBridge'
+import { buildMemoryInstructions, consolidateTurn } from './memoryBridge'
 
 interface StoredTurn {
   role: 'user' | 'assistant'
@@ -97,11 +98,13 @@ export const sendWithOpenAiProvider = async (mode: PromptMode, prompt: string) =
     role: turn.role,
     content: [{ type: turn.role === 'assistant' ? 'output_text' : 'input_text', text: turn.content }],
   }))
-  const response = await sendOpenAiChatResponse(input, modeInstructions(mode))
+  const instructions = await buildMemoryInstructions(prompt, modeInstructions(mode))
+  const response = await sendOpenAiChatResponse(input, instructions)
   const text = extractText(response)
   if (!text) {
     throw new Error('Responses API devolvió texto vacío.')
   }
   writeHistory(provider, mode, [...pending, { role: 'assistant', content: text }])
+  void consolidateTurn(prompt, text)
   return text
 }

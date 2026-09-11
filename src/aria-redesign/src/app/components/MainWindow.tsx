@@ -81,6 +81,7 @@ import {
 import { playIncomingAiSound } from '../../lib/notificationSound'
 import { normalizeTranscript } from '../../lib/transcriptNormalizer'
 import { sendWithOpenAiProvider } from '../../lib/chatProvider'
+import { consolidateTurn, buildIdentityAboutUser } from '../../lib/memoryBridge'
 import ModePresetManagerModal from './ModePresetManagerModal'
 import SettingsPanel from './SettingsPanel'
 
@@ -1688,6 +1689,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       }
 
       try {
+        // La identidad KIVA viaja nativa en el slot about_user_message de la
+        // cuenta (canal real de custom instructions); falla en vacio.
+        const aboutUser = await buildIdentityAboutUser()
         await client.saveAccountPersonalization(activeSessionId, {
           personality_type_selection: profile.personalityType,
           personality_traits: {
@@ -1697,7 +1701,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
             emoji: profile.traits.emoji,
           },
           about_model_message: profile.aboutModel,
-          about_user_message: '',
+          about_user_message: aboutUser,
           enabled: true,
           traits_enabled: true,
         })
@@ -2129,6 +2133,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       } else if (finalText !== streamedText) {
         replaceMessageContent(streamMessageId, finalText)
       }
+
+      // El gemelo recuerda: consolidacion episodica del turno (puente).
+      void consolidateTurn(prompt, finalText)
 
       if (!response.text && payloadMeta.ok === false && payloadMeta.errorText) {
         console.warn(

@@ -60,6 +60,7 @@ import {
 import { playIncomingAiSound } from '../../lib/notificationSound'
 import { normalizeTranscript } from '../../lib/transcriptNormalizer'
 import { sendWithOpenAiProvider } from '../../lib/chatProvider'
+import { consolidateTurn } from '../../lib/memoryBridge'
 
 interface OverlayPanelProps {
   desktopBg: string
@@ -1139,6 +1140,9 @@ export default function OverlayPanel({
       } else if (finalText !== streamedText) {
         replaceMessageContent(streamMessageId, finalText)
       }
+
+      // El gemelo recuerda: consolidacion episodica del turno (puente).
+      void consolidateTurn(prompt, finalText)
 
       if (!response.text && payloadMeta.ok === false && payloadMeta.errorText) {
         console.warn(

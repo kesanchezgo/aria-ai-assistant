@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
     transcription?: Record<string, unknown>
     overlay?: Record<string, unknown>
     sessionHealth?: Record<string, unknown>
+    memory?: Record<string, unknown>
   }) => ipcRenderer.invoke('aria:save-runtime-config', payload),
   listChatModels: (payload?: Record<string, unknown>) =>
     ipcRenderer.invoke('aria:chat-list-models', payload),
@@ -65,4 +66,16 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
     ipcRenderer.invoke('aria:transcribe-audio', waveBytes),
   transcribeAudioWithBridge: (waveBytes: Uint8Array, sessionId: string) =>
     ipcRenderer.invoke('aria:transcribe-audio-bridge', waveBytes, sessionId),
+  memoryStatus: () => ipcRenderer.invoke('aria:memory-status'),
+  memoryContext: (payload: { query?: string; limit?: number }) =>
+    ipcRenderer.invoke('aria:memory-context', payload),
+  memorySearch: (payload: { query?: string; limit?: number }) =>
+    ipcRenderer.invoke('aria:memory-search', payload),
+  memoryLog: (payload: Record<string, unknown>) =>
+    ipcRenderer.invoke('aria:memory-log', payload),
+  memoryPreference: (payload: Record<string, unknown>) =>
+    ipcRenderer.invoke('aria:memory-preference', payload),
+  memoryConsolidate: (payload: { prompt?: string; reply?: string }) =>
+    ipcRenderer.invoke('aria:memory-consolidate', payload),
+  memoryIdentity: () => ipcRenderer.invoke('aria:memory-identity'),
 })

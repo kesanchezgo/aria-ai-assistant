@@ -1,0 +1,24 @@
+/* Runs the HOCMA test suite under Electron-as-Node so that the native
+ * better-sqlite3 binary (built for the Electron ABI) loads correctly. */
+const { spawnSync } = require('node:child_process')
+const path = require('node:path')
+
+const ariaRedesignDir = path.join(__dirname, '..', 'src', 'aria-redesign')
+const electronPackage = require(path.join(ariaRedesignDir, 'node_modules', 'electron'))
+
+const result = spawnSync(
+  electronPackage,
+  [
+    '--import',
+    'tsx',
+    '--test',
+    path.join(__dirname, '..', 'tests', 'memory-engine.test.ts'),
+    path.join(__dirname, '..', 'tests', 'memory-service.test.ts'),
+  ],
+  {
+  cwd: ariaRedesignDir,
+  env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+  stdio: 'inherit',
+})
+
+process.exit(result.status === null ? 1 : result.status)

@@ -116,6 +116,41 @@ export interface ChatRuntimeUpdatePayload extends Partial<Omit<ChatRuntimeOption
   apiKeyAction?: 'keep' | 'replace' | 'delete'
 }
 
+export interface MemoryFact {
+  category: string
+  keyName: string
+  factValue: string
+  confidence: number
+}
+
+export interface MemoryScoredItem {
+  id: string
+  timestamp: string
+  scope: string
+  category: string
+  summary: string
+  rationale?: string | null
+  score: number
+}
+
+export interface MemoryContextPayload {
+  kernel: string
+  facts: MemoryFact[]
+  memories: MemoryScoredItem[]
+}
+
+export interface IdentityContextPayload {
+  kernel: string
+  facts: MemoryFact[]
+  commitments: Array<{ id: string; timestamp: string; summary: string }>
+}
+
+export interface MemoryIpcResult<T> {
+  ok: boolean
+  data?: T
+  error?: string
+}
+
 export interface RuntimeConfigUpdatePayload {
   api?: Partial<ApiRuntimeConfig>
   chat?: ChatRuntimeUpdatePayload
@@ -123,6 +158,7 @@ export interface RuntimeConfigUpdatePayload {
   transcription?: Partial<TranscriptionRuntimeOptions>
   overlay?: Partial<OverlayRuntimeOptions>
   sessionHealth?: Partial<SessionHealthRuntimeOptions>
+  memory?: { enabled?: boolean }
 }
 
 export interface RuntimeConfigSaveResult {
@@ -163,6 +199,7 @@ interface RuntimeBridgePayload {
   transcription?: Partial<TranscriptionRuntimeOptions>
   overlay?: Partial<OverlayRuntimeOptions>
   sessionHealth?: Partial<SessionHealthRuntimeOptions>
+  memory?: { enabled?: boolean }
   settingsPath?: string
 }
 
@@ -203,12 +240,27 @@ interface AriaDesktopBridge {
   probeTranscription?: (
     payload?: { transcription?: Partial<TranscriptionRuntimeOptions> },
   ) => Promise<RuntimeTranscriptionProbeResult>
+  memoryStatus?: () => Promise<MemoryIpcResult<{ dbPath: string; modelId: string; dimensions: number; onnx: boolean; episodicActive: number; profileFacts: number; forensicArtifacts: number }>>
+  memoryContext?: (payload: { query?: string; limit?: number }) => Promise<MemoryIpcResult<MemoryContextPayload>>
+  memorySearch?: (payload: { query?: string; limit?: number }) => Promise<MemoryIpcResult<MemoryScoredItem[]>>
+  memoryLog?: (payload: Record<string, unknown>) => Promise<MemoryIpcResult<{ id: string }>>
+  memoryPreference?: (payload: Record<string, unknown>) => Promise<MemoryIpcResult<{ id: string; keyName: string }>>
+  memoryConsolidate?: (payload: { prompt?: string; reply?: string }) => Promise<MemoryIpcResult<{ logged: boolean }>>
+  memoryIdentity?: () => Promise<MemoryIpcResult<IdentityContextPayload>>
 }
 
 declare global {
   interface Window {
     ariaDesktop?: AriaDesktopBridge
   }
+}
+
+export interface MemoryRuntimeOptions {
+  enabled: boolean
+}
+
+export const DEFAULT_MEMORY_RUNTIME_OPTIONS: MemoryRuntimeOptions = {
+  enabled: true,
 }
 
 export interface RuntimeConfigResult {
@@ -218,6 +270,7 @@ export interface RuntimeConfigResult {
   transcription: TranscriptionRuntimeOptions
   overlay: OverlayRuntimeOptions
   sessionHealth: SessionHealthRuntimeOptions
+  memory: MemoryRuntimeOptions
   settingsPath?: string
 }
 
@@ -240,6 +293,7 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfigResult> => {
       transcription: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
       overlay: DEFAULT_OVERLAY_RUNTIME_OPTIONS,
       sessionHealth: DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS,
+      memory: DEFAULT_MEMORY_RUNTIME_OPTIONS,
     }
   }
 
@@ -256,6 +310,7 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfigResult> => {
       transcription: normalizeTranscriptionRuntimeOptions(payload.transcription),
       overlay: normalizeOverlayRuntimeOptions(payload.overlay),
       sessionHealth: normalizeSessionHealthRuntimeOptions(payload.sessionHealth),
+      memory: { enabled: payload.memory?.enabled !== false },
       settingsPath: payload.settingsPath,
     }
   } catch {
@@ -269,6 +324,7 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfigResult> => {
       transcription: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
       overlay: DEFAULT_OVERLAY_RUNTIME_OPTIONS,
       sessionHealth: DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS,
+      memory: DEFAULT_MEMORY_RUNTIME_OPTIONS,
     }
   }
 }

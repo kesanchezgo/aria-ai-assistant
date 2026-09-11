@@ -68,6 +68,7 @@ interface SettingsState {
   chatApiKey: string
   chatHasApiKey: boolean
   chatApiKeyAction: 'keep' | 'replace' | 'delete'
+  memoryEnabled: boolean
   sttEnabled: boolean
   sttEngine: string
   sttWhisperExePath: string
@@ -123,6 +124,7 @@ const DEFAULTS: SettingsState = {
   chatApiKey: '',
   chatHasApiKey: false,
   chatApiKeyAction: 'keep',
+  memoryEnabled: true,
   sttEnabled: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.enabled,
   sttEngine: ENGINE_OPTIONS[0],
   sttWhisperExePath: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.whisperExecutablePath,
@@ -243,6 +245,9 @@ const formToRuntimePayload = (form: SettingsState): RuntimeConfigUpdatePayload =
       apiKey: form.chatApiKey || undefined,
       apiKeyAction: form.chatApiKeyAction,
     },
+    memory: {
+      enabled: form.memoryEnabled,
+    },
     audio: {
       silenceToCloseMs: toInteger(form.audioSilenceToCloseMs, DEFAULT_AUDIO_RUNTIME_OPTIONS.silenceToCloseMs, 250, 20_000),
       maxTurnSeconds: toInteger(form.audioMaxTurnSeconds, DEFAULT_AUDIO_RUNTIME_OPTIONS.maxTurnSeconds, 4, 120),
@@ -317,6 +322,7 @@ const runtimeToForm = (runtime: RuntimeConfigResult): SettingsState => {
     chatApiKey: '',
     chatHasApiKey: runtime.chat.hasApiKey,
     chatApiKeyAction: 'keep',
+    memoryEnabled: runtime.memory.enabled,
     sttEnabled: runtime.transcription.enabled,
     sttEngine: toEngineLabel(runtime.transcription.engine),
     sttWhisperExePath: runtime.transcription.whisperExecutablePath,
@@ -864,6 +870,15 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
               <div className="grid grid-cols-1 gap-y-3 md:grid-cols-[180px_1fr] md:gap-x-8">
                 <LabelCell label="Proveedor" />
                 <SelectField value={form.chatProvider} onChange={(value) => updateField('chatProvider', value)} options={['BridgeSession', 'OpenAiCompatible']} />
+
+                <LabelCell label="Memoria cognitiva" />
+                <div>
+                  <CheckRow
+                    checked={form.memoryEnabled}
+                    label="Habilitar memoria (KIVA recuerda)"
+                    onToggle={() => updateField('memoryEnabled', !form.memoryEnabled)}
+                  />
+                </div>
 
                 <LabelCell label="Base URL" />
                 <TextField value={form.chatBaseUrl} onChange={(value) => updateField('chatBaseUrl', value)} />

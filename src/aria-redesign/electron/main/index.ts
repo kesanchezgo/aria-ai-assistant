@@ -6,6 +6,8 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, desktopCapturer, ipcMain, safeStorage, screen, session } from 'electron'
 import { normalizeTranscript } from '../../src/lib/transcriptNormalizer'
+import { registerMemoryIpc } from '../memory/ipc'
+import { getMemoryService } from '../memory/service'
 
 interface AppSettings {
   Api?: {
@@ -33,6 +35,9 @@ interface AppSettings {
     Endpoint?: string
     Model?: string
     TimeoutSeconds?: number
+  }
+  Memory?: {
+    Enabled?: boolean
   }
   Transcription?: {
     Enabled?: boolean
@@ -135,6 +140,7 @@ interface RuntimeConfigUpdatePayload {
   transcription?: TranscriptionRuntimeUpdatePayload
   overlay?: OverlayRuntimeUpdatePayload
   sessionHealth?: SessionHealthRuntimeUpdatePayload
+  memory?: { enabled?: boolean }
 }
 
 interface RuntimeConfigSaveResult {
@@ -485,6 +491,9 @@ const buildRuntimeConfig = (settings: AppSettings | null) => {
       timeoutSeconds: Math.max(5, Number(chat?.TimeoutSeconds) || 60),
       hasApiKey: false,
     },
+    memory: {
+      enabled: settings?.Memory?.Enabled !== false,
+    },
     transcription: {
       enabled: transcription?.Enabled,
       engine: transcription?.Engine,
@@ -731,6 +740,14 @@ const applyRuntimeUpdateToSettings = (
       TimeoutSeconds: readInteger(payload.chat.timeoutSeconds, readInteger(currentChat.TimeoutSeconds, 60, 5, 240), 5, 240),
     }
     delete (nextSettings.Chat as Record<string, unknown>).ApiKey
+  }
+
+  if (payload.memory) {
+    const currentMemory = asObject(rawSettings.Memory)
+    nextSettings.Memory = {
+      ...currentMemory,
+      Enabled: readBoolean(payload.memory.enabled, readBoolean(currentMemory.Enabled, true)),
+    }
   }
 
   if (payload.audio) {
@@ -1692,6 +1709,17 @@ app.whenReady().then(async () => {
   } catch {
     // Si no se puede fijar handler, fallback al picker nativo del SO.
   }
+
+  registerMemoryIpc(ipcMain)
+
+  // Prewarm: DB + modelo ONNX en background para latencia cero en el primer turno.
+  void getMemoryService()
+    .then((service) => {
+      service.status()
+    })
+    .catch(() => {
+      // La memoria degrada a vacio; nunca bloquea el arranque.
+    })
 
   ipcMain.handle('aria:get-runtime-config', async () => {
     const { settingsPath, settings } = await loadSettings()
