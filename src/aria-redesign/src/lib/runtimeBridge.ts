@@ -247,6 +247,13 @@ interface AriaDesktopBridge {
   memoryPreference?: (payload: Record<string, unknown>) => Promise<MemoryIpcResult<{ id: string; keyName: string }>>
   memoryConsolidate?: (payload: { prompt?: string; reply?: string }) => Promise<MemoryIpcResult<{ logged: boolean }>>
   memoryIdentity?: () => Promise<MemoryIpcResult<IdentityContextPayload>>
+  memoryList?: (payload: {
+    kind?: 'episodic' | 'profile'
+    query?: string
+    limit?: number
+  }) => Promise<MemoryIpcResult<Array<Record<string, unknown>>>>
+  memoryInvalidate?: (payload: { id?: string }) => Promise<MemoryIpcResult<{ invalidated: boolean }>>
+  memoryDeletePreference?: (payload: { keyName?: string }) => Promise<MemoryIpcResult<{ deleted: boolean }>>
 }
 
 declare global {

@@ -45,4 +45,26 @@ export function registerMemoryIpc(ipcMain: IpcMain): void {
       return service.consolidate(payload?.prompt ?? '', payload?.reply ?? '')
     }),
   )
+
+  ipcMain.handle(
+    'aria:memory-list',
+    (_event, payload: { kind?: string; query?: string; limit?: number }) =>
+      guard(async () => {
+        const service = await getMemoryService()
+        if (payload?.kind === 'profile') return service.listProfile(payload.limit ?? 100)
+        return service.listEpisodic(payload?.query ?? null, payload?.limit ?? 50)
+      }),
+  )
+  ipcMain.handle('aria:memory-invalidate', (_event, payload: { id?: string }) =>
+    guard(async () => {
+      const service = await getMemoryService()
+      return service.invalidateEpisodic(payload?.id ?? '')
+    }),
+  )
+  ipcMain.handle('aria:memory-delete-preference', (_event, payload: { keyName?: string }) =>
+    guard(async () => {
+      const service = await getMemoryService()
+      return service.deleteProfile(payload?.keyName ?? '')
+    }),
+  )
 }

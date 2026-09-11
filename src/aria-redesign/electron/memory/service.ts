@@ -5,13 +5,13 @@ import type { SqliteDb } from './db'
 import { createDefaultEmbedder } from './embeddings'
 import type { EmbeddingEngine } from './embeddings'
 import { HybridRetriever, RRF_K } from './retrieval'
-import type { MemoryScope, ScoredMemory } from './retrieval'
+import type { MemoryScope, MemoryStatus, ScoredMemory } from './retrieval'
 import { MemoryTools } from './tools'
 import type { LoggedMemory } from './tools'
 import { heuristicConsolidationCandidate } from './orchestrator'
 import { loadIdentityKernel } from './identity'
 
-export interface MemoryStatus {
+export interface MemoryEngineStatus {
   dbPath: string
   modelId: string
   dimensions: number
@@ -38,6 +38,25 @@ export interface IdentityContext {
   kernel: string
   facts: MemoryFact[]
   commitments: Array<{ id: string; timestamp: string; summary: string }>
+}
+
+export interface EpisodicListItem {
+  id: string
+  timestamp: string
+  scope: MemoryScope
+  projectId: string | null
+  sessionId: string | null
+  author: string
+  category: string
+  summary: string
+  rationale: string | null
+  status: MemoryStatus
+}
+
+export interface ProfileListItem extends MemoryFact {
+  id: string
+  keyName: string
+  updatedAt: string
 }
 
 interface ProfileFactRow {
@@ -85,7 +104,7 @@ export class MemoryService {
     return new MemoryService(db, embedder, retriever, resolvedPath)
   }
 
-  status(): MemoryStatus {
+  status(): MemoryEngineStatus {
     const count = (sql: string): number =>
       Number((this.db.prepare(sql).get() as { total: number }).total)
     return {
@@ -170,6 +189,80 @@ export class MemoryService {
 
   preference(raw: unknown): { id: string; keyName: string } {
     return this.tools.updateUserPreference(raw)
+  }
+
+  /** Recent episodic memories (any status) or retrieval hits when a query is given. */
+  async listEpisodic(query: string | null, limit = 50): Promise<EpisodicListItem[]> {
+    if (query && query.trim().length > 0) {
+      const results = await this.retriever.search(query, { limit })
+      return results.map((memory) => ({
+        id: memory.id,
+        timestamp: memory.timestamp,
+        scope: memory.scope,
+        projectId: memory.projectId,
+        sessionId: memory.sessionId,
+        author: memory.author,
+        category: memory.category,
+        summary: memory.summary,
+        rationale: memory.rationale,
+        status: memory.status,
+      }))
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT id, timestamp, scope, project_id, session_id, author, category, summary, rationale, status
+         FROM episodic_memory ORDER BY timestamp DESC LIMIT ?`,
+      )
+      .all(limit) as Array<Record<string, unknown>>
+    return rows.map((row) => ({
+      id: String(row['id']),
+      timestamp: String(row['timestamp']),
+      scope: row['scope'] as unknown as EpisodicListItem['scope'],
+      projectId: (row['project_id'] as string | null) ?? null,
+      sessionId: (row['session_id'] as string | null) ?? null,
+      author: String(row['author']),
+      category: String(row['category']),
+      summary: String(row['summary']),
+      rationale: (row['rationale'] as string | null) ?? null,
+      status: row['status'] as unknown as EpisodicListItem['status'],
+    }))
+  }
+
+  listProfile(limit = 100): ProfileListItem[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, category, key_name, fact_value, confidence, updated_at
+         FROM user_core_profile ORDER BY updated_at DESC LIMIT ?`,
+      )
+      .all(limit) as Array<{
+      id: string
+      category: string
+      key_name: string
+      fact_value: string
+      confidence: number
+      updated_at: string
+    }>
+    return rows.map((row) => ({
+      id: row.id,
+      category: row.category,
+      keyName: row.key_name,
+      factValue: row.fact_value,
+      confidence: row.confidence,
+      updatedAt: row.updated_at,
+    }))
+  }
+
+  /** Manual invalidation: the ledger is append-only, nothing is deleted. */
+  invalidateEpisodic(id: string): { invalidated: boolean } {
+    const result = this.db
+      .prepare(`UPDATE episodic_memory SET status = 'deprecated' WHERE id = ? AND status = 'active'`)
+      .run(id)
+    return { invalidated: result.changes > 0 }
+  }
+
+  deleteProfile(keyName: string): { deleted: boolean } {
+    const result = this.db.prepare('DELETE FROM user_core_profile WHERE key_name = ?').run(keyName)
+    return { deleted: result.changes > 0 }
   }
 
   async consolidate(prompt: string, reply: string): Promise<{ logged: boolean; memory?: LoggedMemory }> {

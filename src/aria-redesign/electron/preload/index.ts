@@ -78,4 +78,10 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
   memoryConsolidate: (payload: { prompt?: string; reply?: string }) =>
     ipcRenderer.invoke('aria:memory-consolidate', payload),
   memoryIdentity: () => ipcRenderer.invoke('aria:memory-identity'),
+  memoryList: (payload: { kind?: string; query?: string; limit?: number }) =>
+    ipcRenderer.invoke('aria:memory-list', payload),
+  memoryInvalidate: (payload: { id?: string }) =>
+    ipcRenderer.invoke('aria:memory-invalidate', payload),
+  memoryDeletePreference: (payload: { keyName?: string }) =>
+    ipcRenderer.invoke('aria:memory-delete-preference', payload),
 })

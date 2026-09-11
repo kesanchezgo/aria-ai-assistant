@@ -15,6 +15,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react'
 import { HUD_EASE } from '../motionTokens'
 import { useTheme } from '../ThemeContext'
+import { MemoryInspectorModal } from './MemoryInspectorModal'
 import { APP_THEMES, DEFAULT_THEME_ID, type AppTheme } from '../themes'
 import {
   DEFAULT_AUDIO_RUNTIME_OPTIONS,
@@ -517,6 +518,7 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
   const [probeMessage, setProbeMessage] = useState('')
   const [chatModels, setChatModels] = useState<Array<{ id: string; free: boolean }>>([])
   const [chatProbeState, setChatProbeState] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle')
+  const [memoryInspectorOpen, setMemoryInspectorOpen] = useState(false)
   const [chatProbeMessage, setChatProbeMessage] = useState('')
   const [modelsLoading, setModelsLoading] = useState(false)
   const [sttProbeState, setSttProbeState] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle')
@@ -878,6 +880,24 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
                     label="Habilitar memoria (KIVA recuerda)"
                     onToggle={() => updateField('memoryEnabled', !form.memoryEnabled)}
                   />
+                  <button
+                    type="button"
+                    onClick={() => setMemoryInspectorOpen(true)}
+                    className="orbitron"
+                    style={{
+                      marginTop: 8,
+                      fontSize: 9,
+                      letterSpacing: 1.4,
+                      padding: '7px 12px',
+                      borderRadius: 8,
+                      cursor: 'pointer',
+                      border: `1px solid ${theme.primaryDim}`,
+                      color: theme.primary,
+                      background: 'transparent',
+                    }}
+                  >
+                    INSPECCIONAR MEMORIA
+                  </button>
                 </div>
 
                 <LabelCell label="Base URL" />
@@ -1268,6 +1288,7 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
           </footer>
         </motion.div>
       </motion.div>
+      <MemoryInspectorModal open={memoryInspectorOpen} onClose={() => setMemoryInspectorOpen(false)} />
     </AnimatePresence>
   )
 }

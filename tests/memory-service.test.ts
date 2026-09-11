@@ -41,3 +41,32 @@ test('memory service assembles context, consolidates turns and reports status', 
   const none = await service.consolidate('hola', 'qué tal')
   assert.equal(none.logged, false)
 })
+
+test('memory service lists, invalidates and deletes inspector data', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hocma-inspector-'))
+  const service = await MemoryService.create(path.join(dir, 'aria.db'))
+  const logged = await service.log({ scope: 'personal', category: 'event', summary: 'Dentist appointment on Friday' })
+  service.preference({ category: 'health', keyName: 'dentist', factValue: 'Dra. Ramos' })
+
+  const recent = await service.listEpisodic(null, 50)
+  assert.equal(recent.length, 1)
+  assert.equal(recent[0].summary, 'Dentist appointment on Friday')
+  assert.equal(recent[0].projectId, null)
+
+  const searched = await service.listEpisodic('dentist appointment', 5)
+  assert.equal(searched.length, 1)
+
+  const invalidated = service.invalidateEpisodic(logged.id)
+  assert.equal(invalidated.invalidated, true)
+  const after = await service.listEpisodic(null, 50)
+  assert.equal(after[0].status, 'deprecated')
+  const searchAfter = await service.listEpisodic('dentist appointment', 5)
+  assert.equal(searchAfter.length, 0, 'deprecated memories must not surface in retrieval')
+
+  const facts = service.listProfile()
+  assert.equal(facts.length, 1)
+  assert.equal(facts[0].keyName, 'dentist')
+  const deleted = service.deleteProfile('dentist')
+  assert.equal(deleted.deleted, true)
+  assert.equal(service.listProfile().length, 0)
+})
