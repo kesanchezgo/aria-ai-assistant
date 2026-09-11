@@ -54,6 +54,38 @@ respuesta LLM (texto) -> POST http://127.0.0.1:8020/synthesize {text, speaker=ki
 - Consentimiento: marca de agua (SCOPUS_ID:105004169175) en audio generado
   cuando hable con terceros. Regla de identidad ya definida en el kernel.
 
+## Verificacion con documentacion oficial de F5-TTS (2026-09-11)
+
+Fuentes: README oficial (SWivid/F5-TTS), guia de inferencia
+(src/f5_tts/infer/README.md) y SHARED.md (checkpoints comunitarios).
+
+1. **MODELO EN ESPANOL CON LICENCIA COMERCIAL: existe.**
+   `jpgallegoar/F5-Spanish` (SCOPUS-check: repo oficial comunitario),
+   entrenado con VoxPopuli + Crowdsourced + TEDx, 218 horas, licencia
+   **cc0-1.0** (dominio publico). Resuelve el problema de licencia del
+   modelo base (F5TTS_v1_Base es cc-by-nc-4.0 por los datos Emilia: solo
+   uso personal). KIVA usa el modelo espanol CC0: comercial OK.
+2. **Requisitos oficiales del audio de referencia (lo que corrige mi guion):**
+   - Referencia < 12 s (audio largo se recorta automaticamente a ~12 s).
+   - ~1 s de silencio al final del clip (si no, corta a mitad de palabra).
+   - `ref_text` = transcripcion EXACTA del clip (si va vacio, un ASR
+     transcribe solo, gastando mas memoria).
+   - Multi-voz oficial: varios clips de referencia = varias voces/estilos
+     (config [voices.main], [voices.calmo], [voices.irritado]...). Nuestra
+     biblioteca de emociones es soporte nativo, no truco.
+   - 30 s maximo por generacion (prompt + salida incluidos); textos largos se
+     trocean automaticamente.
+   - FFmpeg obligatorio (salida en blanco = ffmpeg sin instalar).
+   - Python 3.10+; inferencia funciona en CPU (los benchmarks de GPU son para
+     produccion a escala).
+3. **Reglas de pre-procesamiento de texto (las aplica el servicio, no el
+   usuario):**
+   - Numeros a palabras antes de sintetizar.
+   - Mayusculas en forma K.F.C. se deletrean letra por letra.
+   - Puntos/comas/espacios explicitos para controlar pausas.
+   - Espacio despues del punto final de oracion (chunking).
+   - Semilla (seed) reproducible disponible.
+
 ## Decisiones del dueno (2026-09-11)
 
 - **Engine elegido: F5-TTS** (lo mejor y mas reciente, MIT). OpenVoice v2 queda

@@ -56,3 +56,28 @@ Habla libre, como contándole a un amigo. 1-2 minutos por tema. No leas.
 Crea la carpeta `voz_kiva/` en la raíz del proyecto y deja los 8 archivos
 WAV ahí. La carpeta está excluida del repositorio: tu voz es dato biométrico
 y no se commitea. Avisame cuando estén y conecto el motor.
+
+
+---
+
+## v2 — que pasa DESPUES de grabar (verificado con docs oficiales F5-TTS)
+
+Tu grabacion de 12-15 min es el POZO. De ahi se curan los clips de referencia
+(cada uno < 12 s, con ~1 s de silencio final y transcripcion exacta):
+
+| Clip | Fuente | Uso |
+|---|---|---|
+| ref_neutral | 01_lectura (parr. 1 o 2) | Voz default del sistema |
+| ref_calmo | 05_calmo_profesional | Modo Interview / formal |
+| ref_irritado | 06_irritado | Respuestas tecnicas severas |
+| ref_riendo | 07_riendo | Respuestas con humor |
+| ref_formal | 08_formal_extraño | Terceros (registro seco) |
+| ref_espontaneo | 02_dia (mejor segmento) | Conversacion casual |
+
+Tarea tuya extra para que las transcripciones sean exactas: en el Bloque A
+lee el texto TAL CUAL (es fijo, ya tengo la transcripcion). Los bloques B y C
+los transcribo yo con Whisper y vos los verificas.
+
+El resto del pozo alimenta el fine-tuning del modelo espanol si el zero-shot
+no alcanza la similitud objetivo (ECAPA > 0.80 contra tu audio real), y el
+corpus estilometrico de la Sesion 4.

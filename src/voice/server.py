@@ -20,22 +20,38 @@ DEFAULT_REF_TEXT_FILE = os.environ.get(
     "KIVA_VOICE_REF_TEXT", str(HOME / "voz_kiva" / "ref_10s.txt")
 )
 
+# Spanish community checkpoint, cc0-1.0 (commercial-safe). See docs/VOZ_KIVA.md
+# and F5-TTS SHARED.md: jpgallegoar/F5-Spanish, 218 h (VoxPopuli + TEDx + crowd).
+SPANISH_REPO = os.environ.get("KIVA_VOICE_HF_REPO", "jpgallegoar/F5-Spanish")
+SPANISH_CKPT = os.environ.get("KIVA_VOICE_CKPT_FILE", "model_159600.safetensors")
+SPANISH_VOCAB = os.environ.get("KIVA_VOICE_VOCAB_FILE", "vocab.txt")
+MODEL_TYPE = os.environ.get("KIVA_VOICE_MODEL_TYPE", "F5TTS_Base")
+
 app = FastAPI(title="KIVA Voice", version="0.1.0")
 _engine = None
 
 
 def get_engine():
-    """Lazy-load F5-TTS so the service starts fast even before weights exist."""
+    """Lazy-load F5-TTS with the Spanish cc0 checkpoint (downloaded once)."""
     global _engine
     if _engine is None:
         try:
             from f5_tts.api import F5TTS
+            from huggingface_hub import hf_hub_download
         except ImportError as error:
             raise HTTPException(
                 status_code=503,
                 detail="F5-TTS no instalado: pip install -r src/voice/requirements-voice.txt",
             ) from error
-        _engine = F5TTS()
+        try:
+            ckpt_file = hf_hub_download(SPANISH_REPO, SPANISH_CKPT)
+            vocab_file = hf_hub_download(SPANISH_REPO, SPANISH_VOCAB)
+        except Exception as error:
+            raise HTTPException(
+                status_code=503,
+                detail=f"No se pudo descargar el modelo espanol ({SPANISH_REPO}): {error}",
+            ) from error
+        _engine = F5TTS(model_type=MODEL_TYPE, ckpt_file=ckpt_file, vocab_file=vocab_file)
     return _engine
 
 
