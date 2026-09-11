@@ -1,0 +1,7 @@
+# Heavy: instala solo cuando exista la grabacion de referencia.
+# torch (~2 GB) llega como dependencia de f5-tts.
+fastapi
+uvicorn[standard]
+soundfile
+numpy
+f5-tts

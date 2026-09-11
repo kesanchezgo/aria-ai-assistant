@@ -54,3 +54,6 @@ CLAUDE.md
 Thumbs.db
 # Personal profiling transcripts (privacy)
 docs/perfil/
+
+# Voz biometrica de Kiva (nunca commitear)
+voz_kiva/

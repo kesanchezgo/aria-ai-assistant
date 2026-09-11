@@ -54,6 +54,34 @@ respuesta LLM (texto) -> POST http://127.0.0.1:8020/synthesize {text, speaker=ki
 - Consentimiento: marca de agua (SCOPUS_ID:105004169175) en audio generado
   cuando hable con terceros. Regla de identidad ya definida en el kernel.
 
+## Decisiones del dueno (2026-09-11)
+
+- **Engine elegido: F5-TTS** (lo mejor y mas reciente, MIT). OpenVoice v2 queda
+  como fallback si la CPU no da abasto con F5.
+- **Modelo de interaccion propuesto (para sentir que hablas con una persona,
+  sirviendo a cualquier modo: entrevista, ingles, general):**
+  1. Toggle "Voz KIVA" persistente (overlay + panel). Por defecto OFF
+     (privacidad en cuartos compartidos); al encender, ciclo completo:
+     hablas (STT) -> KIVA responde en texto Y lee en voz alta con tu clon.
+  2. Push-to-talk con el boton "Iniciar escucha" que ya existe (no
+     conversacion abierta que te espia).
+  3. Boton de altavoz por burbuja para releer cualquier respuesta.
+  4. Boton detener para cortar el audio a mitad de frase (barge-in).
+  5. En modo Interview, el entrevistador pregunta EN VOZ: simulacro real.
+- **Aclaracion de marca de agua (pregunta del dueno):** NO es sobre tono ni
+  confianza. Es una senal inaudible incrustada en el audio generado que
+  permite DEMOSTRAR que esa voz es sintetica y no la grabacion real de Kiva.
+  Sirve si un tercero usa el clon para enganar a alguien haciendose pasar
+  por Kiva. La respuesta a desconocidos la define el kernel (presentarse
+  como gemelo cognitivo), eso es discurso, no watermark. Dos cosas distintas,
+  ambas recomendadas.
+- **Servicio andamio instalado:** src/voice/server.py (FastAPI en
+  127.0.0.1:8020, endpoint /synthesize, carga diferida de F5-TTS,
+  referencias en ~/voz_kiva/). Pesado (torch ~2 GB): se instala cuando la
+  grabacion exista.
+- **Guion completo:** docs/GUION_GRABACION.md (8 archivos WAV: 1 lectura
+  5 min, 3 espontaneos 5 min, 4 emociones 3 min).
+
 ## Roadmap
 
 - [ ] Entrevista de identidad respondida (docs/ENTREVISTA_KIVA.md)
