@@ -253,7 +253,7 @@ function AppChrome() {
             />
             {!compactChrome ? (
               <span className="orbitron text-[10px] tracking-[0.2em]" style={{ color: theme.textVGhost }}>
-                ARIA v2.1
+                KIVA v2.1
               </span>
             ) : null}
           </div>

@@ -506,7 +506,7 @@ function FloatingBubble({
               textShadow: '0 1px 2px #000000',
             }}
           >
-            {isAi ? 'ARIA' : 'AUDIO'}
+            {isAi ? 'KIVA' : 'AUDIO'}
           </span>
           <span className="mono ml-auto text-[8px]" style={{ color: 'var(--aria-text-vghost)' }}>
             {msg.time}
@@ -1102,7 +1102,7 @@ export default function OverlayPanel({
       ])
 
       if (boundConversationId) {
-        bindConversationIdToMode(boundConversationId, client, activeSessionId)
+        bindConversationIdToMode(boundConversationId, client, activeSessionId, overlayMode)
 
         if (boundConversationId !== conversationIdRef.current) {
           conversationIdRef.current = boundConversationId
@@ -1729,7 +1729,7 @@ export default function OverlayPanel({
                     <Zap size={10} className="text-white" />
                   </motion.span>
                   <span className="orbitron text-[9px] tracking-[0.2em]" style={{ color: theme.textPrimary }}>
-                    ARIA
+                    KIVA
                   </span>
                   {isListening ? <span className="h-1 w-1 rounded-full" style={{ backgroundColor: theme.success }} /> : null}
                 </div>
@@ -2084,7 +2084,7 @@ export default function OverlayPanel({
                       <Zap size={14} style={{ color: theme.primary }} />
                     </motion.div>
                     <p className="orbitron text-[8px] tracking-[0.2em]" style={{ color: theme.textVGhost }}>
-                      ARIA en espera
+                      KIVA en espera
                     </p>
                     <p className="orbitron text-[8px] tracking-[0.2em]" style={{ color: `${theme.primary}40` }}>
                       Presiona Escuchar
@@ -2151,11 +2151,11 @@ export default function OverlayPanel({
                   <input
                     value={textInput}
                     onChange={(event) => setTextInput(event.target.value)}
-                    placeholder="Escribe a ARIA..."
+                    placeholder="Escribe a KIVA..."
                     className="mono min-w-0 flex-1 bg-transparent px-2 py-1.5 text-[10px] outline-none"
                     style={{ color: theme.textPrimary }}
                     autoComplete="off"
-                    aria-label="Mensaje para ARIA"
+                    aria-label="Mensaje para KIVA"
                   />
                   <button
                     type="submit"
@@ -2204,7 +2204,7 @@ export default function OverlayPanel({
               <Zap size={10} className="text-white" />
             </motion.span>
             <span className="orbitron text-[9px] tracking-[0.2em]" style={{ color: theme.textPrimary }}>
-              ARIA
+              KIVA
             </span>
             {isListening ? <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: theme.success }} /> : null}
             <span className="mono rounded-full border px-2 py-[2px] text-[8px]" style={{ borderColor: `${theme.primary}25`, color: theme.primary }}>

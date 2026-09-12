@@ -102,7 +102,13 @@ const resolveDynamicIdentifier = (
   return ''
 }
 
-const PENDING_KEY = 'aria-mode-conversation-pending-v1'
+// B2: el pendiente es por (sesion, modo), no global. Migracion suave: la key
+// legacy se reclama una vez si ningun slot por-modo la tiene.
+const PENDING_PREFIX = 'aria-mode-conversation-pending-v1'
+const PENDING_LEGACY_KEY = 'aria-mode-conversation-pending-v1'
+
+const pendingKeyFor = (sessionId: string, mode: PromptMode) =>
+  `${PENDING_PREFIX}:${sessionId.trim()}:${mode}`
 const PENDING_MAX_AGE_MS = 10 * 60 * 1000
 
 /**
@@ -116,6 +122,23 @@ interface PendingBind {
   at: number
 }
 
+const readPendingSlot = (key: string): PendingBind | null => {
+  if (typeof window === 'undefined') {
+    return null
+  }
+
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (!raw) {
+      return null
+    }
+
+    return JSON.parse(raw) as PendingBind
+  } catch {
+    return null
+  }
+}
+
 const setPendingBind = (sessionId: string, mode: PromptMode) => {
   if (typeof window === 'undefined') {
     return
@@ -123,36 +146,39 @@ const setPendingBind = (sessionId: string, mode: PromptMode) => {
 
   try {
     const payload: PendingBind = { mode, sessionId, at: Date.now() }
-    window.localStorage.setItem(PENDING_KEY, JSON.stringify(payload))
+    window.localStorage.setItem(pendingKeyFor(sessionId, mode), JSON.stringify(payload))
   } catch {
     // Ignorar.
   }
 }
 
-const takePendingBind = (sessionId: string): PromptMode | null => {
+// Solo consume el pendiente si pertenece EXACTAMENTE al modo pedido.
+// No toca otros slots: el dueno de cada pendiente lo reclama en su propio
+// turno (sin reescritura de `at`, sin extension de TTL).
+const takePendingBind = (sessionId: string, mode: PromptMode): PendingClaim | null => {
   if (typeof window === 'undefined') {
     return null
   }
 
   try {
-    const raw = window.localStorage.getItem(PENDING_KEY)
-    if (!raw) {
+    const parsed = readPendingSlot(pendingKeyFor(sessionId, mode))
+    if (
+      !parsed ||
+      parsed.mode !== mode ||
+      parsed.sessionId !== sessionId ||
+      typeof parsed.at !== 'number' ||
+      Date.now() - parsed.at > PENDING_MAX_AGE_MS
+    ) {
       return null
     }
 
-    const parsed = JSON.parse(raw) as PendingBind
-    window.localStorage.removeItem(PENDING_KEY)
-
-    if (!parsed?.mode || parsed.sessionId !== sessionId || typeof parsed.at !== 'number') {
-      return null
+    try {
+      window.localStorage.removeItem(pendingKeyFor(sessionId, mode))
+    } catch {
+      // Ignorar.
     }
 
-    // Un pendiente viejo significa que el bindeo nunca ocurrio: no confiar.
-    if (Date.now() - parsed.at > PENDING_MAX_AGE_MS) {
-      return null
-    }
-
-    return parsed.mode
+    return { mode }
   } catch {
     return null
   }
@@ -217,6 +243,7 @@ export const bindConversationIdToMode = (
   conversationId: string,
   client?: AriaApiClient,
   sessionId?: string,
+  expectedMode?: PromptMode,
 ): PromptMode | null => {
   const cleaned = conversationId?.trim() ?? ''
   if (!cleaned) {
@@ -227,19 +254,89 @@ export const bindConversationIdToMode = (
     return null
   }
 
-  const mode = takePendingBind(sessionId)
-  if (!mode) {
+  // B2/B3: solo se reclama el pendiente del modo esperado (el que disparo
+  // el turno). Sin expectedMode, el mas reciente — legacy para llamadas
+  // viejas. Nunca se reescribe otro slot ni se extiende su TTL.
+  const owner: PendingClaim | null = expectedMode
+    ? takePendingBind(sessionId, expectedMode)
+    : scanPendingForSession(sessionId)
+
+  if (!owner) {
     return null
   }
 
+  const mode: PromptMode = owner.mode
+
   // Si otro modo ya tenia ese id, no duplicar: el chat es el mismo.
-  setStoredModeConversation(sessionId, mode, cleaned)
+  const conflict = findModeWithConversationId(sessionId, cleaned)
+  if (!conflict || conflict === mode) {
+    setStoredModeConversation(sessionId, mode, cleaned)
+  }
 
   if (client && sessionId) {
     void renameModeConversation(client, sessionId, mode, cleaned)
   }
 
   return mode
+}
+
+interface PendingClaim {
+  mode: PromptMode
+}
+
+/** Escanea los slots por-modo (y el legacy) buscando el pendiente mas reciente. */
+const scanPendingForSession = (sessionId: string): PendingClaim | null => {
+  if (typeof window === 'undefined') {
+    return null
+  }
+
+  const MODES: PromptMode[] = ['interview', 'english', 'meeting', 'code', 'debug', 'writing', 'general']
+  let bestMode: PromptMode | null = null
+  let bestAt = -1
+  let bestKey: string | null = null
+
+  const consider = (key: string) => {
+    const parsed = readPendingSlot(key)
+    if (parsed && parsed.sessionId === sessionId && typeof parsed.at === 'number' && parsed.mode) {
+      if (Date.now() - parsed.at <= PENDING_MAX_AGE_MS && parsed.at >= bestAt) {
+        bestAt = parsed.at
+        bestMode = parsed.mode
+        bestKey = key
+      }
+    }
+  }
+
+  for (const mode of MODES) {
+    consider(pendingKeyFor(sessionId, mode))
+  }
+  consider(PENDING_LEGACY_KEY)
+
+  if (!bestMode || !bestKey) {
+    return null
+  }
+
+  try {
+    window.localStorage.removeItem(bestKey)
+  } catch {
+    // Ignorar.
+  }
+
+  return { mode: bestMode }
+}
+
+/** Devuelve el modo (distinto) que ya tiene asociado ese conversation_id. */
+const findModeWithConversationId = (sessionId: string, conversationId: string): PromptMode | null => {
+  const map = readMap()
+  for (const [key, id] of Object.entries(map)) {
+    if (id === conversationId) {
+      const separator = key.lastIndexOf(':')
+      if (separator >= 0 && key.slice(0, separator) === sessionId.trim()) {
+        return key.slice(separator + 1) as PromptMode
+      }
+    }
+  }
+
+  return null
 }
 
 /** Olvida el chat asociado a un modo (sin borrarlo remoto). */

@@ -105,7 +105,10 @@ export const buildIdentityAboutUser = async (): Promise<string> => {
           .join('\n')}`,
       )
     }
-    return sections.join('\n\n').slice(0, 2_500)
+    // B1: slice SUBE a 5_000 para que el kernel de ~3.9k entre con hechos y
+    // compromisos; la normalizacion del puente no trunca (verificado). En
+    // modo API key no se aplica este path (no hay POST de personalizacion).
+    return sections.join('\n\n').slice(0, 5_000)
   } catch {
     return ''
   }

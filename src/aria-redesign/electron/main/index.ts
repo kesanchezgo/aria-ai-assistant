@@ -1640,7 +1640,7 @@ const createWindow = async () => {
     maximizable: true,
     fullscreenable: true,
     backgroundColor: '#05080f',
-    title: 'ARIA v2.1',
+    title: 'KIVA v2.1',
     autoHideMenuBar: true,
     webPreferences: {
       preload: preloadEntry,

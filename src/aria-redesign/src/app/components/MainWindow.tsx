@@ -1226,7 +1226,7 @@ function MsgBubble({
           {isAi ? <Zap size={9} style={{ color: accent }} /> : <Volume2 size={9} style={{ color: accent }} />}
         </span>
         <span className="orbitron text-[7px] tracking-[0.2em]" style={{ color: accent }}>
-          {isAi ? 'ARIA' : 'AUDIO IN'}
+          {isAi ? 'KIVA' : 'AUDIO IN'}
         </span>
         <span className="mono ml-auto text-[7px]" style={{ color: 'var(--aria-text-vghost)' }}>
           {msg.time}
@@ -1691,8 +1691,13 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
       try {
         // La identidad KIVA viaja nativa en el slot about_user_message de la
-        // cuenta (canal real de custom instructions); falla en vacio.
+        // cuenta (canal real de custom instructions). B4: si la identidad
+        // llega vacia (memoria off o kernel ausente), NO sincronizar para
+        // no pisar el kernel previo en la cuenta.
         const aboutUser = await buildIdentityAboutUser()
+        if (!aboutUser.trim()) {
+          return
+        }
         await client.saveAccountPersonalization(activeSessionId, {
           personality_type_selection: profile.personalityType,
           personality_traits: {
@@ -2093,6 +2098,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
           boundConversationId,
           client,
           activeSessionId,
+          activeMode as import('../../lib/promptPolicy').PromptMode,
         )
 
         if (boundConversationId !== conversationIdRef.current) {
@@ -2563,7 +2569,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
   const exportConversation = (format: 'JSON' | 'CSV' | 'TXT') => {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-    const baseName = `aria-conversation-${stamp}`
+    const baseName = `kiva-conversation-${stamp}`
 
     if (format === 'JSON') {
       const payload = {
@@ -2831,7 +2837,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
           <div className="min-w-0 leading-tight">
             <div className="flex items-center gap-1">
               <span className="orbitron text-sm tracking-[0.2em]" style={{ color: theme.textPrimary }}>
-                ARIA
+                KIVA
               </span>
               <span
                 className="mono rounded-md border px-1 py-[1px] text-[7px]"

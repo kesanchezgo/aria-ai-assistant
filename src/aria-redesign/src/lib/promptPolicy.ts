@@ -34,7 +34,7 @@ export const modeChatTitle = (mode: PromptMode): string => {
     writing: 'Escritura',
     general: 'General',
   }
-  return `[ARIA] ${labels[mode] ?? 'General'}`
+  return `[KIVA] ${labels[mode] ?? 'General'}`
 }
 
 const PROMPT_PREFIXES: Record<PromptMode, string[]> = {

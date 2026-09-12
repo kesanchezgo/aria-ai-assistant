@@ -505,7 +505,7 @@ export default function ModePresetManagerModal({
                 </h2>
               </div>
               <p className="text-[11px]" style={{ color: theme.textGhost }}>
-                Crea presets de personalidad y vinculos a modos de ARIA.
+                Crea presets de personalidad y vinculos a modos de KIVA.
               </p>
             </div>
 
@@ -623,7 +623,7 @@ export default function ModePresetManagerModal({
                         Selecciona o crea un modo
                       </p>
                       <p className="mt-2 max-w-[322px] text-[13px] leading-[18px]" style={{ color: theme.textGhost }}>
-                        Los modos definen el contexto y comportamiento de ARIA.
+                        Los modos definen el contexto y comportamiento de KIVA.
                       </p>
                       <button
                         type="button"
@@ -936,7 +936,7 @@ export default function ModePresetManagerModal({
                             ) : null}
                           </div>
                           <p className="mt-2 text-[9px]" style={{ color: theme.textVGhost }}>
-                            Opcional. Al vincular un preset, ARIA ajustara su personalidad cada vez que actives este modo.
+                            Opcional. Al vincular un preset, KIVA ajustara su personalidad cada vez que actives este modo.
                           </p>
                         </div>
                       </div>
@@ -1015,7 +1015,7 @@ export default function ModePresetManagerModal({
                         Selecciona o crea un preset
                       </p>
                       <p className="mt-2 max-w-[322px] text-[13px] leading-[18px]" style={{ color: theme.textGhost }}>
-                        Los presets definen la personalidad de ARIA.
+                        Los presets definen la personalidad de KIVA.
                       </p>
                       <button
                         type="button"
@@ -1140,7 +1140,7 @@ export default function ModePresetManagerModal({
                             </div>
                             <div className="space-y-1">
                               <label className="orbitron text-[9px] tracking-[0.16em]" style={{ color: theme.textVGhost }}>
-                                Instrucciones para ARIA
+                                Instrucciones para KIVA
                               </label>
                               <textarea
                                 rows={3}
