@@ -34,7 +34,7 @@ DEFAULT_REF_TEXT_FILE = os.environ.get(
 # Spanish community checkpoint, cc0-1.0 (commercial-safe). See docs/VOZ_KIVA.md
 # and F5-TTS SHARED.md: jpgallegoar/F5-Spanish, 218 h (VoxPopuli + TEDx + crowd).
 SPANISH_REPO = os.environ.get("KIVA_VOICE_HF_REPO", "jpgallegoar/F5-Spanish")
-SPANISH_CKPT = os.environ.get("KIVA_VOICE_CKPT_FILE", "model_159600.safetensors")
+SPANISH_CKPT = os.environ.get("KIVA_VOICE_CKPT_FILE", "model_1250000.safetensors")
 SPANISH_VOCAB = os.environ.get("KIVA_VOICE_VOCAB_FILE", "vocab.txt")
 MODEL_TYPE = os.environ.get("KIVA_VOICE_MODEL_TYPE", "F5TTS_Base")
 
@@ -124,9 +124,24 @@ def get_f5_engine() -> Any:
             detail=f"No se pudo descargar el modelo espanol ({SPANISH_REPO}): {error}",
         ) from error
     _ENGINE_CACHE["f5_spanish"] = F5TTS(
-        model_type=MODEL_TYPE, ckpt_file=ckpt_file, vocab_file=vocab_file
+        model=MODEL_TYPE, ckpt_file=ckpt_file, vocab_file=vocab_file
     )
     return _ENGINE_CACHE["f5_spanish"]
+
+
+def get_f5_v1_engine() -> Any:
+    """Lazy-load stock F5TTS v1 Base (benchmark reference)."""
+    if "f5_v1" in _ENGINE_CACHE:
+        return _ENGINE_CACHE["f5_v1"]
+    try:
+        from f5_tts.api import F5TTS
+    except ImportError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="F5-TTS no instalado: pip install -r src/voice/requirements-voice.txt",
+        ) from error
+    _ENGINE_CACHE["f5_v1"] = F5TTS(model="F5TTS_v1_Base", device="cpu")
+    return _ENGINE_CACHE["f5_v1"]
 
 
 def get_chatterbox_engine() -> Any:
@@ -222,7 +237,7 @@ def _maybe_apply_perth_watermark(samples: Any, sample_rate: int) -> tuple[Any, b
 
 class SynthesizeRequest(BaseModel):
     text: str = Field(min_length=1, max_length=3000)
-    engine: Literal["f5_spanish", "chatterbox_latam"] = "f5_spanish"
+    engine: Literal["f5_spanish", "chatterbox_latam", "f5_v1"] = "f5_spanish"
     ref_audio: Optional[str] = None
     ref_text: Optional[str] = None
     style: Optional[str] = "neutral"
@@ -247,6 +262,11 @@ def health() -> dict[str, Any]:
                 "available": _module_available("chatterbox"),
                 "language": CHATTERBOX_LANGUAGE,
                 "license": "MIT",
+            },
+            "f5_v1": {
+                "available": _module_available("f5_tts"),
+                "checkpoint": "SWivid/F5-TTS/F5TTS_v1_Base",
+                "license": "cc-by-nc-4.0 (referencia de benchmark, no comercial)",
             },
         },
         "ffmpeg": _ffmpeg_available(),
@@ -279,8 +299,8 @@ def synthesize(request: SynthesizeRequest) -> Response:
         ) from error
 
     try:
-        if request.engine == "f5_spanish":
-            engine = get_f5_engine()
+        if request.engine in ("f5_spanish", "f5_v1"):
+            engine = get_f5_engine() if request.engine == "f5_spanish" else get_f5_v1_engine()
             if not ref_text:
                 raise HTTPException(
                     status_code=400,

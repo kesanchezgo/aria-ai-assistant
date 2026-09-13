@@ -47,8 +47,12 @@ Speaker-Similarity Verification.*
   Applications, Information Processing and Management.
 
 ## Estado actual
-- Servidor dual de voz implementado y contrato validado sin GPU.
+- Servidor triple-engine de voz implementado y contrato validado sin GPU.
+- Benchmark A/B ECAPA real con clips del dueño (2026-09-13): f5-v1-base/es
+  0.6258, chatterbox-v3/es 0.4661, f5-es-cc0 0.4026. Ganador operativo:
+  F5 v1 como referencia de calidad; decisión comercial pendiente entre
+  F5-Spanish CC0 y Chatterbox Latam MIT.
 - `docs/research/refs.bib` actualizado con 15 referencias verificadas hoy.
 - Plan redactado en este archivo.
-- Falta: instalar motores pesados, benchmark ECAPA, redactar A1 y preparar
-  paquete reproducible.
+- Falta: integración del interruptor de voz en Electron, redactar A1 y
+  preparar paquete reproducible.
