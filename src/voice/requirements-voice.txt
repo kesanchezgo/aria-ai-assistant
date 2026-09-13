@@ -1,7 +1,15 @@
-# Heavy: instala solo cuando exista la grabacion de referencia.
-# torch (~2 GB) llega como dependencia de f5-tts.
+# Base del servicio: instalacion liviana, siempre segura.
 fastapi
 uvicorn[standard]
 soundfile
 numpy
-f5-tts
+pydantic
+# Motores TTS (pesados, ~2 GB con torch). Instalar solo cuando exista la
+# grabacion de referencia:
+#   pip install f5-tts huggingface_hub num2words
+#   pip install chatterbox-tts perth  # perth es opcional (watermark F5)
+# f5-tts
+# huggingface_hub
+# num2words
+# chatterbox-tts
+# perth

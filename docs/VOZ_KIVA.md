@@ -153,8 +153,10 @@ Fuentes: README oficial (SWivid/F5-TTS), guia de inferencia
 
 ## Decisiones del dueno (2026-09-11)
 
-- **Engine elegido: F5-TTS** (lo mejor y mas reciente, MIT). OpenVoice v2 queda
-  como fallback si la CPU no da abasto con F5.
+- **Engines implementados (benchmark A/B pendiente con tus clips):**
+  F5-TTS Spanish CC0 (calidad zero-shot + fine-tuning) y Chatterbox
+  es-mx-latam MIT (watermark PerTh nativo + knob de emocion). El servicio
+  expone ambos por `engine` y reporta marca de agua en headers.
 - **Modelo de interaccion propuesto (para sentir que hablas con una persona,
   sirviendo a cualquier modo: entrevista, ingles, general):**
   1. Toggle "Voz KIVA" persistente (overlay + panel). Por defecto OFF
@@ -172,18 +174,20 @@ Fuentes: README oficial (SWivid/F5-TTS), guia de inferencia
   por Kiva. La respuesta a desconocidos la define el kernel (presentarse
   como gemelo cognitivo), eso es discurso, no watermark. Dos cosas distintas,
   ambas recomendadas.
-- **Servicio andamio instalado:** src/voice/server.py (FastAPI en
+- **Servicio dual-engine instalado:** src/voice/server.py (FastAPI en
   127.0.0.1:8020, endpoint /synthesize, carga diferida de F5-TTS,
   referencias en ~/voz_kiva/). Pesado (torch ~2 GB): se instala cuando la
-  grabacion exista.
+  grabacion exista. Verificado por tests: /health 200, 400 texto vacio,
+  404 ref ausente, 503 motor ausente con mensaje de instalacion, 422 texto
+  largo. No requiere GPU ni modelos descargados para validar el contrato.
 - **Guion completo:** docs/GUION_GRABACION.md (8 archivos WAV: 1 lectura
   5 min, 3 espontaneos 5 min, 4 emociones 3 min).
 
 ## Roadmap
 
 - [ ] Entrevista de identidad respondida (docs/ENTREVISTA_KIVA.md)
-- [ ] Grabacion segun protocolo (tuya, 15 min)
-- [ ] `src/voice/` servicio + OpenVoice v2 + prueba de similitud ECAPA
+- [ ] Grabacion segun protocolo completa (tuya): recibidos 9 WAV / 13.2 min; curar `ref/*.WAV` < 12 s + transcripts exactos
+- [ ] `src/voice/` servicio dual-engine + prueba de similitud ECAPA
 - [ ] Integracion Electron (toggle + reproduccion overlay)
 - [ ] Seccion "voice twin" en paper + benchmark de voz (SIM-O, UTMOS)
 - [ ] Upgrade F5-TTS (calidad maxima)
