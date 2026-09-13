@@ -189,8 +189,9 @@ Fuentes: README oficial (SWivid/F5-TTS), guia de inferencia
 - [x] Grabacion segun protocolo completa (tuya): recibidos 9 WAV / 13.2 min; `ref/*.WAV` curados + transcripts Whisper small
 - [x] `src/voice/` servicio triple-engine (F5-Spanish CC0, Chatterbox Latam MIT, F5 v1 referencia)
 - [x] Benchmark A/B ECAPA con tus clips (2026-09-13): f5-v1-base/es 0.6258 > chatterbox-v3/es 0.4661 > f5-es-cc0 0.4026
-- [ ] Integracion Electron del interruptor de voz (toggle + reproduccion overlay)
+- [x] Integracion Electron de voz: IPC `aria:voice-probe` + `aria:voice-synthesize`, seccion Voz en Configuracion (motor, ref, estilo, watermark, probe), reproduccion automatica en MainWindow con falla silenciosa
 - [ ] Seccion "voice twin" en paper con estos numeros (SIM-O, RTF, watermark)
-- [ ] Integracion Electron (toggle + reproduccion overlay)
+- [ ] Releer por burbuja + boton detener (barge-in) en MainWindow/Overlay
 - [ ] Seccion "voice twin" en paper + benchmark de voz (SIM-O, UTMOS)
+- [x] Benchmark A/B ECAPA con tus clips (2026-09-13): f5-v1-base/es 0.6258 > chatterbox-v3/es 0.4661 > f5-es-cc0 0.4026
 - [ ] Upgrade F5-TTS (calidad maxima)

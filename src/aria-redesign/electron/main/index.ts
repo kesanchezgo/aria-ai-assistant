@@ -31,6 +31,19 @@ interface AppSettings {
     MinTurnDurationMs?: number
     TargetSource?: string
   }
+  Voice?: {
+    Enabled?: boolean
+    Engine?: string
+    ServiceBaseUrl?: string
+    RefAudio?: string
+    RefText?: string
+    Style?: string
+    Speed?: number
+    NfeStep?: number
+    Exaggeration?: number
+    Watermark?: boolean
+    TimeoutSeconds?: number
+  }
   Chat?: {
     Provider?: string
     BaseUrl?: string
@@ -93,6 +106,34 @@ interface AudioRuntimeUpdatePayload {
   targetSource?: 'SystemLoopback' | 'Microphone'
 }
 
+interface VoiceRuntimeUpdatePayload {
+  enabled?: boolean
+  engine?: 'F5' | 'Chatterbox'
+  serviceBaseUrl?: string
+  refAudio?: string
+  refText?: string
+  style?: string
+  speed?: number
+  nfeStep?: number
+  exaggeration?: number
+  watermark?: boolean
+  timeoutSeconds?: number
+}
+
+interface VoiceRuntimeOptions {
+  enabled: boolean
+  engine: 'F5' | 'Chatterbox'
+  serviceBaseUrl: string
+  refAudio: string
+  refText: string
+  style: string
+  speed: number
+  nfeStep: number
+  exaggeration: number
+  watermark: boolean
+  timeoutSeconds: number
+}
+
 interface OverlayRuntimeUpdatePayload {
   opacity?: number
   messageFontSize?: number
@@ -143,6 +184,7 @@ interface RuntimeConfigUpdatePayload {
   overlay?: OverlayRuntimeUpdatePayload
   sessionHealth?: SessionHealthRuntimeUpdatePayload
   memory?: { enabled?: boolean }
+  voice?: VoiceRuntimeUpdatePayload
 }
 
 interface RuntimeConfigSaveResult {
@@ -190,6 +232,20 @@ interface TranscriptionRuntimeOptions {
   model: string
   language: string
   prompt: string
+  timeoutSeconds: number
+}
+
+interface VoiceRuntimeOptions {
+  enabled: boolean
+  engine: 'F5' | 'Chatterbox'
+  serviceBaseUrl: string
+  refAudio: string
+  refText: string
+  style: string
+  speed: number
+  nfeStep: number
+  exaggeration: number
+  watermark: boolean
   timeoutSeconds: number
 }
 
@@ -485,6 +541,7 @@ const buildRuntimeConfig = (settings: AppSettings | null) => {
       minTurnDurationMs: audio?.MinTurnDurationMs,
       targetSource: audio?.TargetSource,
     },
+    voice: normalizeVoiceOptions(settings),
     chat: {
       provider: chat?.Provider === 'OpenAiCompatible' ? 'OpenAiCompatible' : 'BridgeSession',
       baseUrl: ensureTrailingSlash((chat?.BaseUrl || DEFAULT_CHAT_BASE_URL).trim()),
@@ -528,6 +585,201 @@ const buildRuntimeConfig = (settings: AppSettings | null) => {
   }
 }
 
+const normalizeVoiceServiceBaseUrl = (value: unknown, fallback: string) => {
+  const text = typeof value === 'string' ? value.trim().replace(/\/$/, '') : ''
+  return text || fallback
+}
+
+const normalizeVoiceText = (value: unknown): string => {
+  if (typeof value !== 'string') {
+    return ''
+  }
+
+  const cleaned = value.replace(/\s+/g, ' ').trim()
+  return cleaned.slice(0, 3000)
+}
+
+const normalizeVoiceOptions = (
+  settings: AppSettings | null,
+): VoiceRuntimeOptions => {
+  const section = settings?.Voice
+  const rawEngine = String(section?.Engine || '').toLowerCase()
+  return {
+    enabled: section?.Enabled ?? false,
+    engine: rawEngine === 'chatterbox' ? 'Chatterbox' : 'F5',
+    serviceBaseUrl: normalizeVoiceServiceBaseUrl(section?.ServiceBaseUrl, DEFAULT_VOICE_BASE_URL),
+    refAudio: readString(section?.RefAudio, DEFAULT_VOICE_REF_AUDIO, true),
+    refText: readString(section?.RefText, DEFAULT_VOICE_REF_TEXT, true),
+    style: readString(section?.Style, 'neutral', true) || 'neutral',
+    speed: readNumber(section?.Speed, 1.0, 0.5, 1.5),
+    nfeStep: readInteger(section?.NfeStep, 24, 4, 64),
+    exaggeration: readNumber(section?.Exaggeration, 0.5, 0, 1),
+    watermark: readBoolean(section?.Watermark, true),
+    timeoutSeconds: readInteger(section?.TimeoutSeconds, 120, 10, 600),
+  }
+}
+
+const buildVoiceRefPathCandidates = (value: string): string[] => {
+  const trimmed = value.trim()
+  if (!trimmed) {
+    return []
+  }
+
+  if (isAbsolute(trimmed)) {
+    return [trimmed]
+  }
+
+  const cwd = process.cwd()
+  return [resolve(cwd, trimmed), resolve(cwd, '..', trimmed), resolve(cwd, '../..', trimmed)]
+}
+
+const resolveVoiceRefPath = async (value: string): Promise<string | null> => {
+  const candidates = buildVoiceRefPathCandidates(value)
+  for (const candidate of candidates) {
+    if (await isAccessible(candidate)) {
+      return candidate
+    }
+  }
+
+  return null
+}
+
+interface VoiceSynthesisRequest {
+  text: string
+  engine?: 'F5' | 'Chatterbox'
+  style?: string
+}
+
+interface VoiceProbeResult {
+  ok: boolean
+  engine?: string
+  statusCode?: number
+  latencyMs?: number
+  error?: string
+}
+
+const fetchVoiceServiceJson = async <T>(
+  baseUrl: string,
+  route: string,
+  timeoutSeconds: number,
+  init?: RequestInit,
+): Promise<{ response: Response; payload: T }> => {
+  const startedAt = Date.now()
+  const response = await withTimeout(
+    async (signal) =>
+      fetch(`${baseUrl}${route}`, {
+        ...(init || {}),
+        signal,
+      }),
+    timeoutSeconds * 1000,
+  )
+  const payload = (await response.json()) as T
+  void startedAt
+  return { response, payload }
+}
+
+const synthesizeVoiceWithService = async (
+  options: ReturnType<typeof normalizeVoiceOptions>,
+  request: VoiceSynthesisRequest,
+): Promise<{ audioBase64: string; engine: string; watermark: string; latencyMs: number }> => {
+  const text = normalizeVoiceText(request.text)
+  if (!text) {
+    throw new Error('Texto vacio para sintesis de voz.')
+  }
+
+  const engine = request.engine === 'Chatterbox' ? 'chatterbox_latam' : 'f5_spanish'
+  const style = request.style?.trim() || options.style || 'neutral'
+  const refAudio = await resolveVoiceRefPath(options.refAudio)
+  if (!refAudio) {
+    throw new Error(
+      'Audio de referencia de voz no encontrado. Graba segun docs/GUION_GRABACION.md y configura Voz -> Ref audio.',
+    )
+  }
+
+  const startedAt = Date.now()
+  const response = await withTimeout(
+    async (signal) =>
+      fetch(`${options.serviceBaseUrl}/synthesize`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          text,
+          engine,
+          ref_audio: refAudio,
+          ref_text: options.refText || undefined,
+          style,
+          nfe_step: options.nfeStep,
+          speed: options.speed,
+          exaggeration: options.exaggeration,
+          watermark: options.watermark,
+        }),
+        signal,
+      }),
+    options.timeoutSeconds * 1000,
+  )
+
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`
+    try {
+      const errorPayload = (await response.json()) as { detail?: unknown }
+      if (typeof errorPayload.detail === 'string' && errorPayload.detail.trim()) {
+        detail = errorPayload.detail
+      }
+    } catch {
+      // Usa el estado HTTP como detalle.
+    }
+
+    throw new Error(detail)
+  }
+
+  const audioBuffer = Buffer.from(await response.arrayBuffer())
+  if (audioBuffer.length === 0) {
+    throw new Error('El servicio de voz devolvio audio vacio.')
+  }
+
+  const watermarkHeader = response.headers.get('x-kiva-watermark') || 'unknown'
+  return {
+    audioBase64: audioBuffer.toString('base64'),
+    engine,
+    watermark: watermarkHeader,
+    latencyMs: Date.now() - startedAt,
+  }
+}
+
+const probeVoiceService = async (
+  options: ReturnType<typeof normalizeVoiceOptions>,
+): Promise<VoiceProbeResult> => {
+  const startedAt = Date.now()
+  try {
+    const { response, payload } = await fetchVoiceServiceJson<{ status?: unknown; engines?: unknown }>(
+      options.serviceBaseUrl,
+      '/health',
+      Math.min(20, options.timeoutSeconds),
+    )
+    if (!response.ok) {
+      return { ok: false, statusCode: response.status, error: `HTTP ${response.status}` }
+    }
+
+    const engines = (payload.engines ?? {}) as Record<string, { available?: boolean }>
+    const engineKey = options.engine === 'Chatterbox' ? 'chatterbox_latam' : 'f5_spanish'
+    if (engines[engineKey] && engines[engineKey].available === false) {
+      return { ok: false, statusCode: response.status, error: `Motor ${options.engine} no disponible` }
+    }
+
+    return {
+      ok: true,
+      engine: options.engine,
+      statusCode: response.status,
+      latencyMs: Date.now() - startedAt,
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
 const normalizeTranscriptionOptions = (
   settings: AppSettings | null,
   settingsPath: string | null,
@@ -568,6 +820,9 @@ const normalizeTranscriptionOptions = (
 
 const DEFAULT_API_BASE_URL = 'http://127.0.0.1:8010/'
 const DEFAULT_API_TIMEOUT_SECONDS = 20
+const DEFAULT_VOICE_BASE_URL = 'http://127.0.0.1:8020'
+const DEFAULT_VOICE_REF_AUDIO = 'voz_kiva/ref/ref_neutral.WAV'
+const DEFAULT_VOICE_REF_TEXT = ''
 const DEFAULT_API_RETRY_COUNT = 2
 const DEFAULT_API_BACKOFF_MS = 250
 const DEFAULT_STREAM_ENDPOINT_TEMPLATE = 'sessions/{sessionId}/message'
@@ -749,6 +1004,37 @@ const applyRuntimeUpdateToSettings = (
     nextSettings.Memory = {
       ...currentMemory,
       Enabled: readBoolean(payload.memory.enabled, readBoolean(currentMemory.Enabled, true)),
+    }
+  }
+
+  if (payload.voice) {
+    const currentVoice = asObject(rawSettings.Voice)
+    nextSettings.Voice = {
+      ...currentVoice,
+      Enabled: readBoolean(payload.voice.enabled, readBoolean(currentVoice.Enabled, false)),
+      Engine: payload.voice.engine === 'Chatterbox' ? 'Chatterbox' : 'F5',
+      ServiceBaseUrl: normalizeVoiceServiceBaseUrl(
+        payload.voice.serviceBaseUrl,
+        normalizeVoiceServiceBaseUrl(currentVoice.ServiceBaseUrl, DEFAULT_VOICE_BASE_URL),
+      ),
+      RefAudio: readString(payload.voice.refAudio, readString(currentVoice.RefAudio, DEFAULT_VOICE_REF_AUDIO, true), true),
+      RefText: readString(payload.voice.refText, readString(currentVoice.RefText, DEFAULT_VOICE_REF_TEXT, true), true),
+      Style: readString(payload.voice.style, readString(currentVoice.Style, 'neutral', true), true) || 'neutral',
+      Speed: readNumber(payload.voice.speed, readNumber(currentVoice.Speed, 1.0, 0.5, 1.5), 0.5, 1.5),
+      NfeStep: readInteger(payload.voice.nfeStep, readInteger(currentVoice.NfeStep, 24, 4, 64), 4, 64),
+      Exaggeration: readNumber(
+        payload.voice.exaggeration,
+        readNumber(currentVoice.Exaggeration, 0.5, 0, 1),
+        0,
+        1,
+      ),
+      Watermark: readBoolean(payload.voice.watermark, readBoolean(currentVoice.Watermark, true)),
+      TimeoutSeconds: readInteger(
+        payload.voice.timeoutSeconds,
+        readInteger(currentVoice.TimeoutSeconds, 120, 10, 600),
+        10,
+        600,
+      ),
     }
   }
 
@@ -2361,6 +2647,44 @@ app.whenReady().then(async () => {
       }
     }
   })
+  ipcMain.handle('aria:voice-probe', async () => {
+    try {
+      const { settings } = await loadSettings()
+      const options = normalizeVoiceOptions(settings)
+      return await probeVoiceService(options)
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  ipcMain.handle(
+    'aria:voice-synthesize',
+    async (_event, payload?: { text?: unknown; engine?: unknown; style?: unknown }) => {
+      try {
+        const { settings } = await loadSettings()
+        const options = normalizeVoiceOptions(settings)
+        if (!options.enabled) {
+          return { ok: false, error: 'Voz KIVA deshabilitada en configuracion.' }
+        }
+
+        const result = await synthesizeVoiceWithService(options, {
+          text: typeof payload?.text === 'string' ? payload.text : '',
+          engine:
+            payload?.engine === 'Chatterbox'
+              ? 'Chatterbox'
+              : payload?.engine === 'F5'
+                ? 'F5'
+                : options.engine,
+          style: typeof payload?.style === 'string' ? payload.style : undefined,
+        })
+
+        return { ok: true, ...result }
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    },
+  )
+
   ipcMain.handle('aria:load-session-bundle', async (_event, bundlePath?: string) => {
     const normalized = bundlePath?.trim()
     if (!normalized) {

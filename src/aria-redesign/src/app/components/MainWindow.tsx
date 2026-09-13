@@ -52,13 +52,16 @@ import {
 import {
   DEFAULT_AUDIO_RUNTIME_OPTIONS,
   DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
+  DEFAULT_VOICE_RUNTIME_OPTIONS,
   loadRuntimeConfig,
   probeRuntimeChat,
+  synthesizeVoiceReply,
   transcribeWaveBytes,
   transcribeWaveBytesWithBridge,
   type AudioRuntimeOptions,
   type RuntimeConfigResult,
   type TranscriptionRuntimeOptions,
+  type VoiceRuntimeOptions,
 } from '../../lib/runtimeBridge'
 import {
   checkBackendSessionHealth,
@@ -1332,6 +1335,10 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       initialBackendSession?.runtime.transcription ??
         DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
     )
+  const [, setVoiceRuntime] = useState<VoiceRuntimeOptions>(
+    (initialBackendSession?.runtime as { voice?: VoiceRuntimeOptions } | undefined)?.voice
+      ?? DEFAULT_VOICE_RUNTIME_OPTIONS,
+  )
   const [apiLatencySamples, setApiLatencySamples] = useState<number[]>([])
   const [apiConnection, setApiConnection] = useState<ApiConnectionState>(
     initialBackendSession ? 'online' : 'connecting',
@@ -2007,6 +2014,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         const finalText = await sendWithOpenAiProvider(activeMode, prompt)
         addMessage({ role: 'ai', content: finalText, time: nowClock() })
         void playIncomingAiSound()
+        void speakWithKivaVoice(finalText)
         const apiMs = Math.max(1, Math.round(performance.now() - startedAt))
         pushApiSample(apiMs)
         setStats((prev) => ({
@@ -2150,6 +2158,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       if (!streamMessageId) {
         addMessage({ role: 'ai', content: finalText, time: nowClock() })
         void playIncomingAiSound()
+        void speakWithKivaVoice(finalText)
       } else if (!streamedText) {
         replaceMessageContent(streamMessageId, finalText)
       } else if (finalText.startsWith(streamedText) && finalText.length > streamedText.length) {
@@ -2611,11 +2620,41 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     void initializeBackend(true)
   }
 
+  const speakWithKivaVoice = useCallback(async (text: string) => {
+    try {
+      const runtime = await loadRuntimeConfig()
+      if (!runtime.voice.enabled) {
+        return
+      }
+
+      const result = await synthesizeVoiceReply({ text })
+      if (!result.ok || !result.audioBase64) {
+        return
+      }
+
+      const binary = atob(result.audioBase64)
+      const bytes = new Uint8Array(binary.length)
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index)
+      }
+
+      const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'audio/wav' })
+      const url = URL.createObjectURL(blob)
+      const player = new Audio(url)
+      player.onended = () => URL.revokeObjectURL(url)
+      player.onerror = () => URL.revokeObjectURL(url)
+      await player.play()
+    } catch {
+      // La voz nunca rompe el chat: falla en silencio.
+    }
+  }, [])
+
   const handleRuntimeSaved = useCallback((runtime: RuntimeConfigResult) => {
     resetCachedBackendSession()
 
     setAudioRuntime(runtime.audio)
     setTranscriptionRuntime(runtime.transcription)
+    setVoiceRuntime(runtime.voice)
 
     const targetMic = runtime.audio.targetSource === 'Microphone'
     setSysAudio(!targetMic)

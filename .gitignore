@@ -61,3 +61,8 @@ voz_kiva/
 # Python
 __pycache__/
 *.pyc
+
+# Local Python virtualenvs (never commit environments)
+.venv-voice/
+.venv/
+venv/

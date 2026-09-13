@@ -6,6 +6,7 @@ import {
   Mic,
   Monitor,
   Palette,
+  Volume2,
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
@@ -23,11 +24,13 @@ import {
   DEFAULT_OVERLAY_RUNTIME_OPTIONS,
   DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS,
   DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
+  DEFAULT_VOICE_RUNTIME_OPTIONS,
   listChatModels,
   loadRuntimeConfig,
   probeRuntimeApi,
   probeRuntimeChat,
   probeRuntimeTranscription,
+  probeVoiceService,
   saveRuntimeConfig,
   type ChatRuntimeUpdatePayload,
   type RuntimeConfigUpdatePayload,
@@ -41,6 +44,7 @@ type SettingsTab =
   | 'chat'
   | 'stt'
   | 'audio'
+  | 'voice'
   | 'overlay'
   | 'sessionHealth'
 
@@ -87,6 +91,17 @@ interface SettingsState {
   audioSpeechThreshold: string
   audioMinTurnMs: string
   audioTargetSource: string
+  voiceEnabled: boolean
+  voiceEngine: string
+  voiceServiceBaseUrl: string
+  voiceRefAudio: string
+  voiceRefText: string
+  voiceStyle: string
+  voiceSpeed: string
+  voiceNfeStep: string
+  voiceExaggeration: string
+  voiceWatermark: boolean
+  voiceTimeoutSeconds: string
   overlayOpacity: string
   overlayTextSize: string
   overlayMaxMessages: string
@@ -143,6 +158,17 @@ const DEFAULTS: SettingsState = {
   audioSpeechThreshold: String(DEFAULT_AUDIO_RUNTIME_OPTIONS.speechDbThreshold),
   audioMinTurnMs: String(DEFAULT_AUDIO_RUNTIME_OPTIONS.minTurnDurationMs),
   audioTargetSource: DEFAULT_AUDIO_RUNTIME_OPTIONS.targetSource,
+  voiceEnabled: DEFAULT_VOICE_RUNTIME_OPTIONS.enabled,
+  voiceEngine: DEFAULT_VOICE_RUNTIME_OPTIONS.engine,
+  voiceServiceBaseUrl: DEFAULT_VOICE_RUNTIME_OPTIONS.serviceBaseUrl,
+  voiceRefAudio: DEFAULT_VOICE_RUNTIME_OPTIONS.refAudio,
+  voiceRefText: DEFAULT_VOICE_RUNTIME_OPTIONS.refText,
+  voiceStyle: DEFAULT_VOICE_RUNTIME_OPTIONS.style,
+  voiceSpeed: String(DEFAULT_VOICE_RUNTIME_OPTIONS.speed),
+  voiceNfeStep: String(DEFAULT_VOICE_RUNTIME_OPTIONS.nfeStep),
+  voiceExaggeration: String(DEFAULT_VOICE_RUNTIME_OPTIONS.exaggeration),
+  voiceWatermark: DEFAULT_VOICE_RUNTIME_OPTIONS.watermark,
+  voiceTimeoutSeconds: String(DEFAULT_VOICE_RUNTIME_OPTIONS.timeoutSeconds),
   overlayOpacity: String(Math.round(DEFAULT_OVERLAY_RUNTIME_OPTIONS.opacity * 100)),
   overlayTextSize: String(DEFAULT_OVERLAY_RUNTIME_OPTIONS.messageFontSize),
   overlayMaxMessages: String(DEFAULT_OVERLAY_RUNTIME_OPTIONS.maxMessages),
@@ -168,6 +194,7 @@ const TABS: Array<{ id: SettingsTab; label: string; icon: ReactNode }> = [
   { id: 'chat', label: 'Chat', icon: <Sparkles size={14} /> },
   { id: 'stt', label: 'STT', icon: <Mic size={14} /> },
   { id: 'audio', label: 'Audio', icon: <Monitor size={14} /> },
+  { id: 'voice', label: 'Voz', icon: <Volume2 size={14} /> },
   { id: 'overlay', label: 'Overlay', icon: <Layers size={14} /> },
   { id: 'sessionHealth', label: 'Sesion', icon: <ShieldCheck size={14} /> },
 ]
@@ -256,6 +283,19 @@ const formToRuntimePayload = (form: SettingsState): RuntimeConfigUpdatePayload =
       minTurnDurationMs: toInteger(form.audioMinTurnMs, DEFAULT_AUDIO_RUNTIME_OPTIONS.minTurnDurationMs, 150, 20_000),
       targetSource: form.audioTargetSource === 'Microphone' ? 'Microphone' : 'SystemLoopback',
     },
+    voice: {
+      enabled: form.voiceEnabled,
+      engine: form.voiceEngine === 'Chatterbox' ? 'Chatterbox' : 'F5',
+      serviceBaseUrl: form.voiceServiceBaseUrl,
+      refAudio: form.voiceRefAudio,
+      refText: form.voiceRefText,
+      style: form.voiceStyle,
+      speed: toNumber(form.voiceSpeed, DEFAULT_VOICE_RUNTIME_OPTIONS.speed, 0.5, 1.5),
+      nfeStep: toInteger(form.voiceNfeStep, DEFAULT_VOICE_RUNTIME_OPTIONS.nfeStep, 4, 64),
+      exaggeration: toNumber(form.voiceExaggeration, DEFAULT_VOICE_RUNTIME_OPTIONS.exaggeration, 0, 1),
+      watermark: form.voiceWatermark,
+      timeoutSeconds: toInteger(form.voiceTimeoutSeconds, DEFAULT_VOICE_RUNTIME_OPTIONS.timeoutSeconds, 10, 600),
+    },
     transcription: {
       enabled: form.sttEnabled,
       engine: toEngineValue(form.sttEngine),
@@ -341,6 +381,17 @@ const runtimeToForm = (runtime: RuntimeConfigResult): SettingsState => {
     audioSpeechThreshold: String(runtime.audio.speechDbThreshold),
     audioMinTurnMs: String(runtime.audio.minTurnDurationMs),
     audioTargetSource: runtime.audio.targetSource,
+    voiceEnabled: runtime.voice.enabled,
+    voiceEngine: runtime.voice.engine,
+    voiceServiceBaseUrl: runtime.voice.serviceBaseUrl,
+    voiceRefAudio: runtime.voice.refAudio,
+    voiceRefText: runtime.voice.refText,
+    voiceStyle: runtime.voice.style,
+    voiceSpeed: String(runtime.voice.speed),
+    voiceNfeStep: String(runtime.voice.nfeStep),
+    voiceExaggeration: String(runtime.voice.exaggeration),
+    voiceWatermark: runtime.voice.watermark,
+    voiceTimeoutSeconds: String(runtime.voice.timeoutSeconds),
     overlayOpacity: String(Math.round(runtime.overlay.opacity * 100)),
     overlayTextSize: String(runtime.overlay.messageFontSize),
     overlayMaxMessages: String(runtime.overlay.maxMessages),
@@ -519,6 +570,8 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
   const [chatModels, setChatModels] = useState<Array<{ id: string; free: boolean }>>([])
   const [chatProbeState, setChatProbeState] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle')
   const [memoryInspectorOpen, setMemoryInspectorOpen] = useState(false)
+  const [voiceProbeState, setVoiceProbeState] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle')
+  const [voiceProbeMessage, setVoiceProbeMessage] = useState('')
   const [chatProbeMessage, setChatProbeMessage] = useState('')
   const [modelsLoading, setModelsLoading] = useState(false)
   const [sttProbeState, setSttProbeState] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle')
@@ -552,6 +605,9 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
     }
     if (activeTab === 'stt') {
       return 'Configuracion STT y transcripcion'
+    }
+    if (activeTab === 'voice') {
+      return 'Clon de voz local (TTS) para que KIVA hable'
     }
     if (activeTab === 'audio') {
       return 'Parametros de captura y turn detection'
@@ -587,6 +643,8 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
       setProbeMessage('')
       setSttProbeState('idle')
       setSttProbeMessage('')
+      setVoiceProbeState('idle')
+      setVoiceProbeMessage('')
       setSaveState('idle')
       setSaveMessage('')
     })()
@@ -603,6 +661,8 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
     setProbeMessage('')
     setSttProbeState('idle')
     setSttProbeMessage('')
+    setVoiceProbeState('idle')
+    setVoiceProbeMessage('')
     setSaveState('idle')
     setSaveMessage('')
   }
@@ -650,6 +710,20 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
       setChatProbeState('error')
       setChatProbeMessage(result.error || 'No se pudieron listar modelos.')
     }
+  }
+
+  const runVoiceProbe = async () => {
+    setVoiceProbeState('loading')
+    setVoiceProbeMessage('')
+    const result = await probeVoiceService()
+    if (result.ok) {
+      setVoiceProbeState('ok')
+      setVoiceProbeMessage(`Motor ${result.engine || ''} operativo${result.latencyMs ? ` · ${result.latencyMs} ms` : ''}.`)
+      return
+    }
+
+    setVoiceProbeState('error')
+    setVoiceProbeMessage(result.error || 'Servicio de voz no disponible.')
   }
 
   const runSttProbe = async () => {
@@ -1061,6 +1135,90 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
                   />
                   <p className="text-[11px]" style={{ color: theme.textVGhost }}>
                     Fuente de captura activa para la sesion actual.
+                  </p>
+                </div>
+              </div>
+            ) : null}
+
+            {activeTab === 'voice' ? (
+              <div className="grid grid-cols-1 gap-y-3 md:grid-cols-[180px_1fr] md:gap-x-8">
+                <LabelCell label="Estado" />
+                <div>
+                  <CheckRow
+                    checked={form.voiceEnabled}
+                    label="Habilitar voz KIVA (leer respuestas)"
+                    onToggle={() => updateField('voiceEnabled', !form.voiceEnabled)}
+                  />
+                </div>
+
+                <LabelCell label="Motor" />
+                <SelectField
+                  value={form.voiceEngine}
+                  onChange={(value) => updateField('voiceEngine', value)}
+                  options={['F5', 'Chatterbox']}
+                />
+
+                <LabelCell label="Servicio (base URL)" />
+                <TextField value={form.voiceServiceBaseUrl} onChange={(value) => updateField('voiceServiceBaseUrl', value)} />
+
+                <LabelCell label="Ref audio" />
+                <TextField value={form.voiceRefAudio} onChange={(value) => updateField('voiceRefAudio', value)} />
+
+                <LabelCell label="Ref text" />
+                <TextField value={form.voiceRefText} onChange={(value) => updateField('voiceRefText', value)} />
+
+                <LabelCell label="Estilo" />
+                <SelectField
+                  value={form.voiceStyle}
+                  onChange={(value) => updateField('voiceStyle', value)}
+                  options={['neutral', 'calmo', 'irritado', 'riendo', 'formal', 'espontaneo']}
+                />
+
+                <LabelCell label="Velocidad" />
+                <TextField value={form.voiceSpeed} onChange={(value) => updateField('voiceSpeed', value)} />
+
+                <LabelCell label="NFE steps (F5)" />
+                <TextField value={form.voiceNfeStep} onChange={(value) => updateField('voiceNfeStep', value)} />
+
+                <LabelCell label="Exageracion (Chatterbox)" />
+                <TextField value={form.voiceExaggeration} onChange={(value) => updateField('voiceExaggeration', value)} />
+
+                <LabelCell label="Watermark" />
+                <div>
+                  <CheckRow
+                    checked={form.voiceWatermark}
+                    label="Marcar audio sintetico (PerTh)"
+                    onToggle={() => updateField('voiceWatermark', !form.voiceWatermark)}
+                  />
+                </div>
+
+                <LabelCell label="Timeout (segundos)" />
+                <TextField value={form.voiceTimeoutSeconds} onChange={(value) => updateField('voiceTimeoutSeconds', value)} />
+
+                <LabelCell label="" />
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void runVoiceProbe()
+                    }}
+                    className="h-10 rounded-xl border px-5 orbitron text-[12px]"
+                    style={{ borderColor: theme.secondaryDim, color: theme.secondary, backgroundColor: `${theme.secondary}10` }}
+                  >
+                    {voiceProbeState === 'loading' ? 'Probando voz...' : 'Probar voz'}
+                  </button>
+                  {voiceProbeState === 'ok' ? (
+                    <p className="mt-2 text-[11px]" style={{ color: theme.success }}>
+                      {voiceProbeMessage || 'Voz operativa.'}
+                    </p>
+                  ) : null}
+                  {voiceProbeState === 'error' ? (
+                    <p className="mt-2 text-[11px]" style={{ color: theme.danger }}>
+                      {voiceProbeMessage || 'No se pudo validar la voz.'}
+                    </p>
+                  ) : null}
+                  <p className="mt-2 text-[11px]" style={{ color: theme.textVGhost }}>
+                    Requiere el servicio local en 127.0.0.1:8020 con un clip &lt; 12 s y transcripcion exacta. Ver docs/GUION_GRABACION.md.
                   </p>
                 </div>
               </div>

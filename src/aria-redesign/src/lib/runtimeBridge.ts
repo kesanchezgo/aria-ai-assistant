@@ -60,6 +60,39 @@ export interface SessionHealthRuntimeOptions {
   autoRecover: boolean
 }
 
+export type VoiceEngine = 'F5' | 'Chatterbox'
+
+export interface VoiceRuntimeOptions {
+  enabled: boolean
+  engine: VoiceEngine
+  serviceBaseUrl: string
+  refAudio: string
+  refText: string
+  style: string
+  speed: number
+  nfeStep: number
+  exaggeration: number
+  watermark: boolean
+  timeoutSeconds: number
+}
+
+export interface VoiceProbeResult {
+  ok: boolean
+  engine?: string
+  statusCode?: number
+  latencyMs?: number
+  error?: string
+}
+
+export interface VoiceSynthesizeResult {
+  ok: boolean
+  audioBase64?: string
+  engine?: string
+  watermark?: string
+  latencyMs?: number
+  error?: string
+}
+
 export const DEFAULT_AUDIO_RUNTIME_OPTIONS: AudioRuntimeOptions = {
   silenceToCloseMs: 900,
   maxTurnSeconds: 25,
@@ -111,6 +144,20 @@ export const DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS: SessionHealthRuntimeOptions
   autoRecover: true,
 }
 
+export const DEFAULT_VOICE_RUNTIME_OPTIONS: VoiceRuntimeOptions = {
+  enabled: false,
+  engine: 'F5',
+  serviceBaseUrl: 'http://127.0.0.1:8020',
+  refAudio: 'voz_kiva/ref/ref_neutral.WAV',
+  refText: '',
+  style: 'neutral',
+  speed: 1.0,
+  nfeStep: 24,
+  exaggeration: 0.5,
+  watermark: true,
+  timeoutSeconds: 120,
+}
+
 export interface ChatRuntimeUpdatePayload extends Partial<Omit<ChatRuntimeOptions, 'hasApiKey'>> {
   apiKey?: string
   apiKeyAction?: 'keep' | 'replace' | 'delete'
@@ -159,6 +206,7 @@ export interface RuntimeConfigUpdatePayload {
   overlay?: Partial<OverlayRuntimeOptions>
   sessionHealth?: Partial<SessionHealthRuntimeOptions>
   memory?: { enabled?: boolean }
+  voice?: Partial<VoiceRuntimeOptions>
 }
 
 export interface RuntimeConfigSaveResult {
@@ -200,11 +248,18 @@ interface RuntimeBridgePayload {
   overlay?: Partial<OverlayRuntimeOptions>
   sessionHealth?: Partial<SessionHealthRuntimeOptions>
   memory?: { enabled?: boolean }
+  voice?: Partial<VoiceRuntimeOptions>
   settingsPath?: string
 }
 
 interface AriaDesktopBridge {
   getRuntimeConfig: () => Promise<RuntimeBridgePayload>
+  voiceProbe?: () => Promise<VoiceProbeResult>
+  voiceSynthesize?: (payload: {
+    text?: string
+    engine?: string
+    style?: string
+  }) => Promise<VoiceSynthesizeResult>
   setWindowViewMode?: (
     mode: 'panel' | 'overlay',
   ) => Promise<WindowViewModeResult>
@@ -280,6 +335,7 @@ export interface RuntimeConfigResult {
   overlay: OverlayRuntimeOptions
   sessionHealth: SessionHealthRuntimeOptions
   memory: MemoryRuntimeOptions
+  voice: VoiceRuntimeOptions
   settingsPath?: string
 }
 
@@ -303,6 +359,7 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfigResult> => {
       overlay: DEFAULT_OVERLAY_RUNTIME_OPTIONS,
       sessionHealth: DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS,
       memory: DEFAULT_MEMORY_RUNTIME_OPTIONS,
+      voice: DEFAULT_VOICE_RUNTIME_OPTIONS,
     }
   }
 
@@ -320,6 +377,7 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfigResult> => {
       overlay: normalizeOverlayRuntimeOptions(payload.overlay),
       sessionHealth: normalizeSessionHealthRuntimeOptions(payload.sessionHealth),
       memory: { enabled: payload.memory?.enabled !== false },
+      voice: normalizeVoiceRuntimeOptions(payload.voice),
       settingsPath: payload.settingsPath,
     }
   } catch {
@@ -334,9 +392,34 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfigResult> => {
       overlay: DEFAULT_OVERLAY_RUNTIME_OPTIONS,
       sessionHealth: DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS,
       memory: DEFAULT_MEMORY_RUNTIME_OPTIONS,
+      voice: DEFAULT_VOICE_RUNTIME_OPTIONS,
     }
   }
 }
+
+const normalizeVoiceRuntimeOptions = (value?: Partial<VoiceRuntimeOptions>): VoiceRuntimeOptions => ({
+  enabled: value?.enabled === true,
+  engine: value?.engine === 'Chatterbox' ? 'Chatterbox' : 'F5',
+  serviceBaseUrl: value?.serviceBaseUrl?.trim().replace(/\/$/, '') || DEFAULT_VOICE_RUNTIME_OPTIONS.serviceBaseUrl,
+  refAudio: value?.refAudio?.trim() || DEFAULT_VOICE_RUNTIME_OPTIONS.refAudio,
+  refText: value?.refText ?? '',
+  style: value?.style?.trim() || 'neutral',
+  speed: Math.min(1.5, Math.max(0.5, Number(value?.speed) || 1.0)),
+  nfeStep: Math.min(64, Math.max(4, Math.trunc(Number(value?.nfeStep) || 24))),
+  exaggeration: Math.min(1, Math.max(0, Number.isFinite(Number(value?.exaggeration)) ? Number(value?.exaggeration) : 0.5)),
+  watermark: value?.watermark !== false,
+  timeoutSeconds: Math.max(10, Number(value?.timeoutSeconds) || 120),
+})
+
+export const probeVoiceService = async (): Promise<VoiceProbeResult> =>
+  window.ariaDesktop?.voiceProbe?.() ?? { ok: false, error: 'Disponible solo en desktop.' }
+
+export const synthesizeVoiceReply = async (payload: {
+  text: string
+  engine?: string
+  style?: string
+}): Promise<VoiceSynthesizeResult> =>
+  window.ariaDesktop?.voiceSynthesize?.(payload) ?? { ok: false, error: 'Disponible solo en desktop.' }
 
 const normalizeChatRuntimeOptions = (value?: Partial<ChatRuntimeOptions>): ChatRuntimeOptions => ({
   provider: value?.provider === 'OpenAiCompatible' ? 'OpenAiCompatible' : 'BridgeSession',

@@ -66,6 +66,9 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
     ipcRenderer.invoke('aria:transcribe-audio', waveBytes),
   transcribeAudioWithBridge: (waveBytes: Uint8Array, sessionId: string) =>
     ipcRenderer.invoke('aria:transcribe-audio-bridge', waveBytes, sessionId),
+  voiceProbe: () => ipcRenderer.invoke('aria:voice-probe'),
+  voiceSynthesize: (payload: { text?: string; engine?: string; style?: string }) =>
+    ipcRenderer.invoke('aria:voice-synthesize', payload),
   memoryStatus: () => ipcRenderer.invoke('aria:memory-status'),
   memoryContext: (payload: { query?: string; limit?: number }) =>
     ipcRenderer.invoke('aria:memory-context', payload),
