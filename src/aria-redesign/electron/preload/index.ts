@@ -70,9 +70,11 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
   voiceSynthesize: (payload: { text?: string; engine?: string; style?: string }) =>
     ipcRenderer.invoke('aria:voice-synthesize', payload),
   memoryStatus: () => ipcRenderer.invoke('aria:memory-status'),
-  memoryContext: (payload: { query?: string; limit?: number }) =>
+  memoryFactoryReset: (payload: { confirmed?: boolean }) =>
+    ipcRenderer.invoke('aria:memory-factory-reset', payload),
+  memoryContext: (payload: { query?: string; limit?: number; taskScope?: string; projectId?: string | null; interlocutorName?: string | null }) =>
     ipcRenderer.invoke('aria:memory-context', payload),
-  memorySearch: (payload: { query?: string; limit?: number }) =>
+  memorySearch: (payload: { query?: string; limit?: number; interlocutorName?: string | null }) =>
     ipcRenderer.invoke('aria:memory-search', payload),
   memoryLog: (payload: Record<string, unknown>) =>
     ipcRenderer.invoke('aria:memory-log', payload),
@@ -85,6 +87,18 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
     ipcRenderer.invoke('aria:memory-list', payload),
   memoryInvalidate: (payload: { id?: string }) =>
     ipcRenderer.invoke('aria:memory-invalidate', payload),
+  memoryTaskSet: (payload: Record<string, unknown>) =>
+    ipcRenderer.invoke('aria:memory-task-set', payload),
+  memoryTaskGet: (payload: { scope?: string; projectId?: string | null; keyName?: string; operatorId?: string }) =>
+    ipcRenderer.invoke('aria:memory-task-get', payload),
+  memoryStyloObserve: (payload: { text?: string }) =>
+    ipcRenderer.invoke('aria:memory-stylo-observe', payload),
+  memoryInterlocutor: (payload: Record<string, unknown>) =>
+    ipcRenderer.invoke('aria:memory-interlocutor', payload),
+  memoryInterlocutorGet: (payload: { name?: string }) =>
+    ipcRenderer.invoke('aria:memory-interlocutor-get', payload),
+  memoryAspirationAdd: (payload: Record<string, unknown>) =>
+    ipcRenderer.invoke('aria:memory-aspiration-add', payload),
   memoryForensicLog: (payload: Record<string, unknown>) =>
     ipcRenderer.invoke('aria:memory-forensic-log', payload),
   memoryForensicSearch: (payload: Record<string, unknown>) =>

@@ -1202,6 +1202,9 @@ function MsgBubble({
   bgDeep,
   copied,
   onCopy,
+  speaking,
+  onSpeak,
+  onStopSpeak,
 }: {
   msg: ChatMessage
   primary: string
@@ -1209,6 +1212,9 @@ function MsgBubble({
   bgDeep: string
   copied: boolean
   onCopy: (id: number, content: string) => void
+  speaking: boolean
+  onSpeak: (id: number, content: string) => void
+  onStopSpeak: () => void
 }) {
   const isAi = msg.role === 'ai'
   const accent = isAi ? primary : secondary
@@ -1256,14 +1262,29 @@ function MsgBubble({
 
         <RichText content={msg.content} primary={primary} />
 
-        <button
-          type="button"
-          onClick={() => onCopy(msg.id, msg.content)}
-          className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-md opacity-0 transition group-hover:opacity-100"
-          style={{ backgroundColor: bgDeep }}
-        >
-          {copied ? <Check size={12} style={{ color: 'var(--aria-success)' }} /> : <Copy size={11} style={{ color: 'var(--aria-text-ghost)' }} />}
-        </button>
+        <div className="absolute right-2 top-2 flex gap-1 opacity-0 transition group-hover:opacity-100">
+          {isAi ? (
+            <button
+              type="button"
+              onClick={() => (speaking ? onStopSpeak() : onSpeak(msg.id, msg.content))}
+              title={speaking ? 'Detener voz' : 'Escuchar con voz KIVA'}
+              className="flex h-6 w-6 items-center justify-center rounded-md"
+              style={{ backgroundColor: bgDeep }}
+            >
+              {speaking
+                ? <Square size={11} style={{ color: 'var(--aria-danger)' }} />
+                : <Volume2 size={11} style={{ color: 'var(--aria-text-ghost)' }} />}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => onCopy(msg.id, msg.content)}
+            className="flex h-6 w-6 items-center justify-center rounded-md"
+            style={{ backgroundColor: bgDeep }}
+          >
+            {copied ? <Check size={12} style={{ color: 'var(--aria-success)' }} /> : <Copy size={11} style={{ color: 'var(--aria-text-ghost)' }} />}
+          </button>
+        </div>
 
         {isAi ? (
           <div className="mt-2 flex items-center justify-between border-t pt-1" style={{ borderColor: `${primary}0c` }}>
@@ -1327,6 +1348,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     readStoredPresetProfiles,
   )
   const [stats, setStats] = useState({ stt: 0, api: 0, p95: 0, tokens: 0, words: 0 })
+  const [speakingMessageId, setSpeakingMessageId] = useState<number | null>(null)
+  const voicePlayerRef = useRef<HTMLAudioElement | null>(null)
+  const voiceMessageIdRef = useRef<number | null>(null)
   const [audioRuntime, setAudioRuntime] = useState<AudioRuntimeOptions>(
     initialBackendSession?.runtime.audio ?? DEFAULT_AUDIO_RUNTIME_OPTIONS,
   )
@@ -1871,6 +1895,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     })
 
   const stopListening = useCallback(() => {
+    stopKivaVoiceRef.current()
     abortRef.current?.abort()
     abortRef.current = null
     void releaseCaptureRuntime()
@@ -1916,6 +1941,17 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     )
   }
 
+  // Error de voz visible en la burbuja: una linea al final, sin tapar el texto.
+  const appendVoiceError = (id: number, error: string) => {
+    setMessages((prev) =>
+      prev.map((entry) =>
+        entry.id === id && !entry.content.includes('🔇')
+          ? { ...entry, content: `${entry.content}\n\n🔇 Voz no disponible: ${error}` }
+          : entry,
+      ),
+    )
+  }
+
   const syncSessionState = useCallback((sessionId: string, currentConversationId: string) => {
     sessionIdRef.current = sessionId
     conversationIdRef.current = currentConversationId
@@ -1924,6 +1960,24 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   }, [])
 
   const initializeBackend = useCallback(async (forceRefresh = false) => {
+    // Con OpenAiCompatible el puente 8010 es irrelevante: no bloquear el
+    // indicador ni el chat esperando una sesion capturada que puede no existir.
+    try {
+      const runtime = await loadRuntimeConfig()
+      if (runtime.chat.provider === 'OpenAiCompatible') {
+        const probe = await probeRuntimeChat()
+        setApiConnection(probe.ok ? 'online' : 'offline')
+        setApiStatusText(
+          probe.ok
+            ? `Chat · ${runtime.chat.model}`
+            : `Chat no disponible: ${probe.error ?? 'sin respuesta'}`,
+        )
+        return probe.ok
+      }
+    } catch {
+      // Si falla la lectura de runtime, seguir al flujo de puente.
+    }
+
     const cached = getCachedBackendSession()
 
     if (!cached || forceRefresh) {
@@ -2012,9 +2066,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       const runtime = await loadRuntimeConfig()
       if (runtime.chat.provider === 'OpenAiCompatible') {
         const finalText = await sendWithOpenAiProvider(activeMode, prompt)
-        addMessage({ role: 'ai', content: finalText, time: nowClock() })
+        const createdId = addMessage({ role: 'ai', content: finalText, time: nowClock() })
         void playIncomingAiSound()
-        void speakWithKivaVoice(finalText)
+        void speakWithKivaVoice(finalText, createdId)
         const apiMs = Math.max(1, Math.round(performance.now() - startedAt))
         pushApiSample(apiMs)
         setStats((prev) => ({
@@ -2156,9 +2210,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
       const finalText = backendText
       if (!streamMessageId) {
-        addMessage({ role: 'ai', content: finalText, time: nowClock() })
+        const createdId = addMessage({ role: 'ai', content: finalText, time: nowClock() })
         void playIncomingAiSound()
-        void speakWithKivaVoice(finalText)
+        void speakWithKivaVoice(finalText, createdId)
       } else if (!streamedText) {
         replaceMessageContent(streamMessageId, finalText)
       } else if (finalText.startsWith(streamedText) && finalText.length > streamedText.length) {
@@ -2201,6 +2255,17 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
           await sendPromptWithBackend(prompt, fallbackText, signal, false)
           return
         }
+      }
+
+      // Con OpenAiCompatible NO hay fallback silencioso: mostrar el error real
+      // para diagnosticar (401/404/modelo/timeout) en vez de un mock generico.
+      const runtimeNow = await loadRuntimeConfig().catch(() => null)
+      if (runtimeNow?.chat.provider === 'OpenAiCompatible') {
+        const detail = error instanceof Error ? error.message : String(error)
+        addMessage({ role: 'ai', content: `No pude responder con ${runtimeNow.chat.model}: ${detail}`, time: nowClock() })
+        setApiConnection('offline')
+        setApiStatusText(`Chat no disponible: ${detail}`)
+        return
       }
 
       addMessage({ role: 'ai', content: fallbackText, time: nowClock() })
@@ -2620,15 +2685,53 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     void initializeBackend(true)
   }
 
-  const speakWithKivaVoice = useCallback(async (text: string) => {
+  // Hoisted arriba de stopListening para que el toggle de escucha tambien
+  // detenga la reproduccion de voz en curso.
+  const stopKivaVoiceRef = useRef<() => void>(() => undefined)
+
+  const stopKivaVoice = useCallback(() => {
+    const player = voicePlayerRef.current
+    voicePlayerRef.current = null
+    voiceMessageIdRef.current = null
+    setSpeakingMessageId(null)
+
+    if (!player) {
+      return
+    }
+
+    try {
+      player.pause()
+    } catch {
+      // Ignorar errores de pausa en reproductores ya cerrados.
+    }
+
+    try {
+      URL.revokeObjectURL(player.src)
+    } catch {
+      // Ignorar.
+    }
+  }, [])
+
+  useEffect(() => {
+    stopKivaVoiceRef.current = stopKivaVoice
+  }, [stopKivaVoice])
+
+  const speakWithKivaVoice = useCallback(async (text: string, messageId?: number) => {
     try {
       const runtime = await loadRuntimeConfig()
       if (!runtime.voice.enabled) {
         return
       }
 
+      stopKivaVoice()
+
       const result = await synthesizeVoiceReply({ text })
       if (!result.ok || !result.audioBase64) {
+        // Error visible en la burbuja en vez de silencio: el usuario sabe que
+        // la voz fallo y por que (timeout, cola, servicio caido).
+        if (messageId !== undefined && result.error) {
+          appendVoiceError(messageId, result.error)
+        }
         return
       }
 
@@ -2641,13 +2744,35 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'audio/wav' })
       const url = URL.createObjectURL(blob)
       const player = new Audio(url)
-      player.onended = () => URL.revokeObjectURL(url)
-      player.onerror = () => URL.revokeObjectURL(url)
+      // Volumen configurable desde Settings (0.1-2.0, default 1.0). Hasta 2.0
+      // porque el clon a veces sale bajo: ganar sin re-sintetizar.
+      player.volume = Math.min(2, Math.max(0.1, runtime.voice.volume || 1.0))
+      voicePlayerRef.current = player
+      voiceMessageIdRef.current = messageId ?? null
+      setSpeakingMessageId(messageId ?? null)
+      player.onended = () => {
+        if (voicePlayerRef.current === player) {
+          voicePlayerRef.current = null
+          voiceMessageIdRef.current = null
+          setSpeakingMessageId(null)
+        }
+
+        URL.revokeObjectURL(url)
+      }
+      player.onerror = () => {
+        if (voicePlayerRef.current === player) {
+          voicePlayerRef.current = null
+          voiceMessageIdRef.current = null
+          setSpeakingMessageId(null)
+        }
+
+        URL.revokeObjectURL(url)
+      }
       await player.play()
     } catch {
       // La voz nunca rompe el chat: falla en silencio.
     }
-  }, [])
+  }, [stopKivaVoice])
 
   const handleRuntimeSaved = useCallback((runtime: RuntimeConfigResult) => {
     resetCachedBackendSession()
@@ -3571,7 +3696,10 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
                         secondary={theme.secondary}
                         bgDeep={theme.bgDeep}
                         copied={copiedId === msg.id}
+                        speaking={speakingMessageId === msg.id}
                         onCopy={onCopy}
+                        onSpeak={(id, content) => void speakWithKivaVoice(content, id)}
+                        onStopSpeak={() => stopKivaVoice()}
                       />
                     ))}
                   </div>

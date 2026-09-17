@@ -116,18 +116,22 @@ CREATE VIRTUAL TABLE IF NOT EXISTS forensic_fts USING fts5(
 );
 
 -- ---------------------------------------------------------------------------
--- L1: workspace / task context. Bounded lifetime, keyed state per project.
+-- L1: medium-term task context. Live per-mode state (interview/english/...) .
+-- Bounded lifetime via expires_at; long-term truth lives in L2/L3.
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS task_context (
     id TEXT PRIMARY KEY,
-    scope TEXT NOT NULL DEFAULT 'workspace',
-    project_id TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    project_id TEXT,
     key_name TEXT NOT NULL,
     value_json TEXT NOT NULL,
     expires_at TEXT,
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     UNIQUE (scope, project_id, key_name)
 );
+
+CREATE INDEX IF NOT EXISTS idx_task_context_scope ON task_context(scope, updated_at);
+CREATE INDEX IF NOT EXISTS idx_task_context_expiry ON task_context(expires_at);
 
 -- Contentless FTS5 exposes only rowid, so a mapping table joins matches back
 -- to the store (same pattern as vec_episodic_map).

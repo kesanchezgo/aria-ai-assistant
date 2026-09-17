@@ -21,14 +21,20 @@ async function guard<T>(action: () => Promise<T> | T): Promise<MemoryIpcResult<T
  */
 export function registerMemoryIpc(ipcMain: IpcMain): void {
   ipcMain.handle('aria:memory-status', () => guard(async () => (await getMemoryService()).status()))
-  ipcMain.handle('aria:memory-context', (_event, payload: { query?: string; limit?: number }) =>
+  ipcMain.handle('aria:memory-factory-reset', (_event, payload: { confirmed?: boolean }) =>
     guard(async () => {
-      const service = await getMemoryService()
-      return service.context(payload?.query ?? '', payload?.limit ?? 5)
+      if (payload?.confirmed !== true) throw new Error('factory reset requires explicit confirmation')
+      return (await getMemoryService()).factoryReset()
     }),
   )
-  ipcMain.handle('aria:memory-search', (_event, payload: { query?: string; limit?: number }) =>
-    guard(async () => (await getMemoryService()).search(payload?.query ?? '', payload?.limit ?? 5)),
+  ipcMain.handle('aria:memory-context', (_event, payload: { query?: string; limit?: number; taskScope?: string; projectId?: string | null; interlocutorName?: string | null }) =>
+    guard(async () => {
+      const service = await getMemoryService()
+      return service.context(payload?.query ?? '', payload?.limit ?? 5, payload?.taskScope, payload?.projectId ?? null, payload?.interlocutorName ?? null)
+    }),
+  )
+  ipcMain.handle('aria:memory-search', (_event, payload: { query?: string; limit?: number; interlocutorName?: string | null }) =>
+    guard(async () => (await getMemoryService()).search(payload?.query ?? '', payload?.limit ?? 5, { interlocutorName: payload?.interlocutorName ?? null })),
   )
   ipcMain.handle('aria:memory-identity', () =>
     guard(async () => (await getMemoryService()).identity()),
@@ -66,6 +72,45 @@ export function registerMemoryIpc(ipcMain: IpcMain): void {
       const service = await getMemoryService()
       return service.invalidateEpisodic(payload?.id ?? '')
     }),
+  )
+  ipcMain.handle('aria:memory-erase', (_event, payload: { id?: string; reason?: string }) =>
+    guard(async () => {
+      const service = await getMemoryService()
+      return service.eraseEpisodic(payload?.id ?? '', payload?.reason ?? 'user-request')
+    }),
+  )
+  ipcMain.handle('aria:memory-forensic-purge', (_event, payload: { id?: string; reason?: string }) =>
+    guard(async () => {
+      const service = await getMemoryService()
+      return service.purgeForensic(payload?.id ?? '', payload?.reason ?? 'user-request')
+    }),
+  )
+  ipcMain.handle('aria:memory-task-set', (_event, payload: Record<string, unknown>) =>
+    guard(async () => (await getMemoryService()).setTaskContext(payload)),
+  )
+  ipcMain.handle('aria:memory-task-get', (_event, payload: { scope?: string; projectId?: string | null; keyName?: string; operatorId?: string }) =>
+    guard(async () => {
+      const service = await getMemoryService()
+      return service.taskContext(payload?.scope, payload?.projectId ?? null, payload?.operatorId).filter((item) =>
+        payload?.keyName ? item.keyName === payload.keyName : true,
+      )
+    }),
+  )
+  ipcMain.handle('aria:memory-stylo-observe', (_event, payload: { text?: string }) =>
+    guard(async () => {
+      const service = await getMemoryService()
+      service.observeStyle(payload?.text ?? '')
+      return { ok: true }
+    }),
+  )
+  ipcMain.handle('aria:memory-interlocutor', (_event, payload: Record<string, unknown>) =>
+    guard(async () => (await getMemoryService()).upsertInterlocutor(payload)),
+  )
+  ipcMain.handle('aria:memory-interlocutor-get', (_event, payload: { name?: string }) =>
+    guard(async () => (await getMemoryService()).getInterlocutor(payload?.name ?? '')),
+  )
+  ipcMain.handle('aria:memory-aspiration-add', (_event, payload: Record<string, unknown>) =>
+    guard(async () => (await getMemoryService()).addAspiration(payload)),
   )
   ipcMain.handle('aria:memory-delete-preference', (_event, payload: { keyName?: string }) =>
     guard(async () => {

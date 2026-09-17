@@ -188,10 +188,23 @@ Fuentes: README oficial (SWivid/F5-TTS), guia de inferencia
 - [ ] Entrevista de identidad respondida (docs/ENTREVISTA_KIVA.md)
 - [x] Grabacion segun protocolo completa (tuya): recibidos 9 WAV / 13.2 min; `ref/*.WAV` curados + transcripts Whisper small
 - [x] `src/voice/` servicio triple-engine (F5-Spanish CC0, Chatterbox Latam MIT, F5 v1 referencia)
-- [x] Benchmark A/B ECAPA con tus clips (2026-09-13): f5-v1-base/es 0.6258 > chatterbox-v3/es 0.4661 > f5-es-cc0 0.4026
+- [x] Benchmark A/B ECAPA ronda 1 (2026-09-13, ref cortado): chatterbox 0.8637 > f5-spanish 0.8038
+- [x] Fix ref_neutral (2026-09-13): el clip anterior cortaba *resolverlo* y dejaba 1 s de silencio; recortado de `01_A.WAV` (30.5-41.0 s + 0.5 s inicio + 1 s silencio final, 24 kHz mono, 11.0 s). Ref-text exacto verificado con Whisper small: *Ejecutar en el entorno equivocado es doble trabajo. Cuando un error aparece lo busco en la comunidad, lo entiendo y sigo avanzando hasta resolverlo.*
+- [x] Benchmark A/B ECAPA ronda 2 (2026-09-13, ref corregido): f5-spanish 0.7923 ~ chatterbox 0.7903 (empate tecnico; default operativo chatterbox por watermark nativo). Evidencia en `research/results/voice-ab-2026-09-13.json`
 - [x] Integracion Electron de voz: IPC `aria:voice-probe` + `aria:voice-synthesize`, seccion Voz en Configuracion (motor, ref, estilo, watermark, probe), reproduccion automatica en MainWindow con falla silenciosa
+- [x] Sistema multi-referencia fijo (2026-09-13): pack de 6 clips curados en `voz_kiva/ref/` (neutral/calmo/espontaneo/formal/irritado/riendo, 24 kHz mono, con .txt hermano verificado por Whisper). El selector Estilo de la UI elige el clip en el servidor (`STYLE_TO_REF`); neutral como respaldo; `ref_audio` explicito solo para clips fuera del pack. Headers `X-KIVA-Ref` + `X-KIVA-Style` confirman que clip sono. No mas cambios manuales de referencia.
+- [x] Estilo automatico por contenido (2026-09-13, PerTTS 2026 SCOPUS_ID:105024095609): `detect_style()` en el servidor elige el clip por emocion del texto (bug = irritado, risa = riendo, entrevista = formal, explicacion = calmo, charla = espontaneo). Default `auto` en servidor + Electron + UI; override manual conservado. El humano no selecciona nada.
 - [ ] Seccion "voice twin" en paper con estos numeros (SIM-O, RTF, watermark)
 - [ ] Releer por burbuja + boton detener (barge-in) en MainWindow/Overlay
-- [ ] Seccion "voice twin" en paper + benchmark de voz (SIM-O, UTMOS)
-- [x] Benchmark A/B ECAPA con tus clips (2026-09-13): f5-v1-base/es 0.6258 > chatterbox-v3/es 0.4661 > f5-es-cc0 0.4026
+- [ ] Afinacion prosodia pendiente (ronda 3): chatterbox con pack latam explicito + `temperature=0.6` + `speed=0.9`; f5 con `speed=0.9`. Ambos clips de ronda 2 salieron acelerados (~5.2 s para ~7 s esperados)
 - [ ] Upgrade F5-TTS (calidad maxima)
+
+## Fine-tuning de voz (solo cuando el zero-shot no alcance, documentado 2026-09-13)
+
+Respuesta corta a tu pregunta: si, solo se entrena la voz, y si, despues corre en tu PC.
+
+- **Que es:** ajustar el checkpoint F5-Spanish CC0 con tus 13 minutos + transcripciones para fijar tu timbre y tu dejo (incluido matiz peruano/arequipeño que el zero-shot no captura). El resultado es un `.safetensors` propio que reemplaza `model_1250000.safetensors` en el servicio. La inferencia sigue siendo local, mismo `server.py`, mismo consumo (~1.4-2 GB VRAM en tu GTX 1050 Ti 4 GB: cabe).
+- **Cuando hacerlo:** solo si tras la ronda 3 de afinacion el SIM-O sigue < 0.80 o tu oido dice que no eres tu. Hoy ronda 2 dio ~0.79 en ambos: cerca del umbral, por eso queda en espera.
+- **Que necesita:** dataset pozo (tus 9 WAV ya sirven) + transcripciones exactas verificadas + receta oficial `f5-tts_finetune-cli` (ya instalada en `.venv-voice`). Entrenar NO corre en tu GPU (4 GB no alcanzan para gradientes + optimizador, requiere 8-16 GB): se entrena en nube efimera (RunPod/Vast ~$0.2-0.5/h, 1-3 h, maquina destruida al terminar) y el checkpoint resultante se descarga a tu PC para inferencia local.
+- **Privacidad:** subir voz a nube = dato biometrico fuera de tu maquina. Mitigacion: instancia efimera, borrar dataset al terminar, conservar solo el `.safetensors` local. Alternativa gratis (Colab/Kaggle) verificada como inestable para esta carga y con riesgo anti-abuso: no recomendada.
+- **Pasos cuando lo actives:** 1) verificar transcripciones de los 9 WAV, 2) levantar RunPod con imagen PyTorch + `f5-tts_finetune-cli`, 3) entrenar con `KIVA_VOICE_HF_REPO` local, 4) descargar checkpoint a `~/.cache/huggingface`, 5) apuntar `KIVA_VOICE_CKPT_FILE` al nuevo archivo, 6) repetir A/B ECAPA y registrar en `research/results/`.

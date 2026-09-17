@@ -62,9 +62,12 @@ export interface SessionHealthRuntimeOptions {
 
 export type VoiceEngine = 'F5' | 'Chatterbox'
 
+export type VoiceDevice = 'auto' | 'cpu' | 'cuda'
+
 export interface VoiceRuntimeOptions {
   enabled: boolean
   engine: VoiceEngine
+  device: VoiceDevice
   serviceBaseUrl: string
   refAudio: string
   refText: string
@@ -74,11 +77,14 @@ export interface VoiceRuntimeOptions {
   exaggeration: number
   watermark: boolean
   timeoutSeconds: number
+  volume: number
 }
 
 export interface VoiceProbeResult {
   ok: boolean
   engine?: string
+  device?: string
+  recommend?: { device?: string; torch_build?: string; free_mib?: number | null; reasons?: string[] }
   statusCode?: number
   latencyMs?: number
   error?: string
@@ -88,6 +94,8 @@ export interface VoiceSynthesizeResult {
   ok: boolean
   audioBase64?: string
   engine?: string
+  ref?: string
+  style?: string
   watermark?: string
   latencyMs?: number
   error?: string
@@ -146,16 +154,18 @@ export const DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS: SessionHealthRuntimeOptions
 
 export const DEFAULT_VOICE_RUNTIME_OPTIONS: VoiceRuntimeOptions = {
   enabled: false,
-  engine: 'F5',
+  engine: 'Chatterbox',
+  device: 'auto',
   serviceBaseUrl: 'http://127.0.0.1:8020',
   refAudio: 'voz_kiva/ref/ref_neutral.WAV',
   refText: '',
-  style: 'neutral',
+  style: 'auto',
   speed: 1.0,
   nfeStep: 24,
   exaggeration: 0.5,
   watermark: true,
-  timeoutSeconds: 120,
+  timeoutSeconds: 300,
+  volume: 1.0,
 }
 
 export interface ChatRuntimeUpdatePayload extends Partial<Omit<ChatRuntimeOptions, 'hasApiKey'>> {
@@ -172,6 +182,7 @@ export interface MemoryFact {
 
 export interface MemoryScoredItem {
   id: string
+  status?: 'active' | 'superseded' | 'deprecated'
   timestamp: string
   scope: string
   category: string
@@ -184,6 +195,12 @@ export interface MemoryContextPayload {
   kernel: string
   facts: MemoryFact[]
   memories: MemoryScoredItem[]
+  task?: Array<{ scope: string; projectId: string | null; keyName: string; valueJson: string; updatedAt: string; operatorId: string }>
+  voice?: string
+  styleConstraints?: string
+  register?: string
+  interlocutor?: { name: string; relationType: string; trustScore: number; interactionPolicy: string } | null
+  aspirations?: Array<{ category: string; statement: string; status: string }>
 }
 
 export interface IdentityContextPayload {
@@ -198,6 +215,12 @@ export interface MemoryIpcResult<T> {
   error?: string
 }
 
+export interface MemoryFactoryResetReport {
+  userVersion: number
+  before: Record<string, number>
+  after: Record<string, number>
+}
+
 export interface RuntimeConfigUpdatePayload {
   api?: Partial<ApiRuntimeConfig>
   chat?: ChatRuntimeUpdatePayload
@@ -205,7 +228,11 @@ export interface RuntimeConfigUpdatePayload {
   transcription?: Partial<TranscriptionRuntimeOptions>
   overlay?: Partial<OverlayRuntimeOptions>
   sessionHealth?: Partial<SessionHealthRuntimeOptions>
-  memory?: { enabled?: boolean }
+  memory?: {
+    enabled?: boolean
+    freezeOwnerStylometry?: boolean
+    activeOperator?: string
+  }
   voice?: Partial<VoiceRuntimeOptions>
 }
 
@@ -247,7 +274,11 @@ interface RuntimeBridgePayload {
   transcription?: Partial<TranscriptionRuntimeOptions>
   overlay?: Partial<OverlayRuntimeOptions>
   sessionHealth?: Partial<SessionHealthRuntimeOptions>
-  memory?: { enabled?: boolean }
+  memory?: {
+    enabled?: boolean
+    freeze_owner_stylometry?: boolean
+    active_operator?: string
+  }
   voice?: Partial<VoiceRuntimeOptions>
   settingsPath?: string
 }
@@ -295,9 +326,10 @@ interface AriaDesktopBridge {
   probeTranscription?: (
     payload?: { transcription?: Partial<TranscriptionRuntimeOptions> },
   ) => Promise<RuntimeTranscriptionProbeResult>
-  memoryStatus?: () => Promise<MemoryIpcResult<{ dbPath: string; modelId: string; dimensions: number; onnx: boolean; episodicActive: number; profileFacts: number; forensicArtifacts: number }>>
-  memoryContext?: (payload: { query?: string; limit?: number }) => Promise<MemoryIpcResult<MemoryContextPayload>>
-  memorySearch?: (payload: { query?: string; limit?: number }) => Promise<MemoryIpcResult<MemoryScoredItem[]>>
+  memoryStatus?: () => Promise<MemoryIpcResult<{ dbPath: string; modelId: string; dimensions: number; onnx: boolean; episodicActive: number; profileFacts: number; forensicArtifacts: number; taskEntries: number; taskByMode: Record<string, number> }>>
+  memoryFactoryReset?: (payload: { confirmed?: boolean }) => Promise<MemoryIpcResult<MemoryFactoryResetReport>>
+  memoryContext?: (payload: { query?: string; limit?: number; taskScope?: string; projectId?: string | null; interlocutorName?: string | null }) => Promise<MemoryIpcResult<MemoryContextPayload>>
+  memorySearch?: (payload: { query?: string; limit?: number; interlocutorName?: string | null }) => Promise<MemoryIpcResult<MemoryScoredItem[]>>
   memoryLog?: (payload: Record<string, unknown>) => Promise<MemoryIpcResult<{ id: string }>>
   memoryPreference?: (payload: Record<string, unknown>) => Promise<MemoryIpcResult<{ id: string; keyName: string }>>
   memoryConsolidate?: (payload: { prompt?: string; reply?: string }) => Promise<MemoryIpcResult<{ logged: boolean }>>
@@ -308,6 +340,12 @@ interface AriaDesktopBridge {
     limit?: number
   }) => Promise<MemoryIpcResult<Array<Record<string, unknown>>>>
   memoryInvalidate?: (payload: { id?: string }) => Promise<MemoryIpcResult<{ invalidated: boolean }>>
+  memoryTaskSet?: (payload: Record<string, unknown>) => Promise<MemoryIpcResult<{ scope: string; keyName: string }>>
+  memoryTaskGet?: (payload: { scope?: string; projectId?: string | null; keyName?: string; operatorId?: string }) => Promise<MemoryIpcResult<Array<Record<string, unknown>>>>
+  memoryStyloObserve?: (payload: { text?: string }) => Promise<MemoryIpcResult<{ ok: boolean }>>
+  memoryInterlocutor?: (payload: Record<string, unknown>) => Promise<MemoryIpcResult<Record<string, unknown>>>
+  memoryInterlocutorGet?: (payload: { name?: string }) => Promise<MemoryIpcResult<Record<string, unknown> | null>>
+  memoryAspirationAdd?: (payload: Record<string, unknown>) => Promise<MemoryIpcResult<Record<string, unknown>>>
   memoryDeletePreference?: (payload: { keyName?: string }) => Promise<MemoryIpcResult<{ deleted: boolean }>>
   memoryForensicLog?: (payload: Record<string, unknown>) => Promise<MemoryIpcResult<{ id: string; sha256: string; compressed: boolean; bytes: number }>>
   memoryForensicSearch?: (payload: Record<string, unknown>) => Promise<MemoryIpcResult<{ results: unknown[] }>>
@@ -321,10 +359,14 @@ declare global {
 
 export interface MemoryRuntimeOptions {
   enabled: boolean
+  freeze_owner_stylometry: boolean
+  active_operator: string
 }
 
 export const DEFAULT_MEMORY_RUNTIME_OPTIONS: MemoryRuntimeOptions = {
   enabled: true,
+  freeze_owner_stylometry: false,
+  active_operator: 'owner',
 }
 
 export interface RuntimeConfigResult {
@@ -376,7 +418,11 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfigResult> => {
       transcription: normalizeTranscriptionRuntimeOptions(payload.transcription),
       overlay: normalizeOverlayRuntimeOptions(payload.overlay),
       sessionHealth: normalizeSessionHealthRuntimeOptions(payload.sessionHealth),
-      memory: { enabled: payload.memory?.enabled !== false },
+      memory: {
+        enabled: payload.memory?.enabled !== false,
+        freeze_owner_stylometry: payload.memory?.freeze_owner_stylometry === true,
+        active_operator: payload.memory?.active_operator?.trim() || 'owner',
+      },
       voice: normalizeVoiceRuntimeOptions(payload.voice),
       settingsPath: payload.settingsPath,
     }
@@ -399,16 +445,20 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfigResult> => {
 
 const normalizeVoiceRuntimeOptions = (value?: Partial<VoiceRuntimeOptions>): VoiceRuntimeOptions => ({
   enabled: value?.enabled === true,
-  engine: value?.engine === 'Chatterbox' ? 'Chatterbox' : 'F5',
+  engine: value?.engine === 'F5' ? 'F5' : 'Chatterbox',
+  device: value?.device === 'cpu' ? 'cpu' : value?.device === 'cuda' ? 'cuda' : 'auto',
   serviceBaseUrl: value?.serviceBaseUrl?.trim().replace(/\/$/, '') || DEFAULT_VOICE_RUNTIME_OPTIONS.serviceBaseUrl,
   refAudio: value?.refAudio?.trim() || DEFAULT_VOICE_RUNTIME_OPTIONS.refAudio,
   refText: value?.refText ?? '',
-  style: value?.style?.trim() || 'neutral',
+  // 'auto' = el servidor detecta el estilo por contenido emocional del texto.
+  // La UI conserva el override manual, pero el default ya no exige elegir.
+  style: value?.style?.trim() || 'auto',
   speed: Math.min(1.5, Math.max(0.5, Number(value?.speed) || 1.0)),
   nfeStep: Math.min(64, Math.max(4, Math.trunc(Number(value?.nfeStep) || 24))),
   exaggeration: Math.min(1, Math.max(0, Number.isFinite(Number(value?.exaggeration)) ? Number(value?.exaggeration) : 0.5)),
   watermark: value?.watermark !== false,
-  timeoutSeconds: Math.max(10, Number(value?.timeoutSeconds) || 120),
+  timeoutSeconds: Math.max(10, Number(value?.timeoutSeconds) || 300),
+  volume: Math.min(2, Math.max(0.1, Number(value?.volume) || 1.0)),
 })
 
 export const probeVoiceService = async (): Promise<VoiceProbeResult> =>

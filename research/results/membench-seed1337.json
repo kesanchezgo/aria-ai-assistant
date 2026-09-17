@@ -4,7 +4,7 @@
   "coverageAlpha": 1,
   "totalCases": 500,
   "embedder": "Xenova/all-MiniLM-L6-v2",
-  "generatedAt": "2026-09-11T02:37:31.595Z",
+  "generatedAt": "2026-09-13T09:34:38.215Z",
   "notes": "Retrieval-layer evaluation. Episodic ground truth = superseding active memory. Forensic and profile classes are deterministic stores mirrored across systems. k=5, RRF k=60. forensicFfr = mean Forensic Fidelity Rate (1 - normalized Levenshtein) of recovered L3 payloads vs ground truth.",
   "forensicFfr": {
     "cases": 100,
@@ -13,29 +13,29 @@
   },
   "latencyMs": {
     "lexical": {
-      "mean": 0.49333333333333335,
-      "p50": 0,
+      "mean": 0.59,
+      "p50": 1,
       "p95": 1
     },
     "vector": {
-      "mean": 2.533333333333333,
-      "p50": 2,
-      "p95": 3
+      "mean": 2.783333333333333,
+      "p50": 3,
+      "p95": 4
     },
     "hybrid": {
-      "mean": 3.19,
-      "p50": 3,
-      "p95": 4
+      "mean": 3.59,
+      "p50": 4,
+      "p95": 5
     },
     "hybridAdaptive": {
-      "mean": 3.15,
-      "p50": 3,
-      "p95": 4
+      "mean": 3.5733333333333333,
+      "p50": 4,
+      "p95": 5
     },
     "noCausal": {
-      "mean": 3.13,
+      "mean": 3.4433333333333334,
       "p50": 3,
-      "p95": 4
+      "p95": 5
     }
   },
   "judge": {

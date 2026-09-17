@@ -16,6 +16,7 @@ import {
   ScanLine,
   Send,
   Square,
+  Volume2,
   ZoomIn,
   ZoomOut,
   Zap,
@@ -34,6 +35,7 @@ import {
   loadRuntimeConfig,
   probeRuntimeChat,
   setDesktopOverlayMousePassthrough,
+  synthesizeVoiceReply,
   transcribeWaveBytes,
   transcribeWaveBytesWithBridge,
   type AudioRuntimeOptions,
@@ -417,6 +419,9 @@ function FloatingBubble({
   useRoleColor,
   animateTyping,
   onTypingDone,
+  speaking,
+  onSpeak,
+  onStopSpeak,
 }: {
   msg: OverlayMessage
   compact: boolean
@@ -429,6 +434,9 @@ function FloatingBubble({
   useRoleColor: boolean
   animateTyping: boolean
   onTypingDone: (id: number) => void
+  speaking: boolean
+  onSpeak: (id: number, content: string) => void
+  onStopSpeak: () => void
 }) {
   const [typedContent, setTypedContent] = useState('')
   const [copied, setCopied] = useState(false)
@@ -569,18 +577,33 @@ function FloatingBubble({
           ) : null}
         </p>
 
-        <button
-          type="button"
-          onClick={() => {
-            copyWithExecCommand(msg.content)
-            setCopied(true)
-            window.setTimeout(() => setCopied(false), 900)
-          }}
-          className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-md border opacity-0 transition group-hover:opacity-100"
-          style={{ backgroundColor: 'rgba(6,10,20,0.87)', borderColor: `${accent}35` }}
-        >
-          {copied ? <span style={{ color: 'var(--aria-success)', fontSize: 11 }}>✓</span> : <span style={{ color: 'var(--aria-text-ghost)', fontSize: 11 }}>⧉</span>}
-        </button>
+        <div className="absolute right-2 top-2 flex gap-1 opacity-0 transition group-hover:opacity-100">
+          {isAi ? (
+            <button
+              type="button"
+              onClick={() => (speaking ? onStopSpeak() : onSpeak(msg.id, msg.content))}
+              title={speaking ? 'Detener voz' : 'Escuchar con voz KIVA'}
+              className="flex h-6 w-6 items-center justify-center rounded-md border"
+              style={{ backgroundColor: 'rgba(6,10,20,0.87)', borderColor: `${accent}35` }}
+            >
+              {speaking
+                ? <span style={{ color: 'var(--aria-danger)', fontSize: 11 }}>■</span>
+                : <Volume2 size={11} style={{ color: 'var(--aria-text-ghost)' }} />}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => {
+              copyWithExecCommand(msg.content)
+              setCopied(true)
+              window.setTimeout(() => setCopied(false), 900)
+            }}
+            className="flex h-6 w-6 items-center justify-center rounded-md border"
+            style={{ backgroundColor: 'rgba(6,10,20,0.87)', borderColor: `${accent}35` }}
+          >
+            {copied ? <span style={{ color: 'var(--aria-success)', fontSize: 11 }}>✓</span> : <span style={{ color: 'var(--aria-text-ghost)', fontSize: 11 }}>⧉</span>}
+          </button>
+        </div>
       </div>
     </motion.article>
   )
@@ -697,6 +720,9 @@ export default function OverlayPanel({
   const [msgs, setMsgs] = useState<OverlayMessage[]>([])
   const [thinking, setThinking] = useState(false)
   const [lastAnimId, setLastAnimId] = useState<number | null>(null)
+  const [overlaySpeakingMessageId, setOverlaySpeakingMessageId] = useState<number | null>(null)
+  const overlayVoicePlayerRef = useRef<HTMLAudioElement | null>(null)
+  const overlayVoiceMessageIdRef = useRef<number | null>(null)
   const [audioRuntime, setAudioRuntime] = useState<AudioRuntimeOptions>(
     initialBackendSession?.runtime.audio ?? DEFAULT_AUDIO_RUNTIME_OPTIONS,
   )
@@ -731,6 +757,89 @@ export default function OverlayPanel({
   const [tokens, setTokens] = useState(0)
   const [words, setWords] = useState(0)
   const [viewportWidth, setViewportWidth] = useState(() => (typeof window === 'undefined' ? 1280 : window.innerWidth))
+
+  const stopOverlayVoice = useCallback(() => {
+    const player = overlayVoicePlayerRef.current
+    overlayVoicePlayerRef.current = null
+    overlayVoiceMessageIdRef.current = null
+    setOverlaySpeakingMessageId(null)
+
+    if (!player) {
+      return
+    }
+
+    try {
+      player.pause()
+    } catch {
+      // Ignorar errores de pausa en reproductores ya cerrados.
+    }
+
+    try {
+      URL.revokeObjectURL(player.src)
+    } catch {
+      // Ignorar.
+    }
+  }, [])
+
+  const overlaySpeakVoiceRef = useRef<(text: string, messageId?: number) => Promise<void>>(async () => undefined)
+  const overlayStopVoiceRef = useRef<() => void>(() => undefined)
+
+  const speakOverlayVoice = useCallback(async (text: string, messageId?: number) => {
+    try {
+      const runtime = await loadRuntimeConfig()
+      if (!runtime.voice.enabled) {
+        return
+      }
+
+      stopOverlayVoice()
+
+      const result = await synthesizeVoiceReply({ text })
+      if (!result.ok || !result.audioBase64) {
+        return
+      }
+
+      const binary = atob(result.audioBase64)
+      const bytes = new Uint8Array(binary.length)
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index)
+      }
+
+      const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'audio/wav' })
+      const url = URL.createObjectURL(blob)
+      const player = new Audio(url)
+      // Volumen configurable desde Settings, igual que en el panel principal.
+      player.volume = Math.min(2, Math.max(0.1, runtime.voice.volume || 1.0))
+      overlayVoicePlayerRef.current = player
+      overlayVoiceMessageIdRef.current = messageId ?? null
+      setOverlaySpeakingMessageId(messageId ?? null)
+      player.onended = () => {
+        if (overlayVoicePlayerRef.current === player) {
+          overlayVoicePlayerRef.current = null
+          overlayVoiceMessageIdRef.current = null
+          setOverlaySpeakingMessageId(null)
+        }
+
+        URL.revokeObjectURL(url)
+      }
+      player.onerror = () => {
+        if (overlayVoicePlayerRef.current === player) {
+          overlayVoicePlayerRef.current = null
+          overlayVoiceMessageIdRef.current = null
+          setOverlaySpeakingMessageId(null)
+        }
+
+        URL.revokeObjectURL(url)
+      }
+      await player.play()
+    } catch {
+      // La voz nunca rompe el chat: falla en silencio.
+    }
+  }, [stopOverlayVoice])
+
+  useEffect(() => {
+    overlaySpeakVoiceRef.current = speakOverlayVoice
+    overlayStopVoiceRef.current = stopOverlayVoice
+  }, [speakOverlayVoice, stopOverlayVoice])
 
   const endRef = useRef<HTMLDivElement | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -873,9 +982,15 @@ export default function OverlayPanel({
     setToolbarActivity(Date.now())
   }
 
-  const pushMessage = useCallback((payload: Omit<OverlayMessage, 'id'>) => {
-    setMsgs((prev) => [...prev, { ...payload, id: Date.now() + Math.floor(Math.random() * 999) }].slice(-maxMessages))
+  const pushMessageWithId = useCallback((payload: Omit<OverlayMessage, 'id'>) => {
+    const id = Date.now() + Math.floor(Math.random() * 999)
+    setMsgs((prev) => [...prev, { ...payload, id }].slice(-maxMessages))
+    return id
   }, [maxMessages])
+
+  const pushMessage = useCallback((payload: Omit<OverlayMessage, 'id'>) => {
+    pushMessageWithId(payload)
+  }, [pushMessageWithId])
 
   const appendMessageDelta = (id: number, delta: string) => {
     setMsgs((prev) =>
@@ -911,6 +1026,22 @@ export default function OverlayPanel({
   }, [])
 
   const initializeBackend = useCallback(async (forceRefresh = false) => {
+    // Con OpenAiCompatible el puente 8010 es irrelevante: el estado sigue al
+    // proveedor de chat activo, igual que en el panel principal.
+    try {
+      const runtime = await loadRuntimeConfig()
+      if (runtime.chat.provider === 'OpenAiCompatible') {
+        const probe = await probeRuntimeChat()
+        setApiConnection(probe.ok ? 'online' : 'offline')
+        setApiStatusText(
+          probe.ok ? `Chat · ${runtime.chat.model}` : `Chat no disponible: ${probe.error ?? 'sin respuesta'}`,
+        )
+        return probe.ok
+      }
+    } catch {
+      // Si falla la lectura de runtime, seguir al flujo de puente.
+    }
+
     const cached = getCachedBackendSession()
 
     if (!cached || forceRefresh) {
@@ -1015,8 +1146,9 @@ export default function OverlayPanel({
       const runtime = await loadRuntimeConfig()
       if (runtime.chat.provider === 'OpenAiCompatible') {
         const finalText = await sendWithOpenAiProvider(overlayMode, prompt)
-        pushMessage({ role: 'ai', content: finalText, time: nowClock() })
+        const createdId = pushMessageWithId({ role: 'ai', content: finalText, time: nowClock() })
         void playIncomingAiSound()
+        void overlaySpeakVoiceRef.current(finalText, createdId)
         setLastAnimId(null)
         setApiMs(Math.max(1, Math.round(performance.now() - startedAt)))
         setTokens((prev) => prev + messageTokens(finalText))
@@ -1185,6 +1317,20 @@ export default function OverlayPanel({
           await sendPromptWithBackend(prompt, fallbackText, signal, false)
           return
         }
+      }
+
+      // Con OpenAiCompatible no hay fallback silencioso: mostrar el error real.
+      try {
+        const runtimeNow = await loadRuntimeConfig()
+        if (runtimeNow.chat.provider === 'OpenAiCompatible') {
+          const detail = error instanceof Error ? error.message : String(error)
+          pushMessage({ role: 'ai', content: `No pude responder con ${runtimeNow.chat.model}: ${detail}`, time: nowClock() })
+          setApiConnection('offline')
+          setApiStatusText(`Chat no disponible: ${detail}`)
+          return
+        }
+      } catch {
+        // seguir al fallback de puente
       }
 
       pushMessage({ role: 'ai', content: fallbackText, time: nowClock() })
@@ -1841,6 +1987,33 @@ export default function OverlayPanel({
               </ToolbarSection>
 
               <ToolbarSection>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (overlaySpeakingMessageId !== null) {
+                      overlayStopVoiceRef.current()
+                      return
+                    }
+
+                    const lastAi = [...msgs].reverse().find((entry) => entry.role === 'ai' && entry.content.trim())
+                    if (lastAi) {
+                      void overlaySpeakVoiceRef.current(lastAi.content, lastAi.id)
+                    }
+                  }}
+                  aria-pressed={overlaySpeakingMessageId !== null}
+                  className="flex items-center gap-1.5 px-3 py-2 text-[10px]"
+                  style={{
+                    color: overlaySpeakingMessageId !== null ? theme.success : `${theme.primary}70`,
+                    backgroundColor: overlaySpeakingMessageId !== null ? `${theme.success}0c` : 'transparent',
+                  }}
+                  title={overlaySpeakingMessageId !== null ? 'Detener voz' : 'Leer ultima respuesta con voz KIVA'}
+                >
+                  {overlaySpeakingMessageId !== null ? <Square size={11} /> : <Volume2 size={11} />}
+                  <span className="hidden sm:inline">{overlaySpeakingMessageId !== null ? 'Callar' : 'Voz'}</span>
+                </button>
+              </ToolbarSection>
+
+              <ToolbarSection>
                 <div className="flex items-center gap-1.5 px-3 py-2">
                   <button
                     type="button"
@@ -2105,6 +2278,9 @@ export default function OverlayPanel({
                         labelColor={theme.textPrimary}
                         useRoleColor={roleColor}
                         animateTyping={enableAnimations && msg.role === 'ai' && msg.id === lastAnimId}
+                        speaking={overlaySpeakingMessageId === msg.id}
+                        onSpeak={(id, content) => void overlaySpeakVoiceRef.current(content, id)}
+                        onStopSpeak={() => overlayStopVoiceRef.current()}
                         onTypingDone={(id) => {
                           if (lastAnimId === id) {
                             setLastAnimId(null)

@@ -82,6 +82,25 @@ select {
     color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* Contraste de selects en modo oscuro: el desplegable nativo del SO se
+   pintaba en claro con texto claro heredado (ilegible). Fondo solido + popup
+   oscuro. En temas claros el color-scheme se ajusta por tema (ver abajo). */
+:root {
+  color-scheme: dark;
+}
+select option {
+  background-color: var(--aria-bg-deep);
+  color: var(--aria-text-primary);
+}
+
+[data-theme-light='true'] {
+  color-scheme: light;
+}
+[data-theme-light='true'] select option {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+
 :where(button, input, textarea, select):focus-visible {
   outline: none;
   box-shadow:

@@ -68,8 +68,23 @@ export function buildChatRequestBody(
 export function normalizeChatResponseData(endpoint: string, data: Record<string, unknown>): Record<string, unknown> {
   if (isResponsesEndpoint(endpoint)) return data
   const choices = Array.isArray(data['choices']) ? (data['choices'] as unknown[]) : []
-  const first = choices[0] as { message?: { content?: unknown }; text?: unknown } | undefined
-  const content = typeof first?.message?.content === 'string' ? first.message.content : typeof first?.text === 'string' ? first.text : ''
+  const first = choices[0] as { message?: { content?: unknown }; text?: unknown; delta?: { content?: unknown } } | undefined
+  const rawContent = first?.message?.content ?? first?.text ?? first?.delta?.content ?? ''
+  const content = Array.isArray(rawContent)
+    ? (rawContent as Array<{ text?: unknown; content?: unknown }>)
+        .map((part) => {
+          if (typeof part === 'string') return part
+          if (part && typeof part === 'object') {
+            if (typeof (part as { text?: unknown }).text === 'string') return (part as { text: string }).text
+            if (typeof (part as { content?: unknown }).content === 'string') return (part as { content: string }).content
+          }
+          return ''
+        })
+        .filter(Boolean)
+        .join('\n')
+    : typeof rawContent === 'string'
+      ? rawContent
+      : ''
   return {
     ...data,
     output_text: content,

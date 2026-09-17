@@ -49,6 +49,22 @@ appsettings.Development.local.json
 AGENTS.md
 CLAUDE.md
 
+# Local memory databases and SQLite sidecars (never commit personal data)
+.aria/
+*.db
+*.db-shm
+*.db-wal
+
+# Local scratch/debug metadata
+_cbinfo.py
+
+# Raw live-evaluation captures may contain prompts or private context;
+# publish a curated dataset/report instead of these logs by default.
+research/results/stress-live-*.jsonl
+research/results/stress-100-audit-*.jsonl
+research/results/stress-100-muse-local-*.jsonl
+research/results/voice-ab-*.json
+
 # OS files
 .DS_Store
 Thumbs.db

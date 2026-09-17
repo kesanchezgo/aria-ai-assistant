@@ -4,7 +4,7 @@ import { Brain, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react'
 import { HUD_EASE } from '../motionTokens'
 import { useTheme } from '../ThemeContext'
 
-type InspectorTab = 'memorias' | 'hechos' | 'decisiones'
+type InspectorTab = 'memorias' | 'hechos' | 'tarea' | 'decisiones'
 
 interface EpisodicRow {
   id: string
@@ -34,6 +34,16 @@ interface EngineStatus {
   episodicActive: number
   profileFacts: number
   forensicArtifacts: number
+  taskEntries?: number
+  taskByMode?: Record<string, number>
+}
+
+interface TaskRow {
+  scope: string
+  projectId: string | null
+  keyName: string
+  valueJson: string
+  updatedAt: string
 }
 
 const STATUS_COLORS: Record<string, string> = {
@@ -48,6 +58,7 @@ export const MemoryInspectorModal = ({ open, onClose }: { open: boolean; onClose
   const [query, setQuery] = useState('')
   const [episodic, setEpisodic] = useState<EpisodicRow[]>([])
   const [profile, setProfile] = useState<ProfileRow[]>([])
+  const [taskRows, setTaskRows] = useState<TaskRow[]>([])
   const [status, setStatus] = useState<EngineStatus | null>(null)
   const [loading, setLoading] = useState(false)
   const [ledgerOrder, setLedgerOrder] = useState('')
@@ -60,17 +71,21 @@ export const MemoryInspectorModal = ({ open, onClose }: { open: boolean; onClose
     setLoading(true)
     try {
       const bridge = window.ariaDesktop
-      const [statusResult, episodicResult, profileResult] = await Promise.all([
+      const [statusResult, episodicResult, profileResult, taskResult] = await Promise.all([
         bridge?.memoryStatus?.(),
         bridge?.memoryList?.({ kind: 'episodic', query: query.trim() || undefined, limit: 50 }),
         bridge?.memoryList?.({ kind: 'profile', limit: 100 }),
+        bridge?.memoryTaskGet?.({}),
       ])
-      if (statusResult?.ok && statusResult.data) setStatus(statusResult.data)
+      if (statusResult?.ok && statusResult.data) setStatus(statusResult.data as unknown as EngineStatus)
       if (episodicResult?.ok && Array.isArray(episodicResult.data)) {
         setEpisodic(episodicResult.data as unknown as EpisodicRow[])
       }
       if (profileResult?.ok && Array.isArray(profileResult.data)) {
         setProfile(profileResult.data as unknown as ProfileRow[])
+      }
+      if (taskResult?.ok && Array.isArray(taskResult.data)) {
+        setTaskRows(taskResult.data as unknown as TaskRow[])
       }
     } catch {
       // el inspector degrada a vacio, nunca rompe la app
@@ -187,6 +202,7 @@ export const MemoryInspectorModal = ({ open, onClose }: { open: boolean; onClose
               {status && (
                 <span style={{ fontSize: 10, color: theme.textMuted, marginLeft: 8 }}>
                   {String(status.episodicActive)} activas · {String(status.profileFacts)} hechos ·{' '}
+                  {String(status.taskEntries ?? 0)} en tarea ·{' '}
                   {status.onnx ? 'ONNX local' : 'fallback'} {String(status.dimensions)}d
                 </span>
               )}
@@ -210,7 +226,7 @@ export const MemoryInspectorModal = ({ open, onClose }: { open: boolean; onClose
             </div>
 
             <div style={{ display: 'flex', gap: 8, padding: '10px 18px 0' }}>
-              {(['memorias', 'hechos', 'decisiones'] as InspectorTab[]).map((candidate) => (
+              {(['memorias', 'hechos', 'tarea', 'decisiones'] as InspectorTab[]).map((candidate) => (
                 <button
                   key={candidate}
                   type="button"
@@ -377,6 +393,42 @@ export const MemoryInspectorModal = ({ open, onClose }: { open: boolean; onClose
                     </button>
                   </motion.div>
                 ))}
+
+              {tab === 'tarea' &&
+                !loading &&
+                taskRows.map((item, index) => (
+                  <motion.div
+                    key={`${item.scope}-${item.keyName}-${String(index)}`}
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.16, ease: HUD_EASE }}
+                    style={{
+                      border: `1px solid ${theme.primaryDim}66`,
+                      borderRadius: 10,
+                      padding: '10px 12px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4 }}>
+                      <span
+                        className="orbitron"
+                        style={{ fontSize: 9, letterSpacing: 1, color: theme.primary, border: `1px solid ${theme.primaryDim}`, borderRadius: 5, padding: '2px 6px' }}
+                      >
+                        {item.scope}
+                      </span>
+                      <span className="orbitron" style={{ fontSize: 10, color: theme.secondary }}>
+                        {item.keyName}
+                      </span>
+                      <span style={{ fontSize: 9, color: theme.textMuted, marginLeft: 'auto' }}>
+                        {item.updatedAt.slice(0, 10)}
+                      </span>
+                    </div>
+                    <div className="mono" style={{ fontSize: 11, color: theme.textPrimary, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{item.valueJson.slice(0, 600)}</div>
+                  </motion.div>
+                ))}
+
+              {tab === 'tarea' && !loading && taskRows.length === 0 && (
+                <div style={{ fontSize: 11, color: theme.textMuted, padding: 12 }}>Sin estado de tarea por modo todavia. Se llena solo al conversar.</div>
+              )}
 
               {tab === 'hechos' && !loading && profile.length === 0 && (
                 <div style={{ fontSize: 11, color: theme.textMuted, padding: 12 }}>Sin hechos permanentes todavia.</div>

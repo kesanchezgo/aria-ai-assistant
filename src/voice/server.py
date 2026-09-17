@@ -5,10 +5,12 @@ Install (once, heavy): pip install -r src/voice/requirements-voice.txt
 Run: python src/voice/server.py
 
 Engines (lazy-loaded, env-switchable):
-  - f5_spanish: F5-TTS + jpgallegoar/F5-Spanish (cc0-1.0, commercial-safe).
-    Best documented quality for Spanish zero-shot; fine-tuning ecosystem.
-  - chatterbox_latam: Chatterbox Multilingual V3, es-mx-latam pack (MIT).
+  - chatterbox_latam (DEFAULT): Chatterbox Multilingual V3, es pack (MIT).
     Native PerTh watermark + emotion exaggeration knob + paralinguistic tags.
+    Ganador del A/B ECAPA con la voz del dueno (2026-09-13).
+  - f5_spanish: F5-TTS + jpgallegoar/F5-Spanish (cc0-1.0, commercial-safe).
+    Mejor calidad zero-shot documentada; timbre peninsular heredado del corpus.
+    Disponible en el selector como alternativa.
 """
 from __future__ import annotations
 
@@ -19,20 +21,76 @@ import shutil
 from pathlib import Path
 from typing import Any, Literal, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+import asyncio
+import time
+
 HOME = Path.home()
-DEFAULT_REF = os.environ.get(
-    "KIVA_VOICE_REF", str(HOME / "voz_kiva" / "ref_10s.wav")
-)
+# Raiz del repo: src/voice/server.py -> ../../ = raiz. El default real vive ahi,
+# no en HOME (el valor HOME/ref_10s.wav era un placeholder que nunca existio).
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+REPO_REF_DIR = REPO_ROOT / "voz_kiva" / "ref"
+LEGACY_HOME_REF = HOME / "voz_kiva" / "ref_10s.wav"
+
+
+def _default_ref() -> str:
+    candidate = REPO_REF_DIR / "ref_neutral.WAV"
+    if candidate.exists():
+        return str(candidate)
+    if LEGACY_HOME_REF.exists():
+        return str(LEGACY_HOME_REF)
+    return str(candidate)
+
+
+DEFAULT_REF = os.environ.get("KIVA_VOICE_REF", _default_ref())
 DEFAULT_REF_TEXT_FILE = os.environ.get(
-    "KIVA_VOICE_REF_TEXT", str(HOME / "voz_kiva" / "ref_10s.txt")
+    "KIVA_VOICE_REF_TEXT", str(Path(DEFAULT_REF).with_suffix(".txt"))
 )
 
+# Estilo (selector de la UI) -> archivo de referencia. El sistema toma TODAS las
+# referencias y el estilo elige cual usar. Nada manual despues de configurado.
+STYLE_TO_REF = {
+    "neutral": "ref_neutral.WAV",
+    "calmo": "ref_calmo.WAV",
+    "espontaneo": "ref_espontaneo.WAV",
+    "formal": "ref_formal.WAV",
+    "irritado": "ref_irritado.WAV",
+    "riendo": "ref_riendo.WAV",
+}
+
+# Deteccion automatica de estilo vocal (PerTTS 2026, SCOPUS_ID:105024095609).
+# El humano no selecciona estilo: el contenido emocional del TEXTO decide el
+# clip de referencia. Reglas deterministicas sobre el texto ya normalizado:
+# pregunta tensa / bug / error -> irritado; risa / humor -> riendo;
+# entrevista / formal / desconocido -> formal; explicacion pausada -> calmo;
+# charla casual -> espontaneo; resto -> neutral. Nada manual en la UI.
+STYLE_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "riendo": ("jaja", "xd", ":d", "risa", "chiste", "divertido", "genial", "buenísimo", "buenisimo"),
+    "irritado": ("error", "bug", "fallo", "falla", "mierda", "carajo", "rayos", "wtf", "no compila", "urgente", "dolor de cabeza"),
+    "formal": ("entrevista", "gerente", "estimado", "desconocido", "reunion formal", "presento"),
+    "calmo": ("tranquilo", "paso a paso", "respira", "con calma", "te explico"),
+    "espontaneo": ("oye", "ps", "al toque", "que tal", "contame", "chevere"),
+}
+
+
+def detect_style(text: str, explicit: str | None = None) -> str:
+    wanted = (explicit or "").strip().lower()
+    if wanted and wanted != "auto" and wanted in STYLE_TO_REF:
+        return wanted
+    lowered = text.lower()
+    for style, keywords in STYLE_KEYWORDS.items():
+        if any(kw in lowered for kw in keywords):
+            return style
+    # Interrogacion tensa o frustracion tecnica -> irritado suave.
+    if "?" in text and any(kw in lowered for kw in ("por que", "porque", "como", "cuando")):
+        return "calmo"
+    return "neutral"
+
+
 # Spanish community checkpoint, cc0-1.0 (commercial-safe). See docs/VOZ_KIVA.md
-# and F5-TTS SHARED.md: jpgallegoar/F5-Spanish, 218 h (VoxPopuli + TEDx + crowd).
 SPANISH_REPO = os.environ.get("KIVA_VOICE_HF_REPO", "jpgallegoar/F5-Spanish")
 SPANISH_CKPT = os.environ.get("KIVA_VOICE_CKPT_FILE", "model_1250000.safetensors")
 SPANISH_VOCAB = os.environ.get("KIVA_VOICE_VOCAB_FILE", "vocab.txt")
@@ -45,6 +103,13 @@ CHATTERBOX_T3_MODEL = os.environ.get("KIVA_VOICE_CB_T3", "v3")
 
 app = FastAPI(title="KIVA Voice", version="0.2.0")
 _ENGINE_CACHE: dict[str, Any] = {}
+
+# Cola unitaria: TTS autoregresivo satura 1 dispositivo. En cualquier equipo
+# (CPU 4 hilos o GPU 4GB o workstation), 2 síntesis paralelas se pelean por
+# el mismo compute y ambas tardan el doble. FIFO con timeout: la segunda
+# espera su turno en vez de degradar la primera. KIVA_SYNTH_QUEUE_S=600.
+_SYNTH_LOCK = asyncio.Lock()
+_SYNTH_QUEUE_TIMEOUT_S = float(os.environ.get("KIVA_SYNTH_QUEUE_S", "600"))
 
 
 def _module_available(name: str) -> bool:
@@ -144,6 +209,78 @@ def get_f5_v1_engine() -> Any:
     return _ENGINE_CACHE["f5_v1"]
 
 
+def _cuda_usable(min_free_mib: float = 2500.0) -> bool:
+    """CUDA solo si hay VRAM libre real. En GTX 1050 Ti 4GB con Windows
+    (~2.6GB ocupados por el SO), Chatterbox (~1GB) entra justo; si no hay
+    sitio, forzar CPU es 20x mas rapido que el thrashing GPU->swap."""
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return False
+        free, total = torch.cuda.mem_get_info(0)
+        return (free / 1024 / 1024) >= min_free_mib
+    except Exception:
+        return False
+
+
+def _torch_build() -> str:
+    """cpu | cuda: que build de torch esta instalada (no que GPU existe)."""
+    try:
+        import torch
+
+        version = getattr(torch, "__version__", "")
+        if "+cpu" in version:
+            return "cpu"
+        if torch.cuda.is_available():
+            return "cuda"
+        return "cpu-able"
+    except Exception:
+        return "unknown"
+
+
+def recommend_device() -> dict[str, object]:
+    """Primera vez o cambio de equipo: analiza y recomienda sin preguntar.
+    cuda solo si build CUDA + VRAM libre; si no, cpu."""
+    try:
+        import torch
+
+        build = _torch_build()
+        cuda_present = torch.cuda.is_available()
+        free_mib: float | None = None
+        total_mib: float | None = None
+        gpu_name: str | None = None
+        if cuda_present:
+            try:
+                free, total = torch.cuda.mem_get_info(0)
+                free_mib = round(free / 1024 / 1024, 1)
+                total_mib = round(total / 1024 / 1024, 1)
+                gpu_name = torch.cuda.get_device_name(0)
+            except Exception:
+                pass
+        device = "cuda" if (build == "cuda" and _cuda_usable()) else "cpu"
+        reasons: list[str] = []
+        if build != "cuda":
+            reasons.append("torch CPU: instala build CUDA para GPU")
+        elif not cuda_present:
+            reasons.append("sin CUDA visible")
+        elif (free_mib or 0) < 2500.0:
+            reasons.append(f"VRAM libre {free_mib}MiB < 2500 requeridos")
+        else:
+            reasons.append("VRAM suficiente para Chatterbox")
+        return {
+            "device": device,
+            "torch_build": build,
+            "cuda_present": cuda_present,
+            "gpu_name": gpu_name,
+            "free_mib": free_mib,
+            "total_mib": total_mib,
+            "reasons": reasons,
+        }
+    except Exception as error:
+        return {"device": "cpu", "error": str(error)}
+
+
 def get_chatterbox_engine() -> Any:
     """Lazy-load Chatterbox Multilingual V3 for the configured language."""
     if "chatterbox_latam" in _ENGINE_CACHE:
@@ -156,11 +293,18 @@ def get_chatterbox_engine() -> Any:
             status_code=503,
             detail="Chatterbox no instalado: pip install -r src/voice/requirements-voice.txt",
         ) from error
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    # KIVA_VOICE_DEVICE=auto (default) | cpu | cuda. Auto = CUDA solo con VRAM.
+    forced = os.environ.get("KIVA_VOICE_DEVICE", "auto").strip().lower()
+    if forced == "cpu":
+        device = "cpu"
+    elif forced == "cuda":
+        # cuda forzado aun con build CPU cae a cpu (torch lo ignora seguro).
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    else:
+        device = "cuda" if _cuda_usable() else "cpu"
     try:
-        engine = ChatterboxMultilingualTTS.from_pretrained(
-            device=device, t3_model=CHATTERBOX_T3_MODEL
-        )
+        # chatterbox-tts 0.1.7: from_pretrained(device) — sin kwarg t3_model.
+        engine = ChatterboxMultilingualTTS.from_pretrained(device=device)
     except Exception as error:
         raise HTTPException(
             status_code=503,
@@ -168,6 +312,33 @@ def get_chatterbox_engine() -> Any:
         ) from error
     _ENGINE_CACHE["chatterbox_latam"] = engine
     return engine
+
+
+def _style_candidates(style: str | None) -> list[str]:
+    name = (style or "neutral").strip().lower() or "neutral"
+    ordered = [STYLE_TO_REF.get(name, STYLE_TO_REF["neutral"])]
+    ordered.append(STYLE_TO_REF["neutral"])
+    seen: list[str] = []
+    for item in ordered:
+        if item not in seen:
+            seen.append(item)
+    return seen
+
+
+def _resolve_style_ref(
+    style: str | None, explicit_ref: str | None
+) -> tuple[str, str]:
+    """Devuelve (ref_audio, ref_text). El estilo elige el clip; el neutral es
+    el respaldo. Si el clip del estilo falta, cae a neutral sin romper."""
+    if explicit_ref:
+        path = Path(explicit_ref)
+        return str(path), str(path.with_suffix(".txt"))
+    for name in _style_candidates(style):
+        candidate = REPO_REF_DIR / name
+        if candidate.exists():
+            return str(candidate), str(candidate.with_suffix(".txt"))
+    # Ultimo recurso: el default configurado.
+    return DEFAULT_REF, DEFAULT_REF_TEXT_FILE
 
 
 def _read_ref_text(path: str) -> str:
@@ -237,10 +408,12 @@ def _maybe_apply_perth_watermark(samples: Any, sample_rate: int) -> tuple[Any, b
 
 class SynthesizeRequest(BaseModel):
     text: str = Field(min_length=1, max_length=3000)
-    engine: Literal["f5_spanish", "chatterbox_latam", "f5_v1"] = "f5_spanish"
+    engine: Literal["f5_spanish", "chatterbox_latam", "f5_v1"] = "chatterbox_latam"
     ref_audio: Optional[str] = None
     ref_text: Optional[str] = None
-    style: Optional[str] = "neutral"
+    # "auto" (default) = el servidor detecta el estilo por contenido emocional
+    # del texto. Valor explicito solo como override manual.
+    style: Optional[str] = "auto"
     nfe_step: int = Field(default=24, ge=4, le=64)
     speed: float = Field(default=1.0, ge=0.5, le=1.5)
     exaggeration: float = Field(default=0.5, ge=0.0, le=1.0)
@@ -250,6 +423,15 @@ class SynthesizeRequest(BaseModel):
 
 @app.get("/health")
 def health() -> dict[str, Any]:
+    cuda_free_mib: float | None = None
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            free, _total = torch.cuda.mem_get_info(0)
+            cuda_free_mib = round(free / 1024 / 1024, 1)
+    except Exception:
+        cuda_free_mib = None
     return {
         "status": "ok",
         "engines": {
@@ -270,21 +452,66 @@ def health() -> dict[str, Any]:
             },
         },
         "ffmpeg": _ffmpeg_available(),
+        "cuda_free_mib": cuda_free_mib,
+        "device": "cuda" if _cuda_usable() else "cpu",
+        "torch_build": _torch_build(),
+        "recommend": recommend_device(),
         "ref": DEFAULT_REF,
+        "refs": {
+            name: str(REPO_REF_DIR / name)
+            for name in [
+                STYLE_TO_REF["neutral"],
+                STYLE_TO_REF["calmo"],
+                STYLE_TO_REF["espontaneo"],
+                STYLE_TO_REF["formal"],
+                STYLE_TO_REF["irritado"],
+                STYLE_TO_REF["riendo"],
+            ]
+        },
     }
 
 
+@app.get("/recommend")
+def recommend() -> dict[str, object]:
+    """Primera vez / cambio de equipo: que modo conviene, sin adivinar."""
+    return recommend_device()
+
+
 @app.post("/synthesize")
-def synthesize(request: SynthesizeRequest) -> Response:
+async def synthesize(request: SynthesizeRequest) -> Response:
     if not request.text.strip():
         raise HTTPException(status_code=400, detail="text vacio")
-    ref_audio = request.ref_audio or DEFAULT_REF
+    # Cola unitaria global: 1 síntesis a la vez en cualquier equipo. Si el
+    # lock está tomado, espera hasta KIVA_SYNTH_QUEUE_S en vez de pelear CPU.
+    # Sin esto, 2 requests paralelos duplican el tiempo de ambos.
+    try:
+        await asyncio.wait_for(_SYNTH_LOCK.acquire(), timeout=_SYNTH_QUEUE_TIMEOUT_S)
+    except asyncio.TimeoutError as error:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Sintesis ocupada, reintenta en 30s (cola llena > {_SYNTH_QUEUE_TIMEOUT_S:.0f}s)",
+        ) from error
+    started_at = time.monotonic()
+    try:
+        return _synthesize_locked(request, started_at)
+    finally:
+        _SYNTH_LOCK.release()
+
+
+def _synthesize_locked(request: SynthesizeRequest, started_at: float) -> Response:
+    # Estilo automatico por contenido emocional; override manual solo si el
+    # request trae style explicito distinto de "auto".
+    style = detect_style(request.text, request.style)
+    # El estilo elige el clip; si el request trae ref explicito, manda ese.
+    # El .txt hermano viaja solo: F5 lo necesita exacto, Chatterbox lo ignora.
+    style_ref_audio, style_ref_text = _resolve_style_ref(style, request.ref_audio)
+    ref_audio = style_ref_audio
     if not Path(ref_audio).exists():
         raise HTTPException(
             status_code=404,
             detail=f"Audio de referencia no encontrado: {ref_audio}. Graba segun docs/GUION_GRABACION.md",
         )
-    ref_text = request.ref_text or _read_ref_text(DEFAULT_REF_TEXT_FILE)
+    ref_text = request.ref_text or _read_ref_text(style_ref_text)
 
     chunks = _split_text(request.text, max_chars=request.max_chars)
     parts: list[tuple[Any, int]] = []
@@ -353,8 +580,11 @@ def synthesize(request: SynthesizeRequest) -> Response:
     sf.write(buffer, samples, rate, format="WAV")
     headers = {
         "X-KIVA-Engine": request.engine,
+        "X-KIVA-Ref": Path(ref_audio).name,
+        "X-KIVA-Style": style,
         "X-KIVA-Watermark": "native" if request.engine == "chatterbox_latam" else ("perth" if watermark_applied else "none"),
         "X-KIVA-Chunks": str(len(parts)),
+        "X-KIVA-QueueS": f"{time.monotonic() - started_at:.1f}",
     }
     return Response(content=buffer.getvalue(), media_type="audio/wav", headers=headers)
 

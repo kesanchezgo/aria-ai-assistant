@@ -21,6 +21,8 @@ const STORAGE_KEY = 'aria-theme-id'
 
 const applyThemeCssVars = (theme: AppTheme) => {
   const root = document.documentElement
+  const isLight = theme.id === 'porcelain' || theme.id === 'glacier'
+  root.setAttribute('data-theme-light', isLight ? 'true' : 'false')
   root.style.setProperty('--aria-bg', theme.bg)
   root.style.setProperty('--aria-bg-deep', theme.bgDeep)
   root.style.setProperty('--aria-bg-card', theme.bgCard)

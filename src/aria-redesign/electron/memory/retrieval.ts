@@ -4,6 +4,8 @@ import type { EmbeddingEngine } from './embeddings'
 
 export type MemoryScope = 'workspace' | 'personal' | 'research'
 export type MemoryStatus = 'active' | 'superseded' | 'deprecated'
+export type SubjectType = 'CREATOR' | 'OPERATOR'
+export type PrivacyTier = 'PUBLIC_LEGACY' | 'FAMILY_ONLY' | 'CONFIDENTIAL_VAULT'
 
 /**
  * Reciprocal Rank Fusion constant from the canonical paper (Cormack, Clarke
@@ -11,12 +13,62 @@ export type MemoryStatus = 'active' | 'superseded' | 'deprecated'
  */
 export const RRF_K = 60
 
+/**
+ * Minimum cosine similarity accepted from the dense retrieval path. The value
+ * is intentionally exported/configurable: 0.35 keeps useful paraphrase
+ * candidates while rejecting more weakly related vector-only noise.
+ */
+export const DEFAULT_MIN_VECTOR_RELEVANCE = 0.35
+
+/** Final deterministic floor applied to vector-backed fused results. */
+export const DEFAULT_MIN_RELEVANCE_FLOOR = DEFAULT_MIN_VECTOR_RELEVANCE
+
+/**
+ * `vec0` uses L2 distance unless a different metric is declared on the table.
+ * This project stores L2-normalized vectors, so cosine similarity is
+ * `1 - (L2 distance² / 2)`. Keeping the conversion here prevents treating a
+ * lower-is-better sqlite-vec distance as a higher-is-better relevance score.
+ */
+export function sqliteVecDistanceToCosineRelevance(distance: number): number {
+  if (!Number.isFinite(distance) || distance < 0) return -1
+  return Math.max(-1, Math.min(1, 1 - (distance * distance) / 2))
+}
+
+function normalizeRelevanceFloor(value: number, name: string): number {
+  if (!Number.isFinite(value) || value < -1 || value > 1) {
+    throw new RangeError(`${name} must be a finite number between -1 and 1`)
+  }
+  return value
+}
+
+/**
+ * Bypass historico: si el usuario pregunta por el pasado descartado, el
+ * retrieval incluye superseded/deprecated JUNTO a la vigente (marcadas por
+ * status) en vez de ocultarlas. Sin esto, "que usabamos antes" fuerza al
+ * LLM a alucinar porque el filtro `active` lo oculta todo.
+ */
+export function wantsHistoricalScope(query: string): boolean {
+  return /(antes de|que us[aá]bamos|que (era|ten[ií]amos) antes|por qu[eé] lo descartamos|por que lo descartamos|historia de|evoluci[oó]n de|como era antes|cómo era antes|versiones anteriores|que hab[ií]a antes)/i.test(
+    query,
+  )
+}
+
 export interface HybridSearchFilters {
   scope?: MemoryScope
   projectId?: string | null
+  /** String-compatible category filter; the concrete enum lives in tools.ts. */
+  category?: string
   fromIso?: string | null
   toIso?: string | null
   limit?: number
+  /** Minimum cosine relevance for dense candidates before RRF fusion. */
+  minVectorRelevance?: number
+  /** Final floor for entries that have a dense-retrieval contribution. */
+  minRelevanceFloor?: number
+  /** Active tenant used to enforce privacy before ranking. */
+  activeOperator?: string
+  /** Social-graph identity used to derive family/stranger access. */
+  interlocutorName?: string | null
   /** Candidate pool multiplier before fusion (default 4, min pool 20). */
   candidateFactor?: number
   /**
@@ -63,10 +115,16 @@ interface EpisodicRow {
   summary: string
   rationale: string | null
   status: MemoryStatus
+  supersedes_id: string | null
+  subject_type: SubjectType
+  operator_id: string
+  privacy_tier: PrivacyTier
+  is_immutable: number
 }
 
 const EPISODIC_COLUMNS = `em.id, em.timestamp, em.scope, em.project_id, em.session_id,
-  em.author, em.category, em.summary, em.rationale, em.status`
+  em.author, em.category, em.summary, em.rationale, em.status, em.supersedes_id,
+  em.subject_type, em.operator_id, em.privacy_tier, em.is_immutable`
 
 /**
  * High-frequency function words poison OR queries: they match huge doc pools
@@ -127,6 +185,7 @@ interface FusionEntry {
   lexicalRank: number | null
   vectorRank: number | null
   vectorDistance: number | null
+  vectorRelevance: number | null
 }
 
 export class HybridRetriever {
@@ -134,12 +193,67 @@ export class HybridRetriever {
   private readonly embedder: EmbeddingEngine
   readonly rrfK: number
   private readonly adaptiveDefault: boolean
+  private readonly minVectorRelevance: number
+  private readonly minRelevanceFloor: number
 
-  constructor(db: SqliteDb, embedder: EmbeddingEngine, rrfK: number = RRF_K, adaptiveDefault = false) {
+  private privacyAccess(filters: HybridSearchFilters): { sql: string; params: unknown[] } {
+    const activeOperator = filters.activeOperator?.trim() || 'owner'
+    if (activeOperator === 'owner') {
+      return {
+        sql: "((em.subject_type = 'CREATOR' AND em.privacy_tier IN ('PUBLIC_LEGACY', 'FAMILY_ONLY', 'CONFIDENTIAL_VAULT')) OR (em.subject_type = 'OPERATOR' AND em.operator_id = ?))",
+        params: ['owner'],
+      }
+    }
+
+    let familyTrusted = false
+    const interlocutorName = filters.interlocutorName ?? activeOperator
+    if (interlocutorName) {
+      const rows = this.db.prepare(
+        'SELECT relation_type, trust_score FROM interlocutor_graph WHERE name = ?',
+      ).all(interlocutorName) as Array<{ relation_type: string; trust_score: number }>
+      // Ambiguous names are intentionally treated as strangers.
+      familyTrusted = rows.length === 1 && rows[0].relation_type === 'family' && rows[0].trust_score >= 0.8
+    }
+    const tiers = familyTrusted ? ['PUBLIC_LEGACY', 'FAMILY_ONLY'] : ['PUBLIC_LEGACY']
+    const placeholders = tiers.map(() => '?').join(', ')
+    return {
+      sql: `(em.privacy_tier IN (${placeholders}) OR (em.subject_type = 'OPERATOR' AND em.operator_id = ?))`,
+      params: [...tiers, activeOperator],
+    }
+  }
+
+  private isVisible(row: EpisodicRow, filters: HybridSearchFilters): boolean {
+    const activeOperator = filters.activeOperator?.trim() || 'owner'
+    if (activeOperator === 'owner') {
+      return (row.subject_type === 'CREATOR' && ['PUBLIC_LEGACY', 'FAMILY_ONLY', 'CONFIDENTIAL_VAULT'].includes(row.privacy_tier))
+        || (row.subject_type === 'OPERATOR' && row.operator_id === 'owner')
+    }
+    let familyTrusted = false
+    const interlocutorName = filters.interlocutorName ?? activeOperator
+    if (interlocutorName) {
+      const rows = this.db.prepare(
+        'SELECT relation_type, trust_score FROM interlocutor_graph WHERE name = ?',
+      ).all(interlocutorName) as Array<{ relation_type: string; trust_score: number }>
+      familyTrusted = rows.length === 1 && rows[0].relation_type === 'family' && rows[0].trust_score >= 0.8
+    }
+    const tierAllowed = row.privacy_tier === 'PUBLIC_LEGACY' || (familyTrusted && row.privacy_tier === 'FAMILY_ONLY')
+    return tierAllowed || (row.subject_type === 'OPERATOR' && row.operator_id === activeOperator)
+  }
+
+  constructor(
+    db: SqliteDb,
+    embedder: EmbeddingEngine,
+    rrfK: number = RRF_K,
+    adaptiveDefault = false,
+    minVectorRelevance: number = DEFAULT_MIN_VECTOR_RELEVANCE,
+    minRelevanceFloor: number = DEFAULT_MIN_RELEVANCE_FLOOR,
+  ) {
     this.db = db
     this.embedder = embedder
     this.rrfK = rrfK
     this.adaptiveDefault = adaptiveDefault
+    this.minVectorRelevance = normalizeRelevanceFloor(minVectorRelevance, 'minVectorRelevance')
+    this.minRelevanceFloor = normalizeRelevanceFloor(minRelevanceFloor, 'minRelevanceFloor')
   }
 
   /** BM25-ordered lexical candidates (best first). Rank 1 = best. */
@@ -160,6 +274,7 @@ export class HybridRetriever {
   ): { rows: EpisodicRow[]; coverage: number } {
     const match = buildFtsQuery(query)
     if (!match) return { rows: [], coverage: 0 }
+    const privacy = this.privacyAccess(filters)
     const sql = `SELECT ${EPISODIC_COLUMNS}
       FROM episodic_fts f
       JOIN episodic_memory em ON em.rowid = f.rowid
@@ -167,21 +282,55 @@ export class HybridRetriever {
         AND (? IS NULL OR em.status = ?)
         AND (? IS NULL OR em.scope = ?)
         AND (? IS NULL OR em.project_id = ?)
+        AND (? IS NULL OR em.category = ?)
         AND (? IS NULL OR em.timestamp >= ?)
         AND (? IS NULL OR em.timestamp <= ?)
+        AND ${privacy.sql}
       ORDER BY bm25(episodic_fts)
       LIMIT ?`
     const scope = filters.scope ?? null
     const projectId = filters.projectId ?? null
+    const category = filters.category ?? null
     const from = filters.fromIso ?? null
     const to = filters.toIso ?? null
     const status = filters.includeInactive ? null : 'active'
     const rows = this.db
       .prepare(sql)
-      .all(match, status, status, scope, scope, projectId, projectId, from, from, to, to, limit) as EpisodicRow[]
+      .all(match, status, status, scope, scope, projectId, projectId, category, category, from, from, to, to, ...privacy.params, limit) as EpisodicRow[]
     const queryTerms = queryTermsOf(query)
     const coverage = computeTermCoverage(queryTerms, rows)
     return { rows, coverage }
+  }
+
+  /**
+   * Historical retrieval must preserve explicit causal lineage even when an
+   * ancestor shares no lexical terms with the question. The relevance floor
+   * protects normal retrieval from vector noise; a `supersedes_id` edge is a
+   * stronger, audited signal and is therefore restored only for historical
+   * queries.
+   */
+  private causalAncestors(seed: EpisodicRow, filters: HybridSearchFilters): EpisodicRow[] {
+    const ancestors: EpisodicRow[] = []
+    const seen = new Set<string>()
+    const privacy = this.privacyAccess(filters)
+    let nextId = seed.supersedes_id
+    while (nextId && !seen.has(nextId)) {
+      seen.add(nextId)
+      const row = this.db
+        .prepare(`SELECT ${EPISODIC_COLUMNS} FROM episodic_memory em WHERE em.id = ? AND ${privacy.sql}`)
+        .get(nextId, ...privacy.params) as EpisodicRow | undefined
+      if (!row) break
+      if (filters.scope && row.scope !== filters.scope) break
+      if (filters.projectId && row.project_id !== filters.projectId) break
+      if (filters.category && row.category !== filters.category) break
+      if (filters.fromIso && row.timestamp < filters.fromIso) break
+      if (filters.toIso && row.timestamp > filters.toIso) break
+      if (!filters.includeInactive && row.status !== 'active') break
+      if (!this.isVisible(row, filters)) break
+      ancestors.push(row)
+      nextId = row.supersedes_id
+    }
+    return ancestors
   }
 
   /** KNN vector candidates (nearest first). Rank 1 = nearest. */
@@ -189,8 +338,12 @@ export class HybridRetriever {
     queryVector: Float32Array,
     filters: HybridSearchFilters,
     limit: number,
-  ): Array<{ row: EpisodicRow; distance: number }> {
+  ): Array<{ row: EpisodicRow; distance: number; relevance: number }> {
     if (queryVector.length === 0) return []
+    const minVectorRelevance = normalizeRelevanceFloor(
+      filters.minVectorRelevance ?? this.minVectorRelevance,
+      'minVectorRelevance',
+    )
     const blob = Buffer.from(queryVector.buffer, queryVector.byteOffset, queryVector.byteLength)
     const knn = this.db
       .prepare('SELECT v.rowid AS vec_rowid, v.distance FROM vec_episodic v WHERE v.embedding MATCH ? AND k = ? ORDER BY distance')
@@ -207,12 +360,13 @@ export class HybridRetriever {
     const memoryIds = [...new Set(memoryIdByRowid.values())]
     if (memoryIds.length === 0) return []
     const idPlaceholders = memoryIds.map(() => '?').join(',')
+    const privacy = this.privacyAccess(filters)
     const rows = this.db
-      .prepare(`SELECT ${EPISODIC_COLUMNS} FROM episodic_memory em WHERE em.id IN (${idPlaceholders})`)
-      .all(...memoryIds) as EpisodicRow[]
+      .prepare(`SELECT ${EPISODIC_COLUMNS} FROM episodic_memory em WHERE em.id IN (${idPlaceholders}) AND ${privacy.sql}`)
+      .all(...memoryIds, ...privacy.params) as EpisodicRow[]
     const rowById = new Map(rows.map((row) => [row.id, row]))
 
-    const result: Array<{ row: EpisodicRow; distance: number }> = []
+    const result: Array<{ row: EpisodicRow; distance: number; relevance: number }> = []
     for (const hit of knn) {
       const memoryId = memoryIdByRowid.get(hit.vec_rowid)
       if (!memoryId) continue
@@ -221,9 +375,12 @@ export class HybridRetriever {
       if (!filters.includeInactive && row.status !== 'active') continue
       if (filters.scope && row.scope !== filters.scope) continue
       if (filters.projectId && row.project_id !== filters.projectId) continue
+      if (filters.category && row.category !== filters.category) continue
       if (filters.fromIso && row.timestamp < filters.fromIso) continue
       if (filters.toIso && row.timestamp > filters.toIso) continue
-      result.push({ row, distance: hit.distance })
+      const relevance = sqliteVecDistanceToCosineRelevance(hit.distance)
+      if (relevance < minVectorRelevance) continue
+      result.push({ row, distance: hit.distance, relevance })
     }
     return result
   }
@@ -233,25 +390,45 @@ export class HybridRetriever {
    * (score(d) = sum over systems of 1/(k + rank)). sqlite-vec 0.1.x cannot
    * filter inside KNN, so vector candidates are post-filtered; the pool
    * multiplier absorbs the loss.
+   *
+   * Causalidad reversa (pregunta historica explicita): por defecto solo
+   * `active` para no servir decisiones muertas como vigentes. Si el prompt
+   * pide el pasado descartado ("antes de", "que usabamos", "por que lo
+   * descartamos"), el bypass trae superseded/deprecated JUNTO a la activa
+   * vigente, marcadas por status para que el modelo narre el cambio sin
+   * alucinar. Ver `wantsHistoricalScope`.
    */
   async search(query: string, filters: HybridSearchFilters = {}): Promise<ScoredMemory[]> {
-    const limit = filters.limit ?? 5
-    const pool = Math.max(limit * (filters.candidateFactor ?? 4), 20)
+    const historical = filters.includeInactive ?? wantsHistoricalScope(query)
+    const effective: HybridSearchFilters = { ...filters, includeInactive: historical }
+    const limit = effective.limit ?? 5
+    const minRelevanceFloor = normalizeRelevanceFloor(
+      effective.minRelevanceFloor ?? this.minRelevanceFloor,
+      'minRelevanceFloor',
+    )
+    const pool = Math.max(limit * (effective.candidateFactor ?? 4), 20)
     const queryVector = await this.embedder.embed(query)
-    const vectorRows = this.vectorSearch(queryVector, filters, pool)
+    const vectorRows = this.vectorSearch(queryVector, effective, pool)
 
-    const adaptive = filters.adaptive ?? this.adaptiveDefault
-    const detailed = adaptive ? this.lexicalSearchDetailed(query, filters, pool) : null
-    const lexicalRows = detailed ? detailed.rows : this.lexicalSearch(query, filters, pool)
+    const adaptive = effective.adaptive ?? this.adaptiveDefault
+    const detailed = adaptive ? this.lexicalSearchDetailed(query, effective, pool) : null
+    const lexicalRows = detailed ? detailed.rows : this.lexicalSearch(query, effective, pool)
     const coverage = detailed ? detailed.coverage : 1
 
     const fused = new Map<string, FusionEntry>()
     for (let i = 0; i < lexicalRows.length; i += 1) {
       const rank = i + 1
       const row = lexicalRows[i]
-      const weight = adaptive ? Math.pow(coverage, filters.coverageAlpha ?? 1) : 1
+      const weight = adaptive ? Math.pow(coverage, effective.coverageAlpha ?? 1) : 1
       if (weight <= 0) break
-      fused.set(row.id, { row, score: weight / (this.rrfK + rank), lexicalRank: rank, vectorRank: null, vectorDistance: null })
+      fused.set(row.id, {
+        row,
+        score: weight / (this.rrfK + rank),
+        lexicalRank: rank,
+        vectorRank: null,
+        vectorDistance: null,
+        vectorRelevance: null,
+      })
     }
     for (let i = 0; i < vectorRows.length; i += 1) {
       const rank = i + 1
@@ -262,6 +439,7 @@ export class HybridRetriever {
         existing.score += contribution
         existing.vectorRank = rank
         existing.vectorDistance = candidate.distance
+        existing.vectorRelevance = candidate.relevance
       } else {
         fused.set(candidate.row.id, {
           row: candidate.row,
@@ -269,11 +447,39 @@ export class HybridRetriever {
           lexicalRank: null,
           vectorRank: rank,
           vectorDistance: candidate.distance,
+          vectorRelevance: candidate.relevance,
         })
       }
     }
 
+    if (historical) {
+      // Add explicit ancestors after fusion, so they are not lost merely
+      // because the historical question uses different vocabulary. Their
+      // score stays immediately below the causal child and they bypass the
+      // vector floor because the causal edge is the relevance proof.
+      const seeds = [...fused.values()]
+      for (const seed of seeds) {
+        let childScore = seed.score
+        for (const ancestor of this.causalAncestors(seed.row, effective)) {
+          if (fused.has(ancestor.id)) {
+            childScore = Math.max(0, childScore - Number.EPSILON)
+            continue
+          }
+          childScore = Math.max(0, childScore - Number.EPSILON)
+          fused.set(ancestor.id, {
+            row: ancestor,
+            score: childScore,
+            lexicalRank: null,
+            vectorRank: null,
+            vectorDistance: null,
+            vectorRelevance: null,
+          })
+        }
+      }
+    }
+
     return [...fused.values()]
+      .filter((entry) => entry.vectorRelevance === null || entry.vectorRelevance >= minRelevanceFloor)
       .sort((a, b) => b.score - a.score)
       .slice(0, limit)
       .map((entry) => ({

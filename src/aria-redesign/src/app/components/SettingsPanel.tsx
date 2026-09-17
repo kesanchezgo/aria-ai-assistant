@@ -74,6 +74,8 @@ interface SettingsState {
   chatHasApiKey: boolean
   chatApiKeyAction: 'keep' | 'replace' | 'delete'
   memoryEnabled: boolean
+  memoryFreezeOwnerStylometry: boolean
+  memoryActiveOperator: string
   sttEnabled: boolean
   sttEngine: string
   sttWhisperExePath: string
@@ -93,6 +95,7 @@ interface SettingsState {
   audioTargetSource: string
   voiceEnabled: boolean
   voiceEngine: string
+  voiceDevice: string
   voiceServiceBaseUrl: string
   voiceRefAudio: string
   voiceRefText: string
@@ -100,6 +103,7 @@ interface SettingsState {
   voiceSpeed: string
   voiceNfeStep: string
   voiceExaggeration: string
+  voiceVolume: string
   voiceWatermark: boolean
   voiceTimeoutSeconds: string
   overlayOpacity: string
@@ -141,6 +145,8 @@ const DEFAULTS: SettingsState = {
   chatHasApiKey: false,
   chatApiKeyAction: 'keep',
   memoryEnabled: true,
+  memoryFreezeOwnerStylometry: false,
+  memoryActiveOperator: 'owner',
   sttEnabled: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.enabled,
   sttEngine: ENGINE_OPTIONS[0],
   sttWhisperExePath: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.whisperExecutablePath,
@@ -160,6 +166,7 @@ const DEFAULTS: SettingsState = {
   audioTargetSource: DEFAULT_AUDIO_RUNTIME_OPTIONS.targetSource,
   voiceEnabled: DEFAULT_VOICE_RUNTIME_OPTIONS.enabled,
   voiceEngine: DEFAULT_VOICE_RUNTIME_OPTIONS.engine,
+  voiceDevice: DEFAULT_VOICE_RUNTIME_OPTIONS.device,
   voiceServiceBaseUrl: DEFAULT_VOICE_RUNTIME_OPTIONS.serviceBaseUrl,
   voiceRefAudio: DEFAULT_VOICE_RUNTIME_OPTIONS.refAudio,
   voiceRefText: DEFAULT_VOICE_RUNTIME_OPTIONS.refText,
@@ -167,6 +174,7 @@ const DEFAULTS: SettingsState = {
   voiceSpeed: String(DEFAULT_VOICE_RUNTIME_OPTIONS.speed),
   voiceNfeStep: String(DEFAULT_VOICE_RUNTIME_OPTIONS.nfeStep),
   voiceExaggeration: String(DEFAULT_VOICE_RUNTIME_OPTIONS.exaggeration),
+  voiceVolume: String(DEFAULT_VOICE_RUNTIME_OPTIONS.volume),
   voiceWatermark: DEFAULT_VOICE_RUNTIME_OPTIONS.watermark,
   voiceTimeoutSeconds: String(DEFAULT_VOICE_RUNTIME_OPTIONS.timeoutSeconds),
   overlayOpacity: String(Math.round(DEFAULT_OVERLAY_RUNTIME_OPTIONS.opacity * 100)),
@@ -275,6 +283,8 @@ const formToRuntimePayload = (form: SettingsState): RuntimeConfigUpdatePayload =
     },
     memory: {
       enabled: form.memoryEnabled,
+      freezeOwnerStylometry: form.memoryFreezeOwnerStylometry,
+      activeOperator: form.memoryActiveOperator.trim() || 'owner',
     },
     audio: {
       silenceToCloseMs: toInteger(form.audioSilenceToCloseMs, DEFAULT_AUDIO_RUNTIME_OPTIONS.silenceToCloseMs, 250, 20_000),
@@ -286,6 +296,7 @@ const formToRuntimePayload = (form: SettingsState): RuntimeConfigUpdatePayload =
     voice: {
       enabled: form.voiceEnabled,
       engine: form.voiceEngine === 'Chatterbox' ? 'Chatterbox' : 'F5',
+      device: form.voiceDevice === 'cpu' ? 'cpu' : form.voiceDevice === 'cuda' ? 'cuda' : 'auto',
       serviceBaseUrl: form.voiceServiceBaseUrl,
       refAudio: form.voiceRefAudio,
       refText: form.voiceRefText,
@@ -293,8 +304,9 @@ const formToRuntimePayload = (form: SettingsState): RuntimeConfigUpdatePayload =
       speed: toNumber(form.voiceSpeed, DEFAULT_VOICE_RUNTIME_OPTIONS.speed, 0.5, 1.5),
       nfeStep: toInteger(form.voiceNfeStep, DEFAULT_VOICE_RUNTIME_OPTIONS.nfeStep, 4, 64),
       exaggeration: toNumber(form.voiceExaggeration, DEFAULT_VOICE_RUNTIME_OPTIONS.exaggeration, 0, 1),
+      volume: toNumber(form.voiceVolume, DEFAULT_VOICE_RUNTIME_OPTIONS.volume, 0.1, 2),
       watermark: form.voiceWatermark,
-      timeoutSeconds: toInteger(form.voiceTimeoutSeconds, DEFAULT_VOICE_RUNTIME_OPTIONS.timeoutSeconds, 10, 600),
+      timeoutSeconds: toInteger(form.voiceTimeoutSeconds, DEFAULT_VOICE_RUNTIME_OPTIONS.timeoutSeconds, 10, 900),
     },
     transcription: {
       enabled: form.sttEnabled,
@@ -364,6 +376,8 @@ const runtimeToForm = (runtime: RuntimeConfigResult): SettingsState => {
     chatHasApiKey: runtime.chat.hasApiKey,
     chatApiKeyAction: 'keep',
     memoryEnabled: runtime.memory.enabled,
+    memoryFreezeOwnerStylometry: runtime.memory.freeze_owner_stylometry,
+    memoryActiveOperator: runtime.memory.active_operator,
     sttEnabled: runtime.transcription.enabled,
     sttEngine: toEngineLabel(runtime.transcription.engine),
     sttWhisperExePath: runtime.transcription.whisperExecutablePath,
@@ -383,6 +397,7 @@ const runtimeToForm = (runtime: RuntimeConfigResult): SettingsState => {
     audioTargetSource: runtime.audio.targetSource,
     voiceEnabled: runtime.voice.enabled,
     voiceEngine: runtime.voice.engine,
+    voiceDevice: (runtime.voice as { device?: string }).device === 'cpu' ? 'cpu' : (runtime.voice as { device?: string }).device === 'cuda' ? 'cuda' : 'auto',
     voiceServiceBaseUrl: runtime.voice.serviceBaseUrl,
     voiceRefAudio: runtime.voice.refAudio,
     voiceRefText: runtime.voice.refText,
@@ -390,6 +405,7 @@ const runtimeToForm = (runtime: RuntimeConfigResult): SettingsState => {
     voiceSpeed: String(runtime.voice.speed),
     voiceNfeStep: String(runtime.voice.nfeStep),
     voiceExaggeration: String(runtime.voice.exaggeration),
+    voiceVolume: String((runtime.voice as { volume?: number }).volume ?? 1.0),
     voiceWatermark: runtime.voice.watermark,
     voiceTimeoutSeconds: String(runtime.voice.timeoutSeconds),
     overlayOpacity: String(Math.round(runtime.overlay.opacity * 100)),
@@ -578,6 +594,8 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
   const [sttProbeMessage, setSttProbeMessage] = useState('')
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'ok' | 'error'>('idle')
   const [saveMessage, setSaveMessage] = useState('')
+  const [memoryResetState, setMemoryResetState] = useState<'idle' | 'resetting' | 'ok' | 'error'>('idle')
+  const [memoryResetMessage, setMemoryResetMessage] = useState('')
 
   useEffect(() => {
     if (!open) {
@@ -647,6 +665,8 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
       setVoiceProbeMessage('')
       setSaveState('idle')
       setSaveMessage('')
+      setMemoryResetState('idle')
+      setMemoryResetMessage('')
     })()
 
     return () => {
@@ -665,6 +685,39 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
     setVoiceProbeMessage('')
     setSaveState('idle')
     setSaveMessage('')
+    setMemoryResetState('idle')
+    setMemoryResetMessage('')
+  }
+
+  const runFactoryReset = async () => {
+    if (!window.ariaDesktop?.memoryFactoryReset) {
+      setMemoryResetState('error')
+      setMemoryResetMessage('El reset de memoria solo está disponible en la aplicación de escritorio.')
+      return
+    }
+    if (!window.confirm('Esto borrará toda la memoria de KIVA, incluyendo recuerdos, tareas, estilometría, vínculos, aspiraciones y forense. El esquema se conservará. ¿Continuar?')) {
+      return
+    }
+    if (window.prompt('Medida de seguridad: escribe RESET para confirmar la destrucción total de datos.') !== 'RESET') {
+      setMemoryResetState('error')
+      setMemoryResetMessage('Reset cancelado: la confirmación escrita no coincidió.')
+      return
+    }
+    setMemoryResetState('resetting')
+    setMemoryResetMessage('Borrando memoria y verificando índices...')
+    const result = await window.ariaDesktop.memoryFactoryReset({ confirmed: true })
+    if (!result.ok || !result.data) {
+      setMemoryResetState('error')
+      setMemoryResetMessage(result.error || 'No se pudo completar el reset.')
+      return
+    }
+    const remaining = Object.entries(result.data.after).filter(([, count]) => count !== 0)
+    setMemoryResetState(remaining.length === 0 ? 'ok' : 'error')
+    setMemoryResetMessage(
+      remaining.length === 0
+        ? `Memoria reiniciada. Esquema v${result.data.userVersion} conservado.`
+        : `Reset incompleto: quedan ${remaining.map(([table, count]) => `${table}=${count}`).join(', ')}.`,
+    )
   }
 
   const runProbe = async () => {
@@ -718,7 +771,10 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
     const result = await probeVoiceService()
     if (result.ok) {
       setVoiceProbeState('ok')
-      setVoiceProbeMessage(`Motor ${result.engine || ''} operativo${result.latencyMs ? ` · ${result.latencyMs} ms` : ''}.`)
+      const rec = result.recommend
+      const recText = rec?.device ? ` · recomienda ${rec.device}${rec.torch_build ? ` (${rec.torch_build})` : ''}${typeof rec.free_mib === 'number' ? ` · VRAM libre ${rec.free_mib}MB` : ''}` : ''
+      const devText = result.device ? ` en ${result.device}` : ''
+      setVoiceProbeMessage(`Motor ${result.engine || ''}${devText} operativo${result.latencyMs ? ` · ${result.latencyMs} ms` : ''}.${recText}`)
       return
     }
 
@@ -954,6 +1010,16 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
                     label="Habilitar memoria (KIVA recuerda)"
                     onToggle={() => updateField('memoryEnabled', !form.memoryEnabled)}
                   />
+                  <CheckRow
+                    checked={form.memoryFreezeOwnerStylometry}
+                    label="Congelar estilometría del Creador"
+                    onToggle={() => updateField('memoryFreezeOwnerStylometry', !form.memoryFreezeOwnerStylometry)}
+                  />
+                  <div className="mt-3">
+                    <LabelCell label="Operador activo" />
+                    <TextField value={form.memoryActiveOperator} onChange={(value) => updateField('memoryActiveOperator', value)} />
+                    <p className="mt-1 text-[10px] opacity-70">owner conserva la memoria fundacional; otro ID usa un tenant aislado.</p>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setMemoryInspectorOpen(true)}
@@ -972,6 +1038,35 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
                   >
                     INSPECCIONAR MEMORIA
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => void runFactoryReset()}
+                    disabled={memoryResetState === 'resetting'}
+                    className="orbitron"
+                    style={{
+                      marginTop: 8,
+                      marginLeft: 8,
+                      fontSize: 9,
+                      letterSpacing: 1.4,
+                      padding: '7px 12px',
+                      borderRadius: 8,
+                      cursor: memoryResetState === 'resetting' ? 'wait' : 'pointer',
+                      border: `1px solid ${theme.danger}`,
+                      color: theme.danger,
+                      background: 'transparent',
+                      opacity: memoryResetState === 'resetting' ? 0.6 : 1,
+                    }}
+                  >
+                    {memoryResetState === 'resetting' ? 'REINICIANDO...' : 'REINICIAR MEMORIA DE FÁBRICA'}
+                  </button>
+                  {memoryResetMessage ? (
+                    <p
+                      className="mt-2 text-[10px]"
+                      style={{ color: memoryResetState === 'ok' ? theme.success : memoryResetState === 'error' ? theme.danger : theme.textVGhost }}
+                    >
+                      {memoryResetMessage}
+                    </p>
+                  ) : null}
                 </div>
 
                 <LabelCell label="Base URL" />
@@ -1158,6 +1253,13 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
                   options={['F5', 'Chatterbox']}
                 />
 
+                <LabelCell label="Dispositivo" />
+                <SelectField
+                  value={form.voiceDevice}
+                  onChange={(value) => updateField('voiceDevice', value)}
+                  options={['auto', 'cpu', 'cuda']}
+                />
+
                 <LabelCell label="Servicio (base URL)" />
                 <TextField value={form.voiceServiceBaseUrl} onChange={(value) => updateField('voiceServiceBaseUrl', value)} />
 
@@ -1171,7 +1273,7 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
                 <SelectField
                   value={form.voiceStyle}
                   onChange={(value) => updateField('voiceStyle', value)}
-                  options={['neutral', 'calmo', 'irritado', 'riendo', 'formal', 'espontaneo']}
+                  options={['auto', 'neutral', 'calmo', 'irritado', 'riendo', 'formal', 'espontaneo']}
                 />
 
                 <LabelCell label="Velocidad" />
@@ -1182,6 +1284,28 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
 
                 <LabelCell label="Exageracion (Chatterbox)" />
                 <TextField value={form.voiceExaggeration} onChange={(value) => updateField('voiceExaggeration', value)} />
+
+                <LabelCell label="Volumen" />
+                <div className="space-y-1">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+                    <div className="min-w-0 flex-1">
+                      <TextField value={form.voiceVolume} onChange={(value) => updateField('voiceVolume', value)} />
+                    </div>
+                    <input
+                      value={parseSliderValue(form.voiceVolume, 1, 0.1, 2)}
+                      min={0.1}
+                      max={2}
+                      step={0.1}
+                      type="range"
+                      onChange={(event) => updateField('voiceVolume', event.target.value)}
+                      className="w-full sm:w-[134px]"
+                      style={{ accentColor: theme.primary }}
+                    />
+                  </div>
+                  <p className="text-[11px]" style={{ color: theme.textVGhost }}>
+                    0.1 a 2.0 (1.0 = normal). Hasta 2.0 gana volumen sin re-sintetizar.
+                  </p>
+                </div>
 
                 <LabelCell label="Watermark" />
                 <div>
@@ -1218,7 +1342,7 @@ export default function SettingsPanel({ open, onClose, onRuntimeSaved }: Setting
                     </p>
                   ) : null}
                   <p className="mt-2 text-[11px]" style={{ color: theme.textVGhost }}>
-                    Requiere el servicio local en 127.0.0.1:8020 con un clip &lt; 12 s y transcripcion exacta. Ver docs/GUION_GRABACION.md.
+                    Auto detecta el estilo por el contenido (bug = irritado, risa = riendo, entrevista = formal). Override manual solo si lo necesitas. Requiere el servicio local en 127.0.0.1:8020. Ver docs/GUION_GRABACION.md.
                   </p>
                 </div>
               </div>

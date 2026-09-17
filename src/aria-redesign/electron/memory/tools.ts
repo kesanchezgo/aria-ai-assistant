@@ -6,6 +6,8 @@ import type { SqliteDb } from './db'
 import type { EmbeddingEngine } from './embeddings'
 import type { HybridRetriever, MemoryScope, ScoredMemory } from './retrieval'
 import { buildFtsQuery } from './retrieval'
+import { DEFAULT_MEMORY_TENANT_CONFIG, normalizeMemoryTenantConfig } from './tenant'
+import type { MemoryTenantConfig } from './tenant'
 
 export const EPISODIC_CATEGORIES = [
   'architecture',
@@ -18,13 +20,84 @@ export const EPISODIC_CATEGORIES = [
   'people',
   'preference',
   'event',
+  'mental_model',
+  'tension',
 ] as const
 
 export type EpisodicCategory = (typeof EPISODIC_CATEGORIES)[number]
 
+export const TASK_SCOPES = ['interview', 'english', 'meeting', 'code', 'debug', 'writing', 'general'] as const
+
+export type TaskScope = (typeof TASK_SCOPES)[number]
+
+/**
+ * TTL por modo (revision experta externa 2026-09-13): refleja la realidad
+ * humana del trabajo. Entrevista/escritura viven semanas; codigo/debug dias;
+ * general horas. NULL/omitido = default del modo, nunca eterno.
+ */
+export const TASK_TTL_SECONDS: Record<TaskScope, number> = {
+  interview: 2_592_000,
+  english: 1_209_600,
+  meeting: 1_209_600,
+  code: 345_600,
+  debug: 345_600,
+  writing: 2_592_000,
+  general: 172_800,
+}
+
+export const SetTaskContextSchema = z.object({
+  scope: z.enum(TASK_SCOPES),
+  projectId: z.string().nullish(),
+  keyName: z.string().min(1).max(120),
+  valueJson: z.string().min(1).max(20_000),
+  ttlSeconds: z.number().int().min(60).max(2_592_000).nullish(),
+  operatorId: z.string().min(1).max(120).optional(),
+})
+
+export const GetTaskContextSchema = z.object({
+  scope: z.enum(TASK_SCOPES),
+  projectId: z.string().nullish(),
+  keyName: z.string().min(1).max(120).optional(),
+  operatorId: z.string().min(1).max(120).optional(),
+})
+
 const COMPRESSION_THRESHOLD_BYTES = 1024
-const FTS_INDEX_TEXT_LIMIT = 20_000
+export const FTS_INDEX_TEXT_LIMIT = 20_000
 const FORENSIC_MATCH_LIMIT = 25
+// Auto-capture: umbrales anti-basura (revision experta 2026-09-13). Sin esto
+// L3 se llena de `npm i -D tsx` y snippets de 3 lineas que degradan el FTS.
+const AUTOCAP_MIN_CHARS = 120
+const AUTOCAP_MIN_LINES = 8
+const CODE_STRUCTURE_PATTERN =
+  /(function\s+\w+|class\s+\w+|=>|\{[^}]*\}|SELECT\s+\w+\s+FROM|Error\s*:|\s+at\s+\S+\s+\(|import\s+.*from|from\s+\S+\s+import|def\s+\w+\s*\(|Traceback|Exception|interface\s+\w+|const\s+\w+\s*=)/i
+
+/**
+ * Decide si un texto merece snapshot forense. Estructura verificable:
+ * tamano minimo + (fences markdown O estructura de codigo/stack).
+ * El pegado plano se detecta por PATRON (stack trace, SQL, definiciones),
+ * no por densidad: la puntuacion espanola normal ya da densidad alta y un
+ * stack corto da densidad baja (~0.05). El patron manda, la densidad no.
+ */
+export function shouldAutoCapture(text: string): boolean {
+  if (!text || text.length < AUTOCAP_MIN_CHARS) return false
+  const lines = text.split('\n').length
+  if (/```[\s\S]*?```/.test(text)) {
+    const fences = text.match(/```[\s\S]*?```/g) ?? []
+    const biggest = Math.max(...fences.map((f) => f.length))
+    if (biggest >= AUTOCAP_MIN_CHARS || lines >= AUTOCAP_MIN_LINES) return true
+    if (CODE_STRUCTURE_PATTERN.test(text)) return true
+    return false
+  }
+  // Pegado plano sin fences: basta estructura reconocible + 3 lineas.
+  return CODE_STRUCTURE_PATTERN.test(text) && lines >= 3
+}
+
+/** Extrae lo citable: fences si hay, si no el bloque plano completo. */
+export function extractCitable(text: string): string {
+  const fences = text.match(/```[\s\S]*?```/g)
+  if (fences && fences.length > 0) return fences.join('\n\n').slice(0, 50_000)
+  return text.slice(0, 50_000)
+}
 
 export const LogEpisodicMemorySchema = z.object({
   scope: z.enum(['workspace', 'personal', 'research']).default('personal'),
@@ -35,6 +108,10 @@ export const LogEpisodicMemorySchema = z.object({
   summary: z.string().min(1),
   rationale: z.string().nullish(),
   supersedesId: z.string().nullish(),
+  subjectType: z.enum(['CREATOR', 'OPERATOR']).optional(),
+  operatorId: z.string().min(1).max(120).optional(),
+  privacyTier: z.enum(['PUBLIC_LEGACY', 'FAMILY_ONLY', 'CONFIDENTIAL_VAULT']).optional(),
+  isImmutable: z.boolean().optional(),
 })
 
 export const UpdateUserPreferenceSchema = z.object({
@@ -49,7 +126,10 @@ export const SearchEpisodicMemorySchema = z.object({
   query: z.string().min(1),
   scope: z.enum(['workspace', 'personal', 'research']).optional(),
   projectId: z.string().nullish(),
+  category: z.enum(EPISODIC_CATEGORIES).optional(),
   limit: z.number().int().min(1).max(20).default(8),
+  activeOperator: z.string().min(1).max(120).optional(),
+  interlocutorName: z.string().min(1).max(120).nullish(),
 })
 
 export const SearchForensicStoreSchema = z.object({
@@ -83,11 +163,29 @@ export interface ForensicSearchResult {
     eventType: string
     sessionId: string
     filePath: string | null
-    integrity: 'verified' | 'hash_mismatch'
+    integrity: 'verified' | 'hash_mismatch' | 'corrupt_payload'
+    ok: boolean
+    data: string | null
     truncated: boolean
     content: string
   }>
 }
+
+export interface TaskContextItem {
+  scope: string
+  projectId: string | null
+  keyName: string
+  valueJson: string
+  updatedAt: string
+  operatorId: string
+}
+
+/**
+ * L1 — mediano plazo: estado vivo de la tarea por (scope=modo, proyecto).
+ * Clave-valor con TTL: el agente recuerda en que iba cada modo sin mezclar
+ * dominios (una entrevista no contamina una revision de codigo). Expira solo
+ * para no acumular basura; lo importante vive en L2/L3.
+ */
 
 function vecToBlob(vec: Float32Array): Buffer {
   return Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength)
@@ -97,24 +195,59 @@ export class MemoryTools {
   private readonly db: SqliteDb
   private readonly embedder: EmbeddingEngine
   private readonly retriever: HybridRetriever
+  private tenant: MemoryTenantConfig
 
-  constructor(db: SqliteDb, embedder: EmbeddingEngine, retriever: HybridRetriever) {
+  constructor(
+    db: SqliteDb,
+    embedder: EmbeddingEngine,
+    retriever: HybridRetriever,
+    tenant: Partial<MemoryTenantConfig> = DEFAULT_MEMORY_TENANT_CONFIG,
+  ) {
     this.db = db
     this.embedder = embedder
     this.retriever = retriever
+    this.tenant = normalizeMemoryTenantConfig(tenant)
+  }
+
+  setTenantContext(tenant: Partial<MemoryTenantConfig>): void {
+    this.tenant = normalizeMemoryTenantConfig(tenant)
+  }
+
+  tenantContext(): MemoryTenantConfig {
+    return { ...this.tenant }
   }
 
   async logEpisodicMemory(raw: unknown): Promise<LoggedMemory> {
     const input = LogEpisodicMemorySchema.parse(raw)
+    const activeOperator = this.tenant.active_operator
+    const requestedSubject = input.subjectType ?? (activeOperator === 'owner' ? 'CREATOR' : 'OPERATOR')
+    // A secondary operator can never impersonate the creator in a write payload.
+    const subjectType = activeOperator === 'owner' ? requestedSubject : 'OPERATOR'
+    const operatorId = subjectType === 'CREATOR'
+      ? 'owner'
+      : (activeOperator === 'owner' ? (input.operatorId ?? 'owner') : activeOperator)
+    const privacyTier = input.privacyTier ?? 'PUBLIC_LEGACY'
+    const isImmutable = activeOperator === 'owner' && input.isImmutable === true ? 1 : 0
     const id = randomUUID()
     const embeddingText = input.rationale ? `${input.summary}\n${input.rationale}` : input.summary
     const embedding = await this.embedder.embed(embeddingText)
     let supersededTarget = false
     const insert = this.db.transaction(() => {
+      if (input.supersedesId && activeOperator !== 'owner') {
+        const target = this.db.prepare(
+          'SELECT subject_type, is_immutable FROM episodic_memory WHERE id = ?',
+        ).get(input.supersedesId) as { subject_type: string; is_immutable: number } | undefined
+        if (!target) throw new Error(`supersedes_id target not found: ${String(input.supersedesId)}`)
+        if (target.is_immutable === 1 || target.subject_type === 'CREATOR') {
+          throw new Error(`immutable creator memory cannot be superseded by operator ${activeOperator}`)
+        }
+      }
       this.db
         .prepare(
-          `INSERT INTO episodic_memory (id, scope, project_id, session_id, author, category, summary, rationale, supersedes_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO episodic_memory
+             (id, scope, project_id, session_id, author, category, summary, rationale,
+              supersedes_id, subject_type, operator_id, privacy_tier, is_immutable)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -126,6 +259,10 @@ export class MemoryTools {
           input.summary,
           input.rationale ?? null,
           input.supersedesId ?? null,
+          subjectType,
+          operatorId,
+          privacyTier,
+          isImmutable,
         )
       const vectorResult = this.db.prepare('INSERT INTO vec_episodic(embedding) VALUES (?)').run(vecToBlob(embedding))
       this.db
@@ -153,6 +290,9 @@ export class MemoryTools {
   }
 
   updateUserPreference(raw: unknown): { id: string; keyName: string } {
+    if (this.tenant.active_operator !== 'owner') {
+      throw new Error(`creator profile is immutable for secondary operator ${this.tenant.active_operator}`)
+    }
     const input = UpdateUserPreferenceSchema.parse(raw)
     const id = randomUUID()
     this.db
@@ -172,11 +312,93 @@ export class MemoryTools {
 
   async searchEpisodicMemory(raw: unknown): Promise<ScoredMemory[]> {
     const input = SearchEpisodicMemorySchema.parse(raw)
+    const activeOperator = this.tenant.active_operator === 'owner'
+      ? (input.activeOperator ?? 'owner')
+      : this.tenant.active_operator
     return this.retriever.search(input.query, {
       scope: input.scope,
       projectId: input.projectId ?? null,
+      category: input.category,
       limit: input.limit,
+      activeOperator,
+      interlocutorName: input.interlocutorName ?? null,
     })
+  }
+
+  setTaskContext(raw: unknown): TaskContextItem {
+    const input = SetTaskContextSchema.parse(raw)
+    // Default por modo, nunca eterno: sin ttl explicito se usa el del modo.
+    const effectiveTtl = input.ttlSeconds ?? TASK_TTL_SECONDS[input.scope] ?? 604800
+    const operatorId = this.tenant.active_operator === 'owner'
+      ? (input.operatorId ?? 'owner')
+      : this.tenant.active_operator
+    const expiresAt = `strftime('%Y-%m-%dT%H:%M:%fZ','now','+${effectiveTtl} seconds')`
+    const conflictTarget = input.projectId == null
+      ? '(scope, operator_id, key_name) WHERE project_id IS NULL'
+      : '(scope, project_id, operator_id, key_name)'
+    this.db
+      .prepare(
+        `INSERT INTO task_context (id, scope, project_id, operator_id, key_name, value_json, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ${expiresAt})
+         ON CONFLICT ${conflictTarget} DO UPDATE SET
+           value_json = excluded.value_json,
+           expires_at = excluded.expires_at,
+           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
+      )
+      .run(randomUUID(), input.scope, input.projectId ?? null, operatorId, input.keyName, input.valueJson)
+    const row = this.db
+      .prepare(
+        `SELECT scope, project_id, operator_id, key_name, value_json, updated_at FROM task_context
+         WHERE scope = ? AND operator_id = ? AND ((? IS NULL AND project_id IS NULL) OR project_id = ?) AND key_name = ?`,
+      )
+      .get(input.scope, operatorId, input.projectId ?? null, input.projectId ?? null, input.keyName) as {
+      scope: string
+      project_id: string | null
+      operator_id: string
+      key_name: string
+      value_json: string
+      updated_at: string
+    }
+    return {
+      scope: row.scope,
+      projectId: row.project_id,
+      keyName: row.key_name,
+      valueJson: row.value_json,
+      updatedAt: row.updated_at,
+      operatorId: row.operator_id,
+    }
+  }
+
+  getTaskContext(raw: unknown): TaskContextItem[] {
+    const input = GetTaskContextSchema.parse(raw)
+    // Purga oportunista: lo vencido no se devuelve ni se acumula.
+    this.db.prepare(`DELETE FROM task_context WHERE expires_at IS NOT NULL AND expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now')`).run()
+    const operatorId = this.tenant.active_operator === 'owner'
+      ? (input.operatorId ?? 'owner')
+      : this.tenant.active_operator
+    const rows = this.db
+      .prepare(
+        `SELECT scope, project_id, operator_id, key_name, value_json, updated_at FROM task_context
+         WHERE scope = ? AND operator_id = ? AND ((? IS NULL AND project_id IS NULL) OR project_id = ?)
+           AND (? IS NULL OR key_name = ?)
+         ORDER BY updated_at DESC LIMIT 50`,
+      )
+      .all(input.scope, operatorId, input.projectId ?? null, input.projectId ?? null, input.keyName ?? null, input.keyName ?? null) as Array<{
+      scope: string
+      project_id: string | null
+      operator_id: string
+      key_name: string
+      value_json: string
+      updated_at: string
+    }>
+    return rows.map((row) => ({
+      scope: row.scope,
+      projectId: row.project_id,
+      keyName: row.key_name,
+      valueJson: row.value_json,
+      updatedAt: row.updated_at,
+      operatorId: row.operator_id,
+    }))
   }
 
   logForensicArtifact(raw: unknown): ForensicArtifact {
@@ -197,6 +419,14 @@ export class MemoryTools {
         ? Buffer.from(input.payload, 'utf8')
         : Buffer.from(input.payload)
     const sha256 = createHash('sha256').update(rawPayload).digest('hex')
+    // Dedup determinista (revision experta 2026-09-13): mismo contenido no se
+    // duplica; se devuelve el artefacto existente. L3 no se llena de basura.
+    const existing = this.db
+      .prepare('SELECT id, sha256_hash, compressed, LENGTH(raw_payload) AS bytes FROM cold_forensic_store WHERE sha256_hash = ? LIMIT 1')
+      .get(sha256) as { id: string; sha256_hash: string; compressed: number; bytes: number } | undefined
+    if (existing) {
+      return { id: existing.id, sha256: existing.sha256_hash, compressed: existing.compressed === 1, bytes: existing.bytes }
+    }
     const compressed = rawPayload.length > COMPRESSION_THRESHOLD_BYTES
     const stored = compressed ? brotliCompressSync(rawPayload) : rawPayload
     const id = randomUUID()
@@ -280,21 +510,50 @@ export class MemoryTools {
     }>
     return {
       results: rows.map((row) => {
-        const payload = row.compressed === 1 ? brotliDecompressSync(row.raw_payload) : row.raw_payload
-        const actualHash = createHash('sha256').update(payload).digest('hex')
-        const fullText = payload.toString('utf8')
-        const truncated = fullText.length > input.maxChars
-        return {
+        const metadata = {
           id: row.id,
           timestamp: row.timestamp,
           eventType: row.event_type,
           sessionId: row.session_id,
           filePath: row.file_path,
-          integrity: actualHash === row.sha256_hash ? ('verified' as const) : ('hash_mismatch' as const),
+        }
+        let payload: Buffer
+        try {
+          payload = row.compressed === 1 ? brotliDecompressSync(row.raw_payload) : row.raw_payload
+        } catch {
+          return {
+            ...metadata,
+            integrity: 'corrupt_payload' as const,
+            ok: false,
+            data: null,
+            truncated: false,
+            content: `[corrupt payload: decompression failed; forensic id ${row.id}]`,
+          }
+        }
+        const actualHash = createHash('sha256').update(payload).digest('hex')
+        // Never decode or return unverified text, even when Brotli succeeded.
+        if (actualHash !== row.sha256_hash) {
+          return {
+            ...metadata,
+            integrity: 'hash_mismatch' as const,
+            ok: false,
+            data: null,
+            truncated: false,
+            content: `[hash mismatch: payload withheld; forensic id ${row.id}]`,
+          }
+        }
+        const fullText = payload.toString('utf8')
+        const truncated = fullText.length > input.maxChars
+        const content = truncated
+          ? `${fullText.slice(0, input.maxChars)}\n...[truncated; forensic id ${row.id}]`
+          : fullText
+        return {
+          ...metadata,
+          integrity: 'verified' as const,
+          ok: true,
+          data: content,
           truncated,
-          content: truncated
-            ? `${fullText.slice(0, input.maxChars)}\n...[truncated; forensic id ${row.id}]`
-            : fullText,
+          content,
         }
       }),
     }
@@ -315,6 +574,10 @@ export class MemoryTools {
         return this.searchEpisodicMemory(args)
       case 'search_forensic_store':
         return this.searchForensicStore(args)
+      case 'set_task_context':
+        return this.setTaskContext(args)
+      case 'get_task_context':
+        return this.getTaskContext(args)
       default:
         throw new Error(`Unknown memory tool: ${String(name)}`)
     }
@@ -348,6 +611,10 @@ export const MEMORY_TOOL_SCHEMAS: MemoryToolSchema[] = [
           summary: { type: 'string', description: 'Self-contained concise summary' },
           rationale: { type: 'string', description: 'Why this decision was taken' },
           supersedesId: { type: 'string', description: 'ID of the previous active memory this replaces' },
+          subjectType: { type: 'string', enum: ['CREATOR', 'OPERATOR'] },
+          operatorId: { type: 'string', description: 'Tenant owner for OPERATOR memories' },
+          privacyTier: { type: 'string', enum: ['PUBLIC_LEGACY', 'FAMILY_ONLY', 'CONFIDENTIAL_VAULT'] },
+          isImmutable: { type: 'boolean' },
         },
         required: ['category', 'summary'],
       },
@@ -382,7 +649,10 @@ export const MEMORY_TOOL_SCHEMAS: MemoryToolSchema[] = [
           query: { type: 'string' },
           scope: { type: 'string', enum: ['workspace', 'personal', 'research'] },
           projectId: { type: 'string' },
+          category: { type: 'string', enum: EPISODIC_CATEGORIES },
           limit: { type: 'integer', minimum: 1, maximum: 20 },
+          activeOperator: { type: 'string' },
+          interlocutorName: { type: 'string' },
         },
         required: ['query'],
       },
@@ -403,6 +673,44 @@ export const MEMORY_TOOL_SCHEMAS: MemoryToolSchema[] = [
           maxChars: { type: 'integer', minimum: 200, maximum: 50000 },
         },
         required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'set_task_context',
+      description:
+        'Save live task state for the current mode (L1 medium-term). Survives restarts, expires by TTL. Never use for permanent facts (use update_user_preference) or decisions (use log_episodic_memory).',
+      parameters: {
+        type: 'object',
+        properties: {
+          scope: { type: 'string', enum: ['interview', 'english', 'meeting', 'code', 'debug', 'writing', 'general'] },
+          projectId: { type: 'string', description: 'Project identifier when relevant' },
+          keyName: { type: 'string', description: 'Stable key, e.g. current_topic, open_question, last_file' },
+          valueJson: { type: 'string', description: 'JSON-encoded value' },
+          ttlSeconds: { type: 'integer', minimum: 60, description: 'Time to live; default 7 days when omitted' },
+          operatorId: { type: 'string', description: 'Tenant operator; defaults to the active tenant' },
+        },
+        required: ['scope', 'keyName', 'valueJson'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_task_context',
+      description:
+        'Read live task state for the current mode (L1 medium-term). Expired entries are purged automatically.',
+      parameters: {
+        type: 'object',
+        properties: {
+          scope: { type: 'string', enum: ['interview', 'english', 'meeting', 'code', 'debug', 'writing', 'general'] },
+          projectId: { type: 'string' },
+          keyName: { type: 'string' },
+          operatorId: { type: 'string' },
+        },
+        required: ['scope'],
       },
     },
   },

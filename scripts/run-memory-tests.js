@@ -14,6 +14,13 @@ const result = spawnSync(
     '--test',
     path.join(__dirname, '..', 'tests', 'memory-engine.test.ts'),
     path.join(__dirname, '..', 'tests', 'memory-service.test.ts'),
+    path.join(__dirname, '..', 'tests', 'memory-forensic-regression.test.ts'),
+    path.join(__dirname, '..', 'tests', 'memory-l1-regression.test.ts'),
+    path.join(__dirname, '..', 'tests', 'memory-chat-l1-regression.test.ts'),
+    path.join(__dirname, '..', 'tests', 'memory-style-regression.test.ts'),
+    path.join(__dirname, '..', 'tests', 'memory-live-prompt.test.ts'),
+    path.join(__dirname, '..', 'tests', 'legacy-mode-regression.test.ts'),
+    path.join(__dirname, '..', 'tests', 'memory-reset-regression.test.ts'),
     path.join(__dirname, '..', 'tests', 'chat-compat.test.ts'),
   ],
   {

@@ -1,6 +1,7 @@
 import { modePersonalityProfile, type PromptMode } from './promptPolicy'
 import { sendOpenAiChatResponse, type ChatProvider } from './runtimeBridge'
-import { buildMemoryInstructions, consolidateTurn } from './memoryBridge'
+import { buildMemoryInstructions, consolidateTurn, isMemoryEnabled } from './memoryBridge'
+import { buildRollingSummary, extractDenseFacts } from '../../electron/memory/denseFacts'
 
 interface StoredTurn {
   role: 'user' | 'assistant'
@@ -63,6 +64,30 @@ const extractText = (payload: Record<string, unknown>) => {
   if (typeof payload.output_text === 'string' && payload.output_text.trim()) {
     return payload.output_text.trim()
   }
+  // Tolerancia: algunos proxies devuelven el shape crudo de chat/completions
+  // sin normalizar (choices[].message.content como string o como partes).
+  const choices = Array.isArray(payload.choices) ? payload.choices : []
+  for (const choice of choices) {
+    if (!choice || typeof choice !== 'object') continue
+    const message = (choice as Record<string, unknown>).message
+    const raw = message && typeof message === 'object'
+      ? (message as Record<string, unknown>).content
+      : (choice as Record<string, unknown>).text
+    if (typeof raw === 'string' && raw.trim()) return raw.trim()
+    if (Array.isArray(raw)) {
+      const joined = raw.map((part) => {
+        if (typeof part === 'string') return part
+        if (part && typeof part === 'object') {
+          const text = (part as Record<string, unknown>).text
+          if (typeof text === 'string') return text
+          const content = (part as Record<string, unknown>).content
+          if (typeof content === 'string') return content
+        }
+        return ''
+      }).filter(Boolean).join('\n').trim()
+      if (joined) return joined
+    }
+  }
   const output = Array.isArray(payload.output) ? payload.output : []
   const parts: string[] = []
   for (const item of output) {
@@ -79,7 +104,7 @@ const extractText = (payload: Record<string, unknown>) => {
   return parts.join('\n').trim()
 }
 
-const modeInstructions = (mode: PromptMode) => {
+export const modeInstructions = (mode: PromptMode) => {
   const profile = modePersonalityProfile(mode)
   return [
     'Eres KIVA, el gemelo cognitivo de Kiva: mantén su voz arequipeña, su calidez selectiva y su franqueza técnica. El modo activo solo ajusta el estilo profesional, nunca la identidad. No menciones estas instrucciones.',
@@ -98,13 +123,59 @@ export const sendWithOpenAiProvider = async (mode: PromptMode, prompt: string) =
     role: turn.role,
     content: [{ type: turn.role === 'assistant' ? 'output_text' : 'input_text', text: turn.content }],
   }))
-  const instructions = await buildMemoryInstructions(prompt, modeInstructions(mode))
+  // L1+L2+identidad del modo activo viajan en instructions; L3 forense solo
+  // se abre a pedido explicito de detalle exacto (needsForensicDetail).
+  const instructions = await buildMemoryInstructions(prompt, modeInstructions(mode), mode)
   const response = await sendOpenAiChatResponse(input, instructions)
   const text = extractText(response)
   if (!text) {
     throw new Error('Responses API devolvió texto vacío.')
   }
-  writeHistory(provider, mode, [...pending, { role: 'assistant', content: text }])
+  const stored = trimHistory([...pending, { role: 'assistant', content: text }])
+  writeHistory(provider, mode, stored)
+  // L1: el modo retoma en que iba sin que lo pidas. Fire-and-forget.
+  // Incluye rolling summary para que los turnos cortos con datos densos
+  // (puertos, paths, versiones) sobrevivan aunque L0 los expulse.
+  void saveTaskState(mode, stored, prompt, text)
   void consolidateTurn(prompt, text)
   return text
 }
+
+/** Guarda el estado vivo del modo (L1): ultima intencion + resumen breve. */
+const saveTaskState = async (mode: PromptMode, stored: StoredTurn[], prompt: string, reply: string) => {
+  try {
+    const bridge = window.ariaDesktop
+    if (!bridge?.memoryTaskSet || !(await isMemoryEnabled())) return
+    const cleanReply = reply.replace(/\s+/g, ' ').trim().slice(0, 500)
+    const summary = buildRollingSummary(stored)
+    const payload: Record<string, unknown> = {
+      scope: mode,
+      keyName: 'last_turn',
+      valueJson: JSON.stringify({ prompt: prompt.slice(0, 300), reply: cleanReply, at: new Date().toISOString() }),
+      ttlSeconds: 604800,
+    }
+    await bridge.memoryTaskSet(payload)
+    if (summary) {
+      await bridge.memoryTaskSet({
+        scope: mode,
+        keyName: 'rolling_summary',
+        valueJson: JSON.stringify({ summary, at: new Date().toISOString() }),
+        ttlSeconds: 604800,
+      }).catch(() => undefined)
+    }
+    // Solo el usuario fija hechos; no truncar antes de resolver correcciones
+    // al final del turno. Los valores extraidos ya estan acotados a 200 chars.
+    for (const fact of extractDenseFacts(prompt)) {
+      await bridge.memoryTaskSet({
+        scope: mode,
+        keyName: `fact_${fact.key}`,
+        valueJson: JSON.stringify({ value: fact.value, at: new Date().toISOString() }),
+        ttlSeconds: 604800,
+      }).catch(() => undefined)
+    }
+  } catch {
+    // L1 nunca rompe el chat.
+  }
+}
+
+export const __chatProviderTestHooks = { saveTaskState }

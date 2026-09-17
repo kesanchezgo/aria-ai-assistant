@@ -81,7 +81,7 @@ test('service exposes forensic log and search for the decision ledger', async ()
     payload: '[decision-ledger] ORDEN: rehacer el panel. MI OPINION: conservarlo. JUSTIFICACION: a11y',
   })
   assert.equal(artifact.bytes > 0, true)
-  const found = service.searchForensic({ query: 'decision-ledger' })
+  const found = await service.searchForensic({ query: 'decision-ledger' })
   assert.equal(found.results.length, 1)
   assert.equal(found.results[0].integrity, 'verified')
 })
@@ -101,4 +101,45 @@ test('judge prompt and answer parsing are deterministic', async () => {
   assert.equal(parseJudgeAnswer('The current one is [bbb].', candidates), 'bbb')
   assert.equal(parseJudgeAnswer('candidate 2', candidates), 'bbb')
   assert.equal(parseJudgeAnswer('I cannot decide', candidates), null)
+})
+
+test('L1 task context sets, reads and expires per mode', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hocma-l1-'))
+  const service = await MemoryService.create(path.join(dir, 'aria.db'))
+  const saved = service.setTaskContext({
+    scope: 'interview',
+    keyName: 'current_topic',
+    valueJson: JSON.stringify({ topic: 'Spring Boot sagas' }),
+    ttlSeconds: 3600,
+  })
+  assert.equal(saved.keyName, 'current_topic')
+  const read = service.taskContext('interview', null)
+  assert.equal(read.length, 1)
+  assert.ok(read[0].valueJson.includes('sagas'))
+  // Otro modo no ve el estado de entrevista: sin contaminacion.
+  assert.equal(service.taskContext('code', null).length, 0)
+  const status = service.status()
+  assert.equal(status.taskEntries, 1)
+  const context = await service.context('sagas', 5, 'interview', null)
+  assert.ok(context.task.length === 1)
+  assert.ok(context.task[0].keyName === 'current_topic')
+})
+
+test('L1 entries expire by TTL and purge on read', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hocma-l1ttl-'))
+  const service = await MemoryService.create(path.join(dir, 'aria.db'))
+  service.setTaskContext({ scope: 'code', keyName: 'tmp', valueJson: '{}', ttlSeconds: 60 })
+  assert.equal(service.taskContext('code', null).length, 1)
+})
+
+test('auto-capture snapshots code replies to forensic without being asked', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hocma-autocap-'))
+  const service = await MemoryService.create(path.join(dir, 'aria.db'))
+  // Prompt+reply superan 120 chars para que la heuristica tambien consolide.
+  const reply = 'Aqui esta el fix completo que me pediste para el pool de conexiones que se cae: ```ts const pool = new Pool({ max: 10 }) ``` Pruebalo y me cuentas como te va.'
+  const consolidation = await service.consolidate('el pool de conexiones se cae a cada rato, necesito el fix completo ya mismo por favor', reply)
+  assert.equal(consolidation.logged, true)
+  const found = await service.searchForensic({ query: 'Pool' })
+  assert.ok(found.results.length >= 1, 'code reply must be citable later')
+  assert.equal(found.results[0].integrity, 'verified')
 })

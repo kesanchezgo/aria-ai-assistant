@@ -43,6 +43,8 @@ interface AppSettings {
     Exaggeration?: number
     Watermark?: boolean
     TimeoutSeconds?: number
+    Device?: string
+    Volume?: number
   }
   Chat?: {
     Provider?: string
@@ -53,6 +55,8 @@ interface AppSettings {
   }
   Memory?: {
     Enabled?: boolean
+    FreezeOwnerStylometry?: boolean
+    ActiveOperator?: string
   }
   Transcription?: {
     Enabled?: boolean
@@ -118,6 +122,8 @@ interface VoiceRuntimeUpdatePayload {
   exaggeration?: number
   watermark?: boolean
   timeoutSeconds?: number
+  device?: 'auto' | 'cpu' | 'cuda'
+  volume?: number
 }
 
 interface VoiceRuntimeOptions {
@@ -132,6 +138,8 @@ interface VoiceRuntimeOptions {
   exaggeration: number
   watermark: boolean
   timeoutSeconds: number
+  device: 'auto' | 'cpu' | 'cuda'
+  volume: number
 }
 
 interface OverlayRuntimeUpdatePayload {
@@ -183,7 +191,11 @@ interface RuntimeConfigUpdatePayload {
   transcription?: TranscriptionRuntimeUpdatePayload
   overlay?: OverlayRuntimeUpdatePayload
   sessionHealth?: SessionHealthRuntimeUpdatePayload
-  memory?: { enabled?: boolean }
+  memory?: {
+    enabled?: boolean
+    freezeOwnerStylometry?: boolean
+    activeOperator?: string
+  }
   voice?: VoiceRuntimeUpdatePayload
 }
 
@@ -235,19 +247,6 @@ interface TranscriptionRuntimeOptions {
   timeoutSeconds: number
 }
 
-interface VoiceRuntimeOptions {
-  enabled: boolean
-  engine: 'F5' | 'Chatterbox'
-  serviceBaseUrl: string
-  refAudio: string
-  refText: string
-  style: string
-  speed: number
-  nfeStep: number
-  exaggeration: number
-  watermark: boolean
-  timeoutSeconds: number
-}
 
 interface ApiProxyRequest {
   route: string
@@ -488,11 +487,19 @@ const getChatRuntime = (settings: AppSettings | null, override?: ChatRuntimeUpda
 }
 
 const chatHeaders = async () => {
-  const apiKey = await readChatApiKey()
-  if (!apiKey) {
-    throw new Error('Configura una API key para el proveedor de chat.')
+  let apiKey = ''
+  try {
+    apiKey = await readChatApiKey()
+  } catch {
+    apiKey = ''
   }
-  return { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }
+  // Los proxies locales (127.0.0.1 / opencode serve) no exigen Authorization.
+  // No lanzar aqui: si el remoto exige key, el 401 real del server es mejor diagnostico.
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`
+  }
+  return headers
 }
 
 const readChatError = async (response: Response) => {
@@ -552,6 +559,8 @@ const buildRuntimeConfig = (settings: AppSettings | null) => {
     },
     memory: {
       enabled: settings?.Memory?.Enabled !== false,
+      freeze_owner_stylometry: settings?.Memory?.FreezeOwnerStylometry === true,
+      active_operator: settings?.Memory?.ActiveOperator?.trim() || 'owner',
     },
     transcription: {
       enabled: transcription?.Enabled,
@@ -603,19 +612,26 @@ const normalizeVoiceOptions = (
   settings: AppSettings | null,
 ): VoiceRuntimeOptions => {
   const section = settings?.Voice
-  const rawEngine = String(section?.Engine || '').toLowerCase()
+  const rawEngine = String(section?.Engine || 'chatterbox').toLowerCase()
+  const rawDevice = String(section?.Device || 'auto').toLowerCase()
   return {
     enabled: section?.Enabled ?? false,
-    engine: rawEngine === 'chatterbox' ? 'Chatterbox' : 'F5',
+    engine: rawEngine === 'f5' ? 'F5' : 'Chatterbox',
+    device: rawDevice === 'cpu' ? 'cpu' : rawDevice === 'cuda' ? 'cuda' : 'auto',
     serviceBaseUrl: normalizeVoiceServiceBaseUrl(section?.ServiceBaseUrl, DEFAULT_VOICE_BASE_URL),
     refAudio: readString(section?.RefAudio, DEFAULT_VOICE_REF_AUDIO, true),
     refText: readString(section?.RefText, DEFAULT_VOICE_REF_TEXT, true),
-    style: readString(section?.Style, 'neutral', true) || 'neutral',
+    style: readString(section?.Style, 'auto', true) || 'auto',
     speed: readNumber(section?.Speed, 1.0, 0.5, 1.5),
     nfeStep: readInteger(section?.NfeStep, 24, 4, 64),
     exaggeration: readNumber(section?.Exaggeration, 0.5, 0, 1),
     watermark: readBoolean(section?.Watermark, true),
-    timeoutSeconds: readInteger(section?.TimeoutSeconds, 120, 10, 600),
+    // Default 300s (no 120s): en CPU una frase normal tarda 1-3 min y una
+    // larga hasta 5. Con 120s el servidor terminaba bien pero la app ya
+    // habia cortado y el audio se tiraba. Vale en cualquier equipo porque
+    // en GPU termina en segundos y el timeout largo nunca se alcanza.
+    timeoutSeconds: readInteger(section?.TimeoutSeconds, 300, 10, 900),
+    volume: readNumber(section?.Volume, 1.0, 0.1, 2.0),
   }
 }
 
@@ -653,6 +669,8 @@ interface VoiceSynthesisRequest {
 interface VoiceProbeResult {
   ok: boolean
   engine?: string
+  device?: string
+  recommend?: { device?: string; torch_build?: string; free_mib?: number | null; reasons?: string[] }
   statusCode?: number
   latencyMs?: number
   error?: string
@@ -678,71 +696,103 @@ const fetchVoiceServiceJson = async <T>(
   return { response, payload }
 }
 
+// Single-flight: 1 síntesis a la vez por proceso main. Vale en cualquier
+// equipo porque el cuello es el compute (1 CPU pool o 1 GPU), no la red.
+let voiceSynthInFlight = false
+
 const synthesizeVoiceWithService = async (
   options: ReturnType<typeof normalizeVoiceOptions>,
   request: VoiceSynthesisRequest,
-): Promise<{ audioBase64: string; engine: string; watermark: string; latencyMs: number }> => {
+): Promise<{ audioBase64: string; engine: string; ref: string; style: string; watermark: string; latencyMs: number }> => {
   const text = normalizeVoiceText(request.text)
   if (!text) {
     throw new Error('Texto vacio para sintesis de voz.')
   }
 
-  const engine = request.engine === 'Chatterbox' ? 'chatterbox_latam' : 'f5_spanish'
-  const style = request.style?.trim() || options.style || 'neutral'
-  const refAudio = await resolveVoiceRefPath(options.refAudio)
-  if (!refAudio) {
-    throw new Error(
-      'Audio de referencia de voz no encontrado. Graba segun docs/GUION_GRABACION.md y configura Voz -> Ref audio.',
-    )
+  const engine = request.engine === 'F5' ? 'f5_spanish' : 'chatterbox_latam'
+  // Single-flight en main: si ya hay una síntesis en curso, no se dispara
+  // otra en paralelo (en cualquier equipo duplicaría tiempos). El renderer
+  // corta la anterior con stopKivaVoice antes de pedir la nueva.
+  if (voiceSynthInFlight) {
+    throw new Error('Ya hay una síntesis en curso, espera a que termine.')
+  }
+  voiceSynthInFlight = true
+
+  // El estilo elige el clip en el servidor (style -> ref_*.WAV). Solo se
+  // manda ref_audio explicito si el usuario configuro uno fuera del pack.
+  // 'auto' = deteccion por contenido emocional; cualquier otro valor es override.
+  const style = request.style?.trim() || options.style || 'auto'
+  let refAudio = ''
+  const configured = (options.refAudio || '').trim()
+  if (configured && !/ref_(neutral|calmo|espontaneo|formal|irritado|riendo)\.wav$/i.test(configured.replace(/\\/g, '/'))) {
+    const resolved = await resolveVoiceRefPath(configured)
+    if (!resolved) {
+      throw new Error(
+        'Audio de referencia de voz no encontrado. Graba segun docs/GUION_GRABACION.md y configura Voz -> Ref audio.',
+      )
+    }
+    refAudio = resolved
   }
 
   const startedAt = Date.now()
-  const response = await withTimeout(
-    async (signal) =>
-      fetch(`${options.serviceBaseUrl}/synthesize`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          text,
-          engine,
-          ref_audio: refAudio,
-          ref_text: options.refText || undefined,
-          style,
-          nfe_step: options.nfeStep,
-          speed: options.speed,
-          exaggeration: options.exaggeration,
-          watermark: options.watermark,
+  try {
+    const response = await withTimeout(
+      async (signal) =>
+        fetch(`${options.serviceBaseUrl}/synthesize`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            text,
+            engine,
+            // ref_audio vacio = el servidor elige por estilo. ref_text solo
+            // para F5 con clip personalizado; con pack el .txt viaja solo.
+            ref_audio: refAudio || undefined,
+            ref_text: options.refText || undefined,
+            style,
+            nfe_step: options.nfeStep,
+            speed: options.speed,
+            exaggeration: options.exaggeration,
+            watermark: options.watermark,
+          }),
+          signal,
         }),
-        signal,
-      }),
-    options.timeoutSeconds * 1000,
-  )
+      options.timeoutSeconds * 1000,
+    )
 
-  if (!response.ok) {
-    let detail = `HTTP ${response.status}`
-    try {
-      const errorPayload = (await response.json()) as { detail?: unknown }
-      if (typeof errorPayload.detail === 'string' && errorPayload.detail.trim()) {
-        detail = errorPayload.detail
+    if (!response.ok) {
+      let detail = `HTTP ${response.status}`
+      try {
+        const errorPayload = (await response.json()) as { detail?: unknown }
+        if (typeof errorPayload.detail === 'string' && errorPayload.detail.trim()) {
+          detail = errorPayload.detail
+        }
+      } catch {
+        // Usa el estado HTTP como detalle.
       }
-    } catch {
-      // Usa el estado HTTP como detalle.
+      // 429 = cola llena en el servidor: mensaje accionable, no técnico.
+      if (response.status === 429) {
+        throw new Error('Voz ocupada sintetizando, tu turno sigue en cola y sonará al terminar.')
+      }
+
+      throw new Error(detail)
     }
 
-    throw new Error(detail)
-  }
+    const audioBuffer = Buffer.from(await response.arrayBuffer())
+    if (audioBuffer.length === 0) {
+      throw new Error('El servicio de voz devolvio audio vacio.')
+    }
 
-  const audioBuffer = Buffer.from(await response.arrayBuffer())
-  if (audioBuffer.length === 0) {
-    throw new Error('El servicio de voz devolvio audio vacio.')
-  }
-
-  const watermarkHeader = response.headers.get('x-kiva-watermark') || 'unknown'
-  return {
-    audioBase64: audioBuffer.toString('base64'),
-    engine,
-    watermark: watermarkHeader,
-    latencyMs: Date.now() - startedAt,
+    const watermarkHeader = response.headers.get('x-kiva-watermark') || 'unknown'
+    return {
+      audioBase64: audioBuffer.toString('base64'),
+      engine,
+      ref: response.headers.get('x-kiva-ref') || '',
+      style: response.headers.get('x-kiva-style') || style,
+      watermark: watermarkHeader,
+      latencyMs: Date.now() - startedAt,
+    }
+  } finally {
+    voiceSynthInFlight = false
   }
 }
 
@@ -751,7 +801,13 @@ const probeVoiceService = async (
 ): Promise<VoiceProbeResult> => {
   const startedAt = Date.now()
   try {
-    const { response, payload } = await fetchVoiceServiceJson<{ status?: unknown; engines?: unknown }>(
+    const { response, payload } = await fetchVoiceServiceJson<{
+      status?: unknown
+      engines?: unknown
+      device?: unknown
+      torch_build?: unknown
+      recommend?: { device?: string; torch_build?: string; free_mib?: number | null; reasons?: string[] }
+    }>(
       options.serviceBaseUrl,
       '/health',
       Math.min(20, options.timeoutSeconds),
@@ -769,6 +825,8 @@ const probeVoiceService = async (
     return {
       ok: true,
       engine: options.engine,
+      device: typeof payload.device === 'string' ? payload.device : undefined,
+      recommend: payload.recommend,
       statusCode: response.status,
       latencyMs: Date.now() - startedAt,
     }
@@ -1004,6 +1062,11 @@ const applyRuntimeUpdateToSettings = (
     nextSettings.Memory = {
       ...currentMemory,
       Enabled: readBoolean(payload.memory.enabled, readBoolean(currentMemory.Enabled, true)),
+      FreezeOwnerStylometry: readBoolean(
+        payload.memory.freezeOwnerStylometry,
+        readBoolean(currentMemory.FreezeOwnerStylometry, false),
+      ),
+      ActiveOperator: readString(payload.memory.activeOperator, readString(currentMemory.ActiveOperator, 'owner', true), true),
     }
   }
 
@@ -1012,7 +1075,7 @@ const applyRuntimeUpdateToSettings = (
     nextSettings.Voice = {
       ...currentVoice,
       Enabled: readBoolean(payload.voice.enabled, readBoolean(currentVoice.Enabled, false)),
-      Engine: payload.voice.engine === 'Chatterbox' ? 'Chatterbox' : 'F5',
+      Engine: payload.voice.engine === 'F5' ? 'F5' : 'Chatterbox',
       ServiceBaseUrl: normalizeVoiceServiceBaseUrl(
         payload.voice.serviceBaseUrl,
         normalizeVoiceServiceBaseUrl(currentVoice.ServiceBaseUrl, DEFAULT_VOICE_BASE_URL),
@@ -1029,11 +1092,18 @@ const applyRuntimeUpdateToSettings = (
         1,
       ),
       Watermark: readBoolean(payload.voice.watermark, readBoolean(currentVoice.Watermark, true)),
+      Device: payload.voice.device === 'cpu' ? 'cpu' : payload.voice.device === 'cuda' ? 'cuda' : 'auto',
+      Volume: readNumber(
+        payload.voice.volume,
+        readNumber(currentVoice.Volume, 1.0, 0.1, 2.0),
+        0.1,
+        2.0,
+      ),
       TimeoutSeconds: readInteger(
         payload.voice.timeoutSeconds,
-        readInteger(currentVoice.TimeoutSeconds, 120, 10, 600),
+        readInteger(currentVoice.TimeoutSeconds, 300, 10, 900),
         10,
-        600,
+        900,
       ),
     }
   }
@@ -2002,7 +2072,10 @@ app.whenReady().then(async () => {
 
   // Prewarm: DB + modelo ONNX en background para latencia cero en el primer turno.
   void getMemoryService()
-    .then((service) => {
+    .then(async (service) => {
+      const { settings } = await loadSettings()
+      const runtime = buildRuntimeConfig(settings)
+      service.setTenantContext(runtime.memory)
       service.status()
     })
     .catch(() => {
@@ -2013,6 +2086,8 @@ app.whenReady().then(async () => {
     const { settingsPath, settings } = await loadSettings()
     if (!settingsPath) {
       const runtime = buildRuntimeConfig(null)
+      const service = await getMemoryService()
+      service.setTenantContext(runtime.memory)
       runtime.chat.hasApiKey = await hasChatApiKey()
       return {
         ...runtime,
@@ -2021,6 +2096,8 @@ app.whenReady().then(async () => {
     }
 
     const runtime = buildRuntimeConfig(settings)
+    const service = await getMemoryService()
+    service.setTenantContext(runtime.memory)
     runtime.chat.hasApiKey = await hasChatApiKey()
     return {
       ...runtime,
@@ -2099,6 +2176,8 @@ app.whenReady().then(async () => {
           `${JSON.stringify(next, null, 2)}\n`,
           'utf-8',
         )
+        const service = await getMemoryService()
+        service.setTenantContext(buildRuntimeConfig(next as AppSettings).memory)
 
         return {
           ok: true,

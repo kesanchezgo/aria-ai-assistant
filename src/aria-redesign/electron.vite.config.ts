@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { copyFileSync, mkdirSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readdirSync } from 'node:fs'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
@@ -17,6 +17,12 @@ const copyIdentityAsset = () => ({
       resolve('electron/memory/identity-kernel.es.md'),
       resolve('out/main/identity-kernel.es.md'),
     )
+    // db.ts resolves migrations next to the bundled main module.
+    for (const file of readdirSync(resolve('electron/memory'))) {
+      if (file === 'schema.sql' || /^migration-v\d+\.sql$/.test(file)) {
+        copyFileSync(resolve('electron/memory', file), resolve('out/main', file))
+      }
+    }
   },
 })
 
