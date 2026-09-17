@@ -31,6 +31,36 @@ export interface AppTheme {
 
 export const APP_THEMES: AppTheme[] = [
   {
+    id: 'core-obsidian',
+    name: 'Core Obsidian',
+    description: 'Titanio, obsidiana y cian funcional para la consola KIVA',
+    preview: { bg: '#08090A', primary: '#38BDF8', secondary: '#94A3B8' },
+    bg: '#08090A',
+    bgDeep: '#08090A',
+    bgCard: '#0F1115',
+    bgHover: 'rgba(255,255,255,0.04)',
+    border: 'rgba(255,255,255,0.08)',
+    borderDim: 'rgba(255,255,255,0.06)',
+    borderHov: 'rgba(56,189,248,0.35)',
+    primary: '#38BDF8',
+    primaryDim: '#0EA5E9',
+    primaryDeep: '#0369A1',
+    primaryGlow: 'rgba(56,189,248,0.30)',
+    secondary: '#94A3B8',
+    secondaryDim: '#64748B',
+    success: '#34D399',
+    warning: '#F59E0B',
+    danger: '#F87171',
+    textPrimary: '#F8FAFC',
+    textSec: '#CBD5E1',
+    textAudio: '#A5B4FC',
+    textMuted: '#94A3B8',
+    textGhost: '#64748B',
+    textVGhost: '#475569',
+    scanline: 'rgba(56,189,248,0.006)',
+    gridLine: 'rgba(255,255,255,0.035)',
+  },
+  {
     id: 'void',
     name: 'Void',
     description: 'Indigo profundo sobre navy oscuro',
@@ -272,7 +302,7 @@ export const APP_THEMES: AppTheme[] = [
   },
 ]
 
-export const DEFAULT_THEME_ID = 'void'
+export const DEFAULT_THEME_ID = 'core-obsidian'
 
 export const findThemeById = (id: string): AppTheme => {
   return APP_THEMES.find((theme) => theme.id === id) ?? APP_THEMES[0]

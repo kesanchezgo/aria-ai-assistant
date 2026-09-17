@@ -14,19 +14,17 @@ Engines (lazy-loaded, env-switchable):
 """
 from __future__ import annotations
 
+import asyncio
+import importlib.util
 import io
 import os
 import re
 import shutil
+import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import Any, Literal, Optional
-
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import Response
-from pydantic import BaseModel, Field
-
-import asyncio
-import time
 
 HOME = Path.home()
 # Raiz del repo: src/voice/server.py -> ../../ = raiz. El default real vive ahi,
@@ -34,6 +32,54 @@ HOME = Path.home()
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 REPO_REF_DIR = REPO_ROOT / "voz_kiva" / "ref"
 LEGACY_HOME_REF = HOME / "voz_kiva" / "ref_10s.wav"
+
+
+def _project_voice_python() -> Path:
+    """Return the repository voice interpreter for the current platform."""
+    if os.name == "nt":
+        return REPO_ROOT / ".venv-voice" / "Scripts" / "python.exe"
+    return REPO_ROOT / ".venv-voice" / "bin" / "python"
+
+
+def _ensure_project_voice_environment() -> None:
+    """Re-exec direct launches with the environment that owns Chatterbox.
+
+    FastAPI can be installed in a system interpreter while the heavy TTS
+    engine is installed in `.venv-voice`. That combination lets Uvicorn start
+    successfully and only fails later on the first synthesis request. A
+    direct `python src/voice/server.py` launch therefore adopts the project
+    interpreter before importing FastAPI or loading any model.
+    """
+    if os.environ.get("KIVA_VOICE_NO_REEXEC") == "1":
+        return
+
+    target = _project_voice_python()
+    current = Path(sys.executable).resolve()
+    if not target.exists() or current == target.resolve():
+        return
+
+    # Do not replace a usable environment with another interpreter. The
+    # project venv is preferred only when it exists and is different from the
+    # interpreter that launched this script.
+    if importlib.util.find_spec("chatterbox") is not None:
+        return
+
+    print(
+        f"[KIVA voice] Chatterbox no esta en {current}; "
+        f"reintentando con {target}",
+        flush=True,
+    )
+    result = subprocess.call([str(target), str(Path(__file__).resolve()), *sys.argv[1:]])
+    raise SystemExit(result)
+
+
+# Must run before FastAPI imports: a bare system Python may not have the web
+# stack either, while the project environment contains the complete service.
+_ensure_project_voice_environment()
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
 
 
 def _default_ref() -> str:
@@ -291,7 +337,10 @@ def get_chatterbox_engine() -> Any:
     except ImportError as error:
         raise HTTPException(
             status_code=503,
-            detail="Chatterbox no instalado: pip install -r src/voice/requirements-voice.txt",
+            detail=(
+                f"Chatterbox no instalado en {sys.executable}: "
+                "pip install -r src/voice/requirements-voice.txt"
+            ),
         ) from error
     # KIVA_VOICE_DEVICE=auto (default) | cpu | cuda. Auto = CUDA solo con VRAM.
     forced = os.environ.get("KIVA_VOICE_DEVICE", "auto").strip().lower()
@@ -434,6 +483,8 @@ def health() -> dict[str, Any]:
         cuda_free_mib = None
     return {
         "status": "ok",
+        "python": sys.executable,
+        "python_version": sys.version.split()[0],
         "engines": {
             "f5_spanish": {
                 "available": _module_available("f5_tts"),

@@ -1,30 +1,30 @@
 @import 'tailwindcss';
 
 :root {
-  --aria-bg: #181a27;
-  --aria-bg-deep: #151722;
-  --aria-bg-card: rgba(129, 140, 248, 0.05);
-  --aria-bg-hover: rgba(129, 140, 248, 0.08);
-  --aria-border: rgba(129, 140, 248, 0.11);
-  --aria-border-dim: rgba(129, 140, 248, 0.06);
-  --aria-border-hov: rgba(129, 140, 248, 0.22);
-  --aria-primary: #818cf8;
-  --aria-primary-dim: #6366f1;
-  --aria-primary-deep: #4f46e5;
-  --aria-primary-glow: rgba(129, 140, 248, 0.35);
-  --aria-secondary: #c084fc;
-  --aria-secondary-dim: #a855f7;
-  --aria-success: #34d399;
-  --aria-warning: #fbbf24;
-  --aria-danger: #f87171;
-  --aria-text-primary: #ebebff;
-  --aria-text-sec: #c4c8ff;
-  --aria-text-audio: #d4b8ff;
-  --aria-text-muted: #babfef;
-  --aria-text-ghost: #afb4e2;
-  --aria-text-vghost: #a4a9d4;
-  --aria-scanline: rgba(129, 140, 248, 0.009);
-  --aria-gridline: rgba(129, 140, 248, 0.055);
+  --aria-bg: #08090A;
+  --aria-bg-deep: #08090A;
+  --aria-bg-card: #0F1115;
+  --aria-bg-hover: rgba(255, 255, 255, 0.04);
+  --aria-border: rgba(255, 255, 255, 0.08);
+  --aria-border-dim: rgba(255, 255, 255, 0.06);
+  --aria-border-hov: rgba(56, 189, 248, 0.35);
+  --aria-primary: #38BDF8;
+  --aria-primary-dim: #0EA5E9;
+  --aria-primary-deep: #0369A1;
+  --aria-primary-glow: rgba(56, 189, 248, 0.30);
+  --aria-secondary: #94A3B8;
+  --aria-secondary-dim: #64748B;
+  --aria-success: #34D399;
+  --aria-warning: #F59E0B;
+  --aria-danger: #F87171;
+  --aria-text-primary: #F8FAFC;
+  --aria-text-sec: #CBD5E1;
+  --aria-text-audio: #A5B4FC;
+  --aria-text-muted: #94A3B8;
+  --aria-text-ghost: #64748B;
+  --aria-text-vghost: #475569;
+  --aria-scanline: rgba(56, 189, 248, 0.006);
+  --aria-gridline: rgba(255, 255, 255, 0.035);
 }
 
 * {

@@ -64,6 +64,7 @@ import { playIncomingAiSound } from '../../lib/notificationSound'
 import { normalizeTranscript } from '../../lib/transcriptNormalizer'
 import { sendWithOpenAiProvider } from '../../lib/chatProvider'
 import { consolidateTurn } from '../../lib/memoryBridge'
+import CognitiveCore from './CognitiveCore'
 
 interface OverlayPanelProps {
   desktopBg: string
@@ -678,6 +679,7 @@ export default function OverlayPanel({
 
   const [overlayMode, setOverlayMode] = useState<PromptMode>(getSharedPromptMode)
   const [isListening, setIsListening] = useState(false)
+  const [audioAmplitude, setAudioAmplitude] = useState(0)
   const [sysAudio, setSysAudio] = useState(
     typeof storedPreferences.sysAudio === 'boolean' ? storedPreferences.sysAudio : !initialMicEnabled,
   )
@@ -1353,6 +1355,7 @@ export default function OverlayPanel({
     }
 
     captureRuntimeRef.current = null
+    setAudioAmplitude(0)
 
     if (runtime.monitorTimer !== null) {
       window.clearInterval(runtime.monitorTimer)
@@ -1681,6 +1684,7 @@ export default function OverlayPanel({
       }
 
       const rms = Math.sqrt(energy / levelBuffer.length)
+      setAudioAmplitude(Math.min(1, rms * 6))
       const now = performance.now()
 
       if (rms >= thresholdAmplitude) {
@@ -1866,14 +1870,12 @@ export default function OverlayPanel({
                   className="flex cursor-grab items-center gap-2 px-3 py-2 active:cursor-grabbing"
                   onPointerDown={startToolbarDrag}
                 >
-                  <motion.span
-                    className="flex h-5 w-5 items-center justify-center rounded-md"
-                    style={{ background: `linear-gradient(135deg, ${theme.primary}, ${theme.primaryDeep})` }}
-                    animate={{ boxShadow: ['0 0 0 #00000000', `0 0 16px ${theme.primaryGlow}`, '0 0 0 #00000000'] }}
-                    transition={{ duration: isListening ? MOTION_TEMPO.pulseFast : MOTION_TEMPO.sweep, repeat: Number.POSITIVE_INFINITY }}
-                  >
-                    <Zap size={10} className="text-white" />
-                  </motion.span>
+                  <CognitiveCore
+                    state={isListening ? 'listening' : overlaySpeakingMessageId !== null ? 'speaking' : thinking ? 'thinking' : 'idle'}
+                    amplitude={audioAmplitude}
+                    size={28}
+                    accent={theme.primary}
+                  />
                   <span className="orbitron text-[9px] tracking-[0.2em]" style={{ color: theme.textPrimary }}>
                     KIVA
                   </span>
@@ -2371,14 +2373,12 @@ export default function OverlayPanel({
             }}
             data-overlay-interactive="true"
           >
-            <motion.span
-              className="flex h-5 w-5 items-center justify-center rounded-md"
-              style={{ background: `linear-gradient(135deg, ${theme.primary}, ${theme.primaryDeep})` }}
-              animate={isListening ? { boxShadow: ['0 0 0 #00000000', `0 0 14px ${theme.primaryGlow}`, '0 0 0 #00000000'] } : {}}
-              transition={{ duration: MOTION_TEMPO.pulseMedium, repeat: Number.POSITIVE_INFINITY }}
-            >
-              <Zap size={10} className="text-white" />
-            </motion.span>
+            <CognitiveCore
+              state={isListening ? 'listening' : overlaySpeakingMessageId !== null ? 'speaking' : thinking ? 'thinking' : 'idle'}
+              amplitude={audioAmplitude}
+              size={30}
+              accent={theme.primary}
+            />
             <span className="orbitron text-[9px] tracking-[0.2em]" style={{ color: theme.textPrimary }}>
               KIVA
             </span>

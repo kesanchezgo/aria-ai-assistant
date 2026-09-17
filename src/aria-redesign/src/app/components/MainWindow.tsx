@@ -13,7 +13,6 @@ import {
   Check,
   ChevronRight,
   Clock3,
-  Copy,
   Database,
   Download,
   Eye,
@@ -31,18 +30,15 @@ import {
   Plus,
   RadioTower,
   RefreshCw,
-  ArrowRight,
-  Send,
   Settings,
   Sparkles,
   Square,
   Terminal,
   Trash2,
-  Zap,
   type LucideIcon,
 } from 'lucide-react'
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react'
-import { HUD_EASE, MOTION_TEMPO } from '../motionTokens'
+import { MOTION_TEMPO } from '../motionTokens'
 import { useTheme } from '../ThemeContext'
 import {
   ApiRequestError,
@@ -55,6 +51,7 @@ import {
   DEFAULT_VOICE_RUNTIME_OPTIONS,
   loadRuntimeConfig,
   probeRuntimeChat,
+  saveRuntimeConfig,
   synthesizeVoiceReply,
   transcribeWaveBytes,
   transcribeWaveBytesWithBridge,
@@ -88,6 +85,10 @@ import { sendWithOpenAiProvider } from '../../lib/chatProvider'
 import { consolidateTurn, buildIdentityAboutUser } from '../../lib/memoryBridge'
 import ModePresetManagerModal from './ModePresetManagerModal'
 import SettingsPanel from './SettingsPanel'
+import CognitiveCore, { type CognitiveCoreState } from './CognitiveCore'
+import ConversationFeed from './ConversationFeed'
+import TacticalOmnibar from './TacticalOmnibar'
+import type { StreamMessage } from './MessageStreamItem'
 
 interface MainWindowProps {
   onSwitchToOverlay: () => void
@@ -126,15 +127,9 @@ const MODE_OVERRIDES_STORAGE_KEY = 'aria-main-mode-overrides'
 const PRESET_INSTRUCTIONS_STORAGE_KEY = 'aria-main-preset-instructions'
 const PRESET_PROFILES_STORAGE_KEY = 'aria-main-preset-profiles'
 
-type MessageRole = 'audio' | 'ai'
 type ApiConnectionState = 'connecting' | 'online' | 'offline'
 
-interface ChatMessage {
-  id: number
-  role: MessageRole
-  content: string
-  time: string
-}
+type ChatMessage = StreamMessage
 
 interface ModeInfo {
   id: ModeId
@@ -708,9 +703,6 @@ const nowClock = () => {
   })
 }
 
-const parseRichSegments = (value: string) => {
-  return value.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).filter(Boolean)
-}
 
 const dbToAmplitude = (dbThreshold: number) => Math.pow(10, dbThreshold / 20)
 
@@ -1005,21 +997,6 @@ const toCsvCell = (value: string) => {
   return `"${escaped}"`
 }
 
-function Corners({ color, size = 10, op = 0.5 }: { color: string; size?: number; op?: number }) {
-  const edge: CSSProperties = { backgroundColor: color, opacity: op }
-  return (
-    <>
-      <span className="absolute left-0 top-0 h-px" style={{ ...edge, width: size }} />
-      <span className="absolute left-0 top-0 w-px" style={{ ...edge, height: size }} />
-      <span className="absolute right-0 top-0 h-px" style={{ ...edge, width: size }} />
-      <span className="absolute right-0 top-0 w-px" style={{ ...edge, height: size }} />
-      <span className="absolute bottom-0 left-0 h-px" style={{ ...edge, width: size }} />
-      <span className="absolute bottom-0 left-0 w-px" style={{ ...edge, height: size }} />
-      <span className="absolute bottom-0 right-0 h-px" style={{ ...edge, width: size }} />
-      <span className="absolute bottom-0 right-0 w-px" style={{ ...edge, height: size }} />
-    </>
-  )
-}
 
 function LiveClock({ color }: { color: string }) {
   const [clock, setClock] = useState(nowClock)
@@ -1163,143 +1140,6 @@ function Waveform({ active, color }: { active: boolean; color: string }) {
   )
 }
 
-function RichText({ content, primary }: { content: string; primary: string }) {
-  const segments = parseRichSegments(content)
-
-  return (
-    <>
-      {segments.map((segment, idx) => {
-        if (segment.startsWith('**') && segment.endsWith('**')) {
-          return (
-            <strong key={`bold-${idx}`} style={{ color: primary }}>
-              {segment.slice(2, -2)}
-            </strong>
-          )
-        }
-
-        if (segment.startsWith('`') && segment.endsWith('`')) {
-          return (
-            <code
-              key={`code-${idx}`}
-              className="mono rounded px-1 py-[1px] text-[11px]"
-              style={{ backgroundColor: `${primary}12`, color: primary }}
-            >
-              {segment.slice(1, -1)}
-            </code>
-          )
-        }
-
-        return <span key={`text-${idx}`}>{segment}</span>
-      })}
-    </>
-  )
-}
-
-function MsgBubble({
-  msg,
-  primary,
-  secondary,
-  bgDeep,
-  copied,
-  onCopy,
-  speaking,
-  onSpeak,
-  onStopSpeak,
-}: {
-  msg: ChatMessage
-  primary: string
-  secondary: string
-  bgDeep: string
-  copied: boolean
-  onCopy: (id: number, content: string) => void
-  speaking: boolean
-  onSpeak: (id: number, content: string) => void
-  onStopSpeak: () => void
-}) {
-  const isAi = msg.role === 'ai'
-  const accent = isAi ? primary : secondary
-  const tokens = messageTokens(msg.content)
-  const words = messageWords(msg.content)
-
-  return (
-    <motion.article
-      layout
-      initial={{ opacity: 0, y: 8, scale: 0.98 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: -6, scale: 0.98 }}
-      transition={{ duration: MOTION_TEMPO.panelEntry, ease: HUD_EASE }}
-      className="group"
-    >
-      <div className="mb-1 ml-1 flex items-center gap-2">
-        <span className="flex h-4 w-4 items-center justify-center rounded-md" style={{ backgroundColor: `${accent}16` }}>
-          {isAi ? <Zap size={9} style={{ color: accent }} /> : <Volume2 size={9} style={{ color: accent }} />}
-        </span>
-        <span className="orbitron text-[7px] tracking-[0.2em]" style={{ color: accent }}>
-          {isAi ? 'KIVA' : 'AUDIO IN'}
-        </span>
-        <span className="mono ml-auto text-[7px]" style={{ color: 'var(--aria-text-vghost)' }}>
-          {msg.time}
-        </span>
-      </div>
-
-      <div
-        className="relative ml-6 px-3.5 py-2.5 text-xs"
-        style={{
-          clipPath: 'polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px))',
-          lineHeight: 1.72,
-          whiteSpace: 'pre-wrap',
-          overflowWrap: 'anywhere',
-          backgroundColor: isAi ? `${primary}06` : `${secondary}05`,
-          border: `1px solid ${isAi ? `${primary}18` : `${secondary}14`}`,
-          boxShadow: isAi ? `0 0 22px ${primary}07` : 'none',
-          color: isAi ? 'var(--aria-text-sec)' : 'var(--aria-text-audio)',
-        }}
-      >
-        <span className="absolute bottom-3 left-0 top-3 w-px" style={{ backgroundColor: `${accent}35` }} />
-        <span className="absolute right-[8px] top-0 h-px w-[8px]" style={{ backgroundColor: accent, opacity: 0.5 }} />
-        <span className="absolute right-0 top-0 h-[8px] w-px" style={{ backgroundColor: accent, opacity: 0.5 }} />
-        <span className="absolute bottom-0 left-[8px] h-px w-[8px]" style={{ backgroundColor: accent, opacity: 0.2 }} />
-
-        <RichText content={msg.content} primary={primary} />
-
-        <div className="absolute right-2 top-2 flex gap-1 opacity-0 transition group-hover:opacity-100">
-          {isAi ? (
-            <button
-              type="button"
-              onClick={() => (speaking ? onStopSpeak() : onSpeak(msg.id, msg.content))}
-              title={speaking ? 'Detener voz' : 'Escuchar con voz KIVA'}
-              className="flex h-6 w-6 items-center justify-center rounded-md"
-              style={{ backgroundColor: bgDeep }}
-            >
-              {speaking
-                ? <Square size={11} style={{ color: 'var(--aria-danger)' }} />
-                : <Volume2 size={11} style={{ color: 'var(--aria-text-ghost)' }} />}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={() => onCopy(msg.id, msg.content)}
-            className="flex h-6 w-6 items-center justify-center rounded-md"
-            style={{ backgroundColor: bgDeep }}
-          >
-            {copied ? <Check size={12} style={{ color: 'var(--aria-success)' }} /> : <Copy size={11} style={{ color: 'var(--aria-text-ghost)' }} />}
-          </button>
-        </div>
-
-        {isAi ? (
-          <div className="mt-2 flex items-center justify-between border-t pt-1" style={{ borderColor: `${primary}0c` }}>
-            <span className="mono text-[7px]" style={{ color: 'var(--aria-text-vghost)' }}>
-              ~{tokens} tokens · {words} words
-            </span>
-            <span className="orbitron text-[7px] tracking-[0.18em]" style={{ color: primary }}>
-              KIVA
-            </span>
-          </div>
-        ) : null}
-      </div>
-    </motion.article>
-  )
-}
 
 export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   const initialBackendSession = getCachedBackendSession()
@@ -1309,6 +1149,11 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   const { theme } = useTheme()
   const [activeMode, setActiveMode] = useState<ModeId>(readStoredMode)
   const [listening, setListening] = useState(false)
+  const [thinking, setThinking] = useState(false)
+  const [audioAmplitude, setAudioAmplitude] = useState(0)
+  const [operatorLabel, setOperatorLabel] = useState(
+    initialBackendSession?.runtime.memory?.active_operator || 'owner',
+  )
   const [micOn, setMicOn] = useState(initialMicEnabled)
   const [sysAudio, setSysAudio] = useState(!initialMicEnabled)
   const [presetIds, setPresetIds] = useState<PresetId[]>(readStoredPresetIds)
@@ -1630,6 +1475,13 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   }
 
   const activeModeColor = resolveModeColor(activeModeInfo)
+  const cognitiveState: CognitiveCoreState = listening
+    ? 'listening'
+    : speakingMessageId !== null
+      ? 'speaking'
+      : thinking
+        ? 'thinking'
+        : 'idle'
   const activePresetInstruction = (effectivePresetInstructions[preset] || '').trim()
   const activePresetProfile = useMemo(
     () =>
@@ -1857,6 +1709,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     }
 
     captureRuntimeRef.current = null
+    setAudioAmplitude(0)
 
     if (runtime.monitorTimer !== null) {
       window.clearInterval(runtime.monitorTimer)
@@ -1942,7 +1795,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   }
 
   // Error de voz visible en la burbuja: una linea al final, sin tapar el texto.
-  const appendVoiceError = (id: number, error: string) => {
+  const appendVoiceError = useCallback((id: number, error: string) => {
     setMessages((prev) =>
       prev.map((entry) =>
         entry.id === id && !entry.content.includes('🔇')
@@ -1950,7 +1803,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
           : entry,
       ),
     )
-  }
+  }, [setMessages])
 
   const syncSessionState = useCallback((sessionId: string, currentConversationId: string) => {
     sessionIdRef.current = sessionId
@@ -1964,6 +1817,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     // indicador ni el chat esperando una sesion capturada que puede no existir.
     try {
       const runtime = await loadRuntimeConfig()
+      setOperatorLabel(runtime.memory.active_operator)
       if (runtime.chat.provider === 'OpenAiCompatible') {
         const probe = await probeRuntimeChat()
         setApiConnection(probe.ok ? 'online' : 'offline')
@@ -1991,6 +1845,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
       setAudioRuntime(backend.runtime.audio)
       setTranscriptionRuntime(backend.runtime.transcription)
+      setOperatorLabel(backend.runtime.memory.active_operator)
 
       const targetMic = backend.runtime.audio.targetSource === 'Microphone'
       setSysAudio(!targetMic)
@@ -2061,6 +1916,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     allowRecovery = true,
   ) => {
     const startedAt = performance.now()
+    setThinking(true)
 
     try {
       const runtime = await loadRuntimeConfig()
@@ -2279,6 +2135,8 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       setApiStatusText(
         `Error de API: ${error instanceof Error ? error.message : String(error)}. Fallback temporal.`,
       )
+    } finally {
+      setThinking(false)
     }
   }
 
@@ -2535,6 +2393,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       }
 
       const rms = Math.sqrt(energy / levelBuffer.length)
+      setAudioAmplitude(Math.min(1, rms * 6))
       const now = performance.now()
 
       if (rms >= thresholdAmplitude) {
@@ -2603,6 +2462,18 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         }
       }
     })()
+  }
+
+  const handleOperatorChange = (operator: string) => {
+    const nextOperator = operator.trim() || 'owner'
+    setOperatorLabel(nextOperator)
+    void saveRuntimeConfig({ memory: { activeOperator: nextOperator } }).then((result) => {
+      if (!result.ok) {
+        setApiStatusText(`Operador solo local: ${result.error ?? 'no se pudo guardar'}`)
+      }
+    }).catch(() => {
+      setApiStatusText('Operador solo local: no se pudo guardar en runtime.')
+    })
   }
 
   const sendManualMessage = () => {
@@ -2772,7 +2643,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     } catch {
       // La voz nunca rompe el chat: falla en silencio.
     }
-  }, [stopKivaVoice])
+  }, [appendVoiceError, stopKivaVoice])
 
   const handleRuntimeSaved = useCallback((runtime: RuntimeConfigResult) => {
     resetCachedBackendSession()
@@ -2981,22 +2852,12 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
             </button>
           ) : null}
 
-          <motion.div
-            className="relative flex h-8 w-8 items-center justify-center rounded-lg"
-            style={{ background: `linear-gradient(135deg, ${theme.primary}, ${theme.primaryDeep})` }}
-            animate={{ boxShadow: ['0 0 0 #00000000', `0 0 16px ${theme.primaryGlow}`, '0 0 0 #00000000'] }}
-            transition={{ duration: MOTION_TEMPO.pulseSlow, repeat: Number.POSITIVE_INFINITY, ease: 'easeInOut' }}
-          >
-            <motion.span
-              className="pointer-events-none absolute inset-0"
-              style={{
-                background: 'linear-gradient(105deg, transparent 35%, #ffffff38 50%, transparent 65%)',
-              }}
-              animate={{ x: ['-100%', '200%'] }}
-              transition={{ duration: MOTION_TEMPO.sweep, repeat: Number.POSITIVE_INFINITY, repeatDelay: 1.5 }}
-            />
-            <Zap size={15} className="text-white" />
-          </motion.div>
+          <CognitiveCore
+            state={cognitiveState}
+            amplitude={audioAmplitude}
+            size={34}
+            accent={theme.primary}
+          />
 
           <div className="min-w-0 leading-tight">
             <div className="flex items-center gap-1">
@@ -3628,137 +3489,37 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
               className="pointer-events-none absolute inset-0"
               style={{ background: `radial-gradient(ellipse at 50% 100%, ${activeModeColor}05, transparent 55%)` }}
             />
-
-            {!compactUi ? (
-              <>
-                <div className="absolute right-4 top-4">
-                  <div className="relative h-14 w-14">
-                    <Corners color={activeModeColor} size={14} op={0.14} />
-                  </div>
-                </div>
-
-                <div className="absolute bottom-4 left-4">
-                  <div className="relative h-14 w-14">
-                    <Corners color={activeModeColor} size={14} op={0.07} />
-                  </div>
-                </div>
-              </>
-            ) : null}
-
-            <div className={`aria-soft-scrollbar relative z-10 h-full overflow-y-auto ${compactUi ? 'p-3' : 'p-4'}`}>
-              <AnimatePresence mode="popLayout">
-                {messages.length === 0 ? (
-                  <motion.div
-                    key="empty"
-                    initial={{ opacity: 0, y: 8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -8 }}
-                    className="flex h-full flex-col items-center justify-center"
-                  >
-                    <motion.div
-                      className="relative mb-6 flex h-16 w-16 items-center justify-center"
-                      style={{
-                        clipPath: 'polygon(12% 0, 88% 0, 100% 12%, 100% 88%, 88% 100%, 12% 100%, 0 88%, 0 12%)',
-                        backgroundColor: `${theme.primary}12`,
-                        border: `1px solid ${theme.primary}35`,
-                      }}
-                      animate={{ boxShadow: ['0 0 0 #00000000', `0 0 40px ${theme.primary}45`, '0 0 0 #00000000'] }}
-                      transition={{ duration: MOTION_TEMPO.pulseSlow, repeat: Number.POSITIVE_INFINITY }}
-                    >
-                      <Zap size={22} style={{ color: theme.primary }} />
-                    </motion.div>
-
-                    {[
-                      'SISTEMAS READY',
-                      'AGUARDANDO AUDIO INPUT',
-                      'STT PIPELINE STANDBY',
-                    ].map((line, idx) => (
-                      <div key={line} className="mb-2 flex items-center gap-2">
-                        <motion.span
-                          className="h-1 w-1 rounded-full"
-                          style={{ backgroundColor: theme.primary }}
-                          animate={{ opacity: [0.35, 1, 0.35] }}
-                          transition={{ duration: MOTION_TEMPO.pulseFast, repeat: Number.POSITIVE_INFINITY, delay: idx * 0.25 }}
-                        />
-                        <span className="orbitron text-[8px] tracking-[0.2em]" style={{ color: theme.textVGhost }}>
-                          {line}
-                        </span>
-                      </div>
-                    ))}
-                  </motion.div>
-                ) : (
-                  <div className="space-y-3">
-                    {messages.map((msg) => (
-                      <MsgBubble
-                        key={msg.id}
-                        msg={msg}
-                        primary={theme.primary}
-                        secondary={theme.secondary}
-                        bgDeep={theme.bgDeep}
-                        copied={copiedId === msg.id}
-                        speaking={speakingMessageId === msg.id}
-                        onCopy={onCopy}
-                        onSpeak={(id, content) => void speakWithKivaVoice(content, id)}
-                        onStopSpeak={() => stopKivaVoice()}
-                      />
-                    ))}
-                  </div>
-                )}
-              </AnimatePresence>
-              <div ref={endRef} />
+            <div className="relative h-full">
+              <ConversationFeed
+                messages={messages}
+                thinking={thinking}
+                listening={listening}
+                speaking={speakingMessageId !== null}
+                amplitude={audioAmplitude}
+                operatorLabel={operatorLabel}
+                copiedId={copiedId}
+                speakingMessageId={speakingMessageId}
+                onCopy={onCopy}
+                onSpeak={(id, content) => void speakWithKivaVoice(content, id)}
+                onStopSpeak={() => stopKivaVoice()}
+                endRef={endRef}
+              />
             </div>
           </section>
 
           <section className={`border-t ${compactUi ? 'p-2.5' : 'p-3'}`} style={{ borderColor: theme.borderDim }}>
-            <div
-              className="relative flex items-end gap-2 overflow-hidden rounded-lg border p-2"
-              style={{
-                backgroundColor: 'rgba(255,255,255,0.02)',
-                borderColor: `${theme.primary}0e`,
-                clipPath: 'polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%)',
-              }}
-            >
-              <span className="absolute right-[8px] top-0 h-px w-[8px]" style={{ backgroundColor: theme.primary, opacity: 0.35 }} />
-              <span className="absolute right-0 top-0 h-[8px] w-px" style={{ backgroundColor: theme.primary, opacity: 0.35 }} />
-
-              <textarea
-                rows={2}
-                value={inputText}
-                onChange={(event) => setInputText(event.target.value)}
-                onKeyDown={onInputKeyDown}
-                spellCheck={false}
-                autoCorrect="off"
-                className="flex-1 resize-none border-0 bg-transparent text-xs outline-none ring-0 focus:border-0 focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0"
-                style={{ color: theme.textSec, caretColor: theme.primary, border: 'none', boxShadow: 'none' }}
-                placeholder="Escribe una pregunta o mensaje manual..."
-              />
-
-              <motion.button
-                type="button"
-                whileTap={{ scale: 0.97 }}
-                onClick={sendManualMessage}
-                disabled={!inputText.trim()}
-                className="flex shrink-0 items-center gap-1.5 rounded-md border px-3 py-2 text-[9px] transition-all disabled:opacity-40"
-                style={{
-                  borderColor: inputText.trim() ? `${theme.primary}32` : '#ffffff0a',
-                  background: inputText.trim()
-                    ? `linear-gradient(135deg, ${theme.primary}16, ${theme.primaryDeep}16)`
-                    : 'rgba(255,255,255,0.02)',
-                  color: inputText.trim() ? theme.primary : theme.textVGhost,
-                  textShadow: inputText.trim() ? `0 0 10px ${theme.primary}50` : 'none',
-                }}
-              >
-                <Send size={9} />
-                Enviar
-              </motion.button>
-            </div>
-
-            <div className="mt-1 flex items-center gap-1 px-1">
-              <ArrowRight size={7} style={{ color: theme.textVGhost }} />
-              <p className="text-[7px]" style={{ color: theme.textVGhost }}>
-                Enter enviar · Shift+Enter nueva línea
-              </p>
-            </div>
+            <TacticalOmnibar
+              value={inputText}
+              onChange={setInputText}
+              onSubmit={sendManualMessage}
+              onKeyDown={onInputKeyDown}
+              processing={thinking}
+              listening={listening}
+              amplitude={audioAmplitude}
+              operatorLabel={operatorLabel}
+              onOperatorChange={handleOperatorChange}
+              placeholder="Escribe una pregunta o directriz..."
+            />
           </section>
         </main>
       </div>

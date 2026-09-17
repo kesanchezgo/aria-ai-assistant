@@ -4,12 +4,12 @@ uvicorn[standard]
 soundfile
 numpy
 pydantic
-# Motores TTS (pesados, ~2 GB con torch). Instalar solo cuando exista la
-# grabacion de referencia:
-#   pip install f5-tts huggingface_hub num2words
-#   pip install chatterbox-tts perth  # perth es opcional (watermark F5)
-# f5-tts
-# huggingface_hub
-# num2words
-# chatterbox-tts
-# perth
+# Motor por defecto de KIVA. Es pesado (~2 GB con torch), pero debe quedar
+# instalado cuando se ejecuta el servicio configurado con Chatterbox.
+chatterbox-tts
+
+# Utilidades opcionales del motor alternativo F5-Spanish y watermark F5.
+f5-tts
+huggingface_hub
+num2words
+perth
