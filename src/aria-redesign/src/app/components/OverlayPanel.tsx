@@ -1,29 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react'
-import {
-  ArrowLeft,
-  ChevronLeft,
-  ChevronRight,
-  Eye,
-  EyeOff,
-  LoaderCircle,
-  Maximize2,
-  Mic,
-  MicOff,
-  Minimize2,
-  MessageSquare,
-  Monitor,
-  Play,
-  ScanLine,
-  Send,
-  Square,
-  Volume2,
-  ZoomIn,
-  ZoomOut,
-  Zap,
-} from 'lucide-react'
-import { AnimatePresence, motion, useDragControls } from 'motion/react'
-import { HUD_EASE, MOTION_TEMPO } from '../motionTokens'
+/* Vista del HUD: exporta el componente + constantes/glyphs compartidos con la
+   consola (convención del proyecto). Fast-refresh de HMR no aplica aquí. */
+/* eslint-disable react-refresh/only-export-components */
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useTheme } from '../ThemeContext'
+import { Readout, useLiveTelemetry } from './ConsoleAmbientField'
 import {
   ApiRequestError,
   resolveDynamicString,
@@ -65,9 +46,14 @@ import { normalizeTranscript } from '../../lib/transcriptNormalizer'
 import { sendWithOpenAiProvider } from '../../lib/chatProvider'
 import { consolidateTurn } from '../../lib/memoryBridge'
 import CognitiveCore from './CognitiveCore'
+import TransparentHudView from './TransparentHudView'
+import { KivaMark } from './KivaMark'
+import ListenControl from './ListenControl'
+import { faultColor, type Fault } from './SystemAlert'
+import { LENS_META, listenLabel, STATE_UI } from '../lensMeta'
+import { useProactiveLog } from '../../lib/proactive'
 
 interface OverlayPanelProps {
-  desktopBg: string
   onBackToPanel: () => void
   transparentDesktop?: boolean
   overlayScalePct: number
@@ -78,19 +64,15 @@ interface OverlayPanelProps {
 
 type OverlayRole = 'audio' | 'ai'
 
-type Side = 'left' | 'right'
 
 interface StoredOverlayPreferences {
   sysAudio: boolean
   micOn: boolean
-  side: Side
-  bubbleWidth: number
   opacity: number
-  fontSize: number
-  compact: boolean
 }
 
 const OVERLAY_PREFERENCES_KEY = 'aria-overlay-preferences-v1'
+const FOCUS_STORAGE_KEY = 'aria-main-focus-lens-v1'
 
 const readOverlayPreferences = (): Partial<StoredOverlayPreferences> => {
   if (typeof window === 'undefined') return {}
@@ -102,7 +84,20 @@ const readOverlayPreferences = (): Partial<StoredOverlayPreferences> => {
   }
 }
 
-interface OverlayMessage {
+const readOverlayAutoFocus = () => {
+  if (typeof window === 'undefined') {
+    return true
+  }
+
+  try {
+    return window.localStorage.getItem(FOCUS_STORAGE_KEY) === null
+      || window.localStorage.getItem(FOCUS_STORAGE_KEY) === 'auto'
+  } catch {
+    return true
+  }
+}
+
+export interface OverlayMessage {
   id: number
   role: OverlayRole
   content: string
@@ -355,35 +350,6 @@ const decodeBlobToWaveBytes = async (blob: Blob, targetSampleRate = 16000) => {
   }
 }
 
-const SIM_SEQUENCE: Array<{ role: OverlayRole; content: string }> = [
-  {
-    role: 'audio',
-    content: '¿Como manejarias la consistencia eventual en microservicios con Spring Boot?',
-  },
-  {
-    role: 'ai',
-    content:
-      'Usaria el patron **Saga** con coreografia. Cada servicio publica eventos y reacciona. Para garantias de entrega: **Outbox Pattern** + transacciones compensatorias.',
-  },
-  {
-    role: 'audio',
-    content: '¿Y si el endpoint tarda mucho? ¿Que estrategia seguirias?',
-  },
-  {
-    role: 'ai',
-    content:
-      '**Async + polling**: respondo 202 Accepted con Location header. O **SSE** si necesito push en tiempo real. `DeferredResult` con timeout configurable para colas largas.',
-  },
-  {
-    role: 'audio',
-    content: '¿Como implementarias rate limiting distribuido?',
-  },
-  {
-    role: 'ai',
-    content:
-      '**Redis + Bucket4j** para token bucket distribuido. Para multi-tenant: clave compuesta `userId + endpoint + window`. O Spring Cloud Gateway con `RequestRateLimiter`.',
-  },
-]
 
 const nowClock = () => {
   return new Date().toLocaleTimeString('en', {
@@ -394,274 +360,784 @@ const nowClock = () => {
   })
 }
 
-const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
 
-const copyWithExecCommand = (text: string) => {
-  const el = document.createElement('textarea')
-  el.value = text
-  el.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0'
-  document.body.appendChild(el)
-  el.select()
-  document.execCommand('copy')
-  document.body.removeChild(el)
+interface ReferenceOverlayViewProps {
+  overlayMode: PromptMode
+  isListening: boolean
+  audioAmplitude: number
+  thinking: boolean
+  msgs: OverlayMessage[]
+  isAuto: boolean
+  sysAudio: boolean
+  micOn: boolean
+  textInput: string
+  onListenToggle: () => void
+  onSetSource: (sys: boolean, mic: boolean) => void
+  onModeChange: (mode: PromptMode) => void
+  onTextInput: (value: string) => void
+  onSendText: () => void
+  onBackToPanel: () => void
+  /** active system fault — drives FAULT/DEGRADED telemetry (default null) */
+  fault?: Fault | null
+  /** unacted proactive observations — renders the radar badge (default 0) */
+  pendingCount?: number
+  /** open KIVA's proactive center; falls back to rotating the resting pulse */
+  onOpenProactive?: () => void
+  /** observaciones proactivas REALES compuestas por el padre (memoria/enlace/última respuesta) */
+  proactiveItems?: OverlayProactiveEntry[]
+  /** interlocutor REAL del runtime (footer) */
+  operatorLabel?: string
+  /** meta REAL del motor de memoria (footer: dims · local/remoto) */
+  memoryMeta?: { dimensions: number; onnx: boolean } | null
+  /** proyecta tarjetas del dock al campo holográfico (datos reales del bridge) */
+  onDockAction?: (id: string) => void
+  /** fija la observación proactiva actual como tarjeta (mock: Fijar en tu campo) */
+  onPinProactive?: (item: { tag: string; text: string; color: string }) => void
+  /** latencia REAL del último turno del HUD (telemetría) */
+  telemetryLatencyMs?: number | null
+  /** throughput REAL medido del último turno (telemetría) */
+  telemetryThru?: number | null
+    /** rectángulo visual del panel — ancla los rayos de proyección */
+  onPanelRectChange?: (rect: { x: number; y: number; width: number; height: number } | null) => void
+  /** return the focus to Adaptativo (auto) */
+  onSetAuto?: () => void
+  /** collect (clear) the turns gathered this listen session */
+  onCollectNotes?: () => void
 }
 
-const parseSegments = (value: string) => value.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).filter(Boolean)
+export const REFERENCE_OVERLAY_MODE_LABELS: Record<string, string> = {
+  interview: 'Entrevista',
+  english: 'Inglés',
+  meeting: 'Reunión',
+  code: 'Código',
+  debug: 'Debug',
+  writing: 'Escritura',
+  general: 'Libre',
+}
 
-function FloatingBubble({
-  msg,
-  compact,
-  fontSize,
-  primary,
-  secondary,
-  background,
-  backgroundOpacity,
-  labelColor,
-  useRoleColor,
-  animateTyping,
-  onTypingDone,
-  speaking,
-  onSpeak,
-  onStopSpeak,
-}: {
-  msg: OverlayMessage
-  compact: boolean
-  fontSize: number
-  primary: string
-  secondary: string
-  background: string
-  backgroundOpacity: number
-  labelColor: string
-  useRoleColor: boolean
-  animateTyping: boolean
-  onTypingDone: (id: number) => void
-  speaking: boolean
-  onSpeak: (id: number, content: string) => void
-  onStopSpeak: () => void
-}) {
-  const [typedContent, setTypedContent] = useState('')
-  const [copied, setCopied] = useState(false)
+/** Context window per lens (seconds) — the footer `ctx` readout. */
+export const REFERENCE_OVERLAY_MODE_TTL: Record<string, string> = {
+  interview: '30 d',
+  english: '14 d',
+  meeting: '14 d',
+  code: '4 d',
+  debug: '4 d',
+  writing: '30 d',
+  general: '2 d',
+}
+
+/** Resting presence — KIVA speaks first while the panel waits (rotates 5.2s). */
+/* Observación proactiva en reposo del HUD. Sin historias inventadas: el padre
+   compone las entradas desde estado REAL (memoria del bridge, enlace activo,
+   última respuesta); esta es solo la pieza de reposo cuando no hay nada. */
+export type OverlayProactiveEntry = { tag: string; color: string; text: string }
+export const PROACTIVE_RESTING: OverlayProactiveEntry = {
+  tag: 'EN REPOSO',
+  color: '#adadb6',
+  text: 'A la espera de directivas — todo se conduce desde el composer.',
+}
+
+export const REFERENCE_ICON_PROPS = {
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 1.7,
+  strokeLinecap: 'round' as const,
+  strokeLinejoin: 'round' as const,
+}
+
+/* ── Campo holográfico (mock HudOverlay) ────────────────────────────────
+   Todo lo que KIVA surface — memorias, perfil, tareas, bitácora, grafo,
+   respuestas — se proyecta como tarjeta arrastrable sobre la pantalla real.
+   No una lista que se scrollea: un espacio que se habita con el copiloto. */
+export type OverlayFieldCard = {
+  id: number
+  x: number
+  y: number
+  fresh: boolean
+  tag: string
+  color: string
+  text: string
+  use?: string
+}
+
+export const FIELD_CARD_W = 252
+
+/** Aterrizaje: columnas alternas izquierda/derecha, distribuido por filas.
+    Las tarjetas se portalan a document.body (fuera del wrapper de zoom), así
+    que las coordenadas son píxeles reales de ventana. */
+export const spawnFieldPos = (idx: number): { x: number; y: number } => {
+  const width = typeof window !== 'undefined' ? window.innerWidth : 1440
+  const height = typeof window !== 'undefined' ? window.innerHeight : 900
+  const col = idx % 2
+  const row = Math.floor(idx / 2)
+  const x = col === 0 ? 28 : Math.max(28, width - FIELD_CARD_W - 28)
+  const y = Math.min(112 + row * 148 + (Math.random() * 14 - 7), Math.max(120, height - 170))
+  return { x, y }
+}
+
+/** Botón de chrome del HUD (nivel de módulo: no se recrea por render). */
+function ChromeBtn({ onClick, active, title, children }: { onClick: () => void; active?: boolean; title: string; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={title}
+      aria-label={title}
+      aria-pressed={active}
+      className="flex size-6 items-center justify-center rounded-md text-ink-600 opacity-45 transition-all duration-200 hover:bg-white/[0.06] hover:text-ink-100 hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-sky-core/60 focus-visible:outline-none active:scale-90"
+      style={active ? { color: 'var(--color-sky-core)', backgroundColor: 'rgba(56,189,248,0.12)', opacity: 1 } : undefined}
+    >
+      {children}
+    </button>
+  )
+}
+
+export function ReferenceModeGlyph({ id, size = 12 }: { id: PromptMode; size?: number }) {
+  const props = { width: size, height: size, viewBox: '0 0 24 24', ...REFERENCE_ICON_PROPS }
+  switch (id) {
+    case 'interview': return <svg {...props}><rect x="4" y="7" width="16" height="12" rx="2" /><path d="M9 7V5a3 3 0 0 1 6 0v2" /></svg>
+    case 'english': return <svg {...props}><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.5 2.5 3.8 5.7 3.8 9S14.5 18.5 12 21" /></svg>
+    case 'meeting': return <svg {...props}><circle cx="7" cy="10" r="3" /><circle cx="17" cy="10" r="3" /><path d="M2 20c0-2.8 2.2-5 5-5M22 20c0-2.8-2.2-5-5-5" /></svg>
+    case 'code': return <svg {...props}><path d="M9 8l-4 4 4 4M15 8l4 4-4 4" /></svg>
+    case 'debug': return <svg {...props}><rect x="8" y="8" width="8" height="10" rx="4" /><path d="M12 4v4M5 10l3 1M19 10l-3 1" /></svg>
+    case 'writing': return <svg {...props}><path d="M4 20h16M6 16l9-9a2 2 0 0 0-3-3l-9 9v3h3Z" /></svg>
+    default: return <svg {...props}><circle cx="12" cy="12" r="8" /><path d="M12 8v4l2.5 2.5" /></svg>
+  }
+}
+
+export function ReferenceChevron({ open = false }: { open?: boolean }) {
+  return <svg width="10" height="10" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS} style={{ transform: open ? 'rotate(180deg)' : undefined, transition: 'transform 200ms' }}><path d="M6 9l6 6 6-6" /></svg>
+}
+
+export function ReferenceDockIcon({ id }: { id: string }) {
+  switch (id) {
+    case 'memory': return <svg width="16" height="16" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M12 3a4 4 0 0 0-4 4 3 3 0 0 0-2 5 3 3 0 0 0 2 5 4 4 0 0 0 8 0 3 3 0 0 0 2-5 3 3 0 0 0-2-5 4 4 0 0 0-4-4Z" /><path d="M12 7v10" /></svg>
+    case 'profile': return <svg width="16" height="16" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><circle cx="12" cy="8" r="3.5" /><path d="M5 20c0-3.5 3-6 7-6s7 2.5 7 6" /></svg>
+    case 'tasks': return <svg width="16" height="16" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M4 6h16M4 12h16M4 18h10" /><path d="M18 16l2 2 3-3" /></svg>
+    case 'log': return <svg width="16" height="16" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><rect x="4" y="4" width="16" height="16" rx="2" /><path d="M8 4v16M8 9h12M8 14h12" /></svg>
+    default: return <svg width="16" height="16" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><circle cx="6" cy="6" r="2.2" /><circle cx="18" cy="8" r="2.2" /><circle cx="10" cy="18" r="2.2" /><path d="M7.6 7.4l8.8 0.6M8.4 8.1L9.5 15.9M16.4 9.4L11.2 16.6" /></svg>
+  }
+}
+
+function ReferenceOverlayView({
+  overlayMode,
+  isListening,
+  audioAmplitude,
+  thinking,
+  msgs,
+  isAuto,
+  sysAudio,
+  micOn,
+  textInput,
+  onListenToggle,
+  onSetSource,
+  onModeChange,
+  onTextInput,
+  onSendText,
+  onBackToPanel,
+  fault = null,
+  pendingCount = 0,
+  onOpenProactive,
+  proactiveItems = [],
+  telemetryLatencyMs = null,
+  telemetryThru = null,
+  operatorLabel = 'owner',
+  memoryMeta = null,
+  onDockAction,
+  onPinProactive,
+  onPanelRectChange,
+  onSetAuto,
+  onCollectNotes,
+}: ReferenceOverlayViewProps) {
+  const { theme } = useTheme()
+  const [keyboardOpen, setKeyboardOpen] = useState(false)
+  const [pulse, setPulse] = useState(0)
+  const [modeOpen, setModeOpen] = useState(false)
+  const [anchor, setAnchor] = useState<'right' | 'left'>('right')
+  const [panelOpacity, setPanelOpacity] = useState(1)
+  const [ghost, setGhost] = useState(false)
+  const state = isListening ? 'listening' : thinking ? 'thinking' : 'idle'
+  const stateColor = isListening ? theme.success : thinking ? theme.warning : theme.primary
+  const stateLabel = STATE_UI[state].label
+  const lens = LENS_META[overlayMode]
+  // Listening is a *general* capability — the lens only shapes what KIVA does
+  // with what it hears: assist/coach whisper live notes, dictate is plain dictation.
+  const copiloting = lens.listen !== 'dictate'
+  const listenSource = sysAudio && micOn ? 'Sala + voz' : sysAudio ? 'La sala' : micOn ? 'Tu voz' : 'En vivo'
+  const resting = !isListening && !thinking && msgs.length === 0
+
+  // Rectángulo visual del panel (getBoundingClientRect ya incluye el zoom del
+  // wrapper): ancla los rayos de proyección de las tarjetas frescas.
+  useEffect(() => {
+    if (!onPanelRectChange) return
+    const report = () => {
+      const rect = panelRef.current?.getBoundingClientRect()
+      onPanelRectChange(rect ? { x: rect.left, y: rect.top, width: rect.width, height: rect.height } : null)
+    }
+    report()
+    const id = window.setInterval(report, 700)
+    window.addEventListener('resize', report)
+    return () => {
+      window.clearInterval(id)
+      window.removeEventListener('resize', report)
+      onPanelRectChange(null)
+    }
+  }, [onPanelRectChange])
+  const telemetry = useLiveTelemetry(telemetryLatencyMs, telemetryThru, null)
+  const linkFault = fault && (fault.kind === 'uplink' || fault.kind === 'memory') ? fault : null
 
   useEffect(() => {
-    if (!animateTyping) {
+    if (!resting || proactiveItems.length < 2) return
+    const timer = window.setInterval(() => setPulse((value) => (value + 1) % proactiveItems.length), 5200)
+    return () => window.clearInterval(timer)
+  }, [resting, proactiveItems.length])
+  const proactive = proactiveItems.length > 0 ? proactiveItems[pulse % proactiveItems.length] : PROACTIVE_RESTING
+  const caption = isListening
+    ? textInput || 'te escucho…'
+    : thinking
+      ? 'consultando el grafo causal…'
+      : ''
+
+  // ── Free-floating panel: drag from any non-interactive surface, lock on
+  // release. Coordinates live in the container's local space — the overlay
+  // renders inside a scale() zoom wrapper, so screen deltas are normalized.
+  const WIDTH = 372
+  const MARGIN = 20
+  const POS_KEY = 'kiva-hud-pos'
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
+  const [panelSize, setPanelSize] = useState({ w: 1280, h: 720 })
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null)
+  const [appeared, setAppeared] = useState(false)
+  const [dragging, setDragging] = useState(false)
+  const [justDropped, setJustDropped] = useState(false)
+  const grab = useRef({ dx: 0, dy: 0 })
+  const panelW = Math.min(WIDTH, Math.max(240, panelSize.w - 16))
+
+  // Open where it was last left; otherwise dead center. Always clamp on-screen.
+  useEffect(() => {
+    const root = rootRef.current
+    const bw = root?.clientWidth ?? window.innerWidth
+    const bh = root?.clientHeight ?? window.innerHeight
+    setPanelSize({ w: bw, h: bh })
+    const w = panelRef.current?.offsetWidth ?? WIDTH
+    const h = panelRef.current?.offsetHeight ?? 560
+    const clamp = (p: { x: number; y: number }) => ({
+      x: Math.min(Math.max(8, p.x), Math.max(8, bw - w - 8)),
+      y: Math.min(Math.max(8, p.y), Math.max(8, bh - h - 8)),
+    })
+    let next = { x: (bw - w) / 2, y: Math.max(MARGIN, (bh - h) / 2) }
+    try {
+      const raw = window.localStorage.getItem(POS_KEY)
+      if (raw) {
+        const saved: unknown = JSON.parse(raw)
+        if (
+          saved && typeof saved === 'object'
+          && typeof (saved as { x?: unknown }).x === 'number'
+          && typeof (saved as { y?: unknown }).y === 'number'
+        ) {
+          next = clamp(saved as { x: number; y: number })
+        }
+      }
+    } catch {
+      /* ignore malformed */
+    }
+    setPos(next)
+    // Let layout settle a frame, then play the gentle entrance.
+    requestAnimationFrame(() => setAppeared(true))
+  }, [])
+
+  // Keep the panel on-screen if the container resizes.
+  useEffect(() => {
+    const onResize = () => {
+      const root = rootRef.current
+      const bw = root?.clientWidth ?? window.innerWidth
+      const bh = root?.clientHeight ?? window.innerHeight
+      setPanelSize({ w: bw, h: bh })
+      setPos((p) => {
+        if (!p) return p
+        const w = panelRef.current?.offsetWidth ?? WIDTH
+        const h = panelRef.current?.offsetHeight ?? 560
+        return {
+          x: Math.min(p.x, Math.max(8, bw - w - 8)),
+          y: Math.min(p.y, Math.max(8, bh - h - 8)),
+        }
+      })
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  // Drag lifecycle — grab offset captured on pointerdown, clamped on move.
+  useEffect(() => {
+    if (!dragging) return
+    const onMove = (e: PointerEvent) => {
+      const root = rootRef.current
+      const rootRect = root?.getBoundingClientRect()
+      if (!root || !rootRect || root.clientWidth <= 0) return
+      const s = rootRect.width / root.clientWidth
+      const w = panelRef.current?.offsetWidth ?? WIDTH
+      const h = panelRef.current?.offsetHeight ?? 560
+      const px = (e.clientX - rootRect.left) / s
+      const py = (e.clientY - rootRect.top) / s
+      setPos({
+        x: Math.min(Math.max(8, px - grab.current.dx), Math.max(8, root.clientWidth - w - 8)),
+        y: Math.min(Math.max(8, py - grab.current.dy), Math.max(8, root.clientHeight - h - 8)),
+      })
+    }
+    const onUp = () => {
+      setDragging(false)
+      setJustDropped(true)
+      setPos((p) => {
+        if (p) {
+          try {
+            window.localStorage.setItem(POS_KEY, JSON.stringify(p))
+          } catch {
+            /* storage unavailable */
+          }
+        }
+        return p
+      })
+      window.setTimeout(() => setJustDropped(false), 520)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+  }, [dragging])
+
+  const onPanelPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    // Only non-interactive surfaces initiate a drag; chat, menus & controls opt out.
+    if ((e.target as HTMLElement).closest('[data-no-drag]')) return
+    const root = rootRef.current
+    const rect = panelRef.current?.getBoundingClientRect()
+    const rootRect = root?.getBoundingClientRect()
+    if (!root || !rect || !rootRect || root.clientWidth <= 0) return
+    const s = rootRect.width / root.clientWidth
+    grab.current = {
+      dx: ((e.clientX - rootRect.left) - (rect.left - rootRect.left)) / s,
+      dy: ((e.clientY - rootRect.top) - (rect.top - rootRect.top)) / s,
+    }
+    setModeOpen(false)
+    setDragging(true)
+  }
+
+  // Lens menu floats anchored to the chip, flipping upward when there's no room
+  // below. Coordinates are relative to the overlay container — never the viewport:
+  // the panel lives inside a scale() wrapper, so body-portaled fixed menus would
+  // land outside the zoom space.
+  const menuRef = useRef<HTMLDivElement | null>(null)
+  const chipRef = useRef<HTMLButtonElement | null>(null)
+  const [menuPos, setMenuPos] = useState<{ left: number; top?: number; bottom?: number; maxH: number } | null>(null)
+
+  const toggleModeMenu = () => {
+    if (modeOpen) {
+      setModeOpen(false)
       return
     }
-
-    let alive = true
-    let idx = 0
-    let timerId = 0
-
-    const step = () => {
-      if (!alive) {
-        return
-      }
-
-      idx += 1
-      setTypedContent(msg.content.slice(0, idx))
-
-      if (idx >= msg.content.length) {
-        onTypingDone(msg.id)
-        return
-      }
-
-      timerId = window.setTimeout(step, 10)
+    const chip = chipRef.current
+    const root = rootRef.current
+    if (chip && root) {
+      const cr = chip.getBoundingClientRect()
+      const rr = root.getBoundingClientRect()
+      const spaceBelow = rr.bottom - cr.bottom - 16
+      const spaceAbove = cr.top - rr.top - 16
+      const flip = spaceBelow < 260 && spaceAbove > spaceBelow
+      setMenuPos({
+        left: cr.left + cr.width / 2 - rr.left,
+        top: flip ? undefined : cr.bottom - rr.top + 8,
+        bottom: flip ? rr.bottom - cr.top + 8 : undefined,
+        maxH: Math.max(180, Math.min(360, flip ? spaceAbove : spaceBelow)),
+      })
     }
+    setModeOpen(true)
+  }
 
-    timerId = window.setTimeout(step, 10)
-
+  useEffect(() => {
+    if (!modeOpen) return
+    const onDoc = (e: MouseEvent) => {
+      const t = e.target as Node
+      if (menuRef.current?.contains(t) || chipRef.current?.contains(t)) return
+      setModeOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModeOpen(false)
+    }
+    document.addEventListener('mousedown', onDoc)
+    window.addEventListener('keydown', onKey)
     return () => {
-      alive = false
-      window.clearTimeout(timerId)
+      document.removeEventListener('mousedown', onDoc)
+      window.removeEventListener('keydown', onKey)
     }
-  }, [animateTyping, msg.content, msg.id, onTypingDone])
+  }, [modeOpen])
 
-  const content = animateTyping ? typedContent : msg.content
-
-  const isAi = msg.role === 'ai'
-  const accent = useRoleColor ? (isAi ? primary : secondary) : primary
-  const cursor = animateTyping && content.length < msg.content.length
-  const backgroundAlpha = Math.round(Math.max(0.08, Math.min(1, backgroundOpacity)) * 255)
-    .toString(16)
-    .padStart(2, '0')
+  const snap = (side: 'right' | 'left') => {
+    setAnchor(side)
+    const bw = rootRef.current?.clientWidth ?? panelSize.w
+    const w = panelRef.current?.offsetWidth ?? Math.min(WIDTH, Math.max(240, bw - 16))
+    setPos((p) => {
+      const next = { x: side === 'right' ? bw - w - MARGIN : MARGIN, y: p?.y ?? MARGIN }
+      try {
+        window.localStorage.setItem(POS_KEY, JSON.stringify(next))
+      } catch {
+        /* storage unavailable */
+      }
+      return next
+    })
+  }
 
   return (
-    <motion.article
-      layout
-      initial={{ opacity: 0, y: 8, scale: 0.98 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: -8, scale: 0.98 }}
-      transition={{ duration: MOTION_TEMPO.overlayEntry, ease: HUD_EASE }}
-      className="group"
-    >
-      {!compact ? (
-        <div className="mb-1 flex items-center gap-2">
-          <motion.span
-            className="h-2 w-2 shrink-0 rounded-full border"
-            style={{
-              backgroundColor: accent,
-              borderColor: `${background}f2`,
-              boxShadow: `0 0 0 1px ${accent}90, 0 0 10px ${accent}`,
-            }}
-            animate={isAi && cursor ? { opacity: [0.75, 1, 0.75], scale: [0.9, 1.15, 0.9] } : { opacity: 1, scale: 1 }}
-            transition={{ duration: MOTION_TEMPO.pulseFast, repeat: Number.POSITIVE_INFINITY }}
-          />
-          <span
-            className="orbitron rounded-md border px-1.5 py-0.5 text-[9px] font-semibold tracking-[0.18em]"
-            style={{
-              color: labelColor,
-              backgroundColor: `${background}f2`,
-              borderColor: `${accent}80`,
-              boxShadow: `0 0 12px ${accent}20`,
-              textShadow: '0 1px 2px #000000',
-            }}
-          >
-            {isAi ? 'KIVA' : 'AUDIO'}
-          </span>
-          <span className="mono ml-auto text-[8px]" style={{ color: 'var(--aria-text-vghost)' }}>
-            {msg.time}
-          </span>
-        </div>
-      ) : null}
-
+    <div ref={rootRef} className="relative h-full w-full overflow-hidden bg-[var(--color-obsidian)]">
+      <div className="pointer-events-none fixed inset-0" style={{ background: 'radial-gradient(80% 55% at 50% 0%, rgba(56,189,248,0.05), transparent 60%)' }} />
       <div
-        className="relative overflow-hidden rounded-lg border px-3 py-2.5"
+        className="pointer-events-none fixed inset-0"
         style={{
-          clipPath: 'polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%)',
-          borderColor: `${accent}24`,
-          backgroundColor: `${background}${backgroundAlpha}`,
-          backdropFilter: 'blur(16px) saturate(1.6)',
-          boxShadow: `0 4px 28px ${isAi ? `${primary}12` : `${secondary}0a`}, inset 0 0 0 1px rgba(255,255,255,0.02)`,
+          backgroundImage: 'radial-gradient(currentColor 1px, transparent 1px)',
+          backgroundSize: '40px 40px',
+          color: 'var(--color-ink-100)',
+          opacity: 0.02,
+          WebkitMaskImage: 'radial-gradient(75% 65% at 50% 42%, #000, transparent 100%)',
+          maskImage: 'radial-gradient(75% 65% at 50% 42%, #000, transparent 100%)',
         }}
-      >
-        <span className="absolute right-[6px] top-0 h-px w-[6px]" style={{ backgroundColor: accent, opacity: 0.65 }} />
-        <span className="absolute right-0 top-0 h-[6px] w-px" style={{ backgroundColor: accent, opacity: 0.65 }} />
-
-        <p
-          style={{
-            fontSize,
-            lineHeight: 1.72,
-            whiteSpace: 'pre-wrap',
-            overflowWrap: 'anywhere',
-            color: isAi ? 'var(--aria-text-sec)' : 'var(--aria-text-audio)',
-          }}
-        >
-          {parseSegments(content).map((segment, idx) => {
-            if (segment.startsWith('**') && segment.endsWith('**')) {
-              return (
-                <strong key={`b-${idx}`} style={{ color: primary }}>
-                  {segment.slice(2, -2)}
-                </strong>
-              )
-            }
-
-            if (segment.startsWith('`') && segment.endsWith('`')) {
-              return (
-                <code
-                  key={`c-${idx}`}
-                  className="mono rounded px-1 py-[1px]"
-                  style={{ backgroundColor: `${primary}14`, color: primary }}
-                >
-                  {segment.slice(1, -1)}
-                </code>
-              )
-            }
-
-            return <span key={`t-${idx}`}>{segment}</span>
-          })}
-          {cursor ? (
-            <motion.span
-              className="ml-1 inline-block w-[2px] align-middle"
-              style={{ height: '1em', backgroundColor: primary, borderRadius: 2 }}
-              animate={{ opacity: [1, 0] }}
-              transition={{ duration: MOTION_TEMPO.blink, repeat: Number.POSITIVE_INFINITY }}
-            />
-          ) : null}
-        </p>
-
-        <div className="absolute right-2 top-2 flex gap-1 opacity-0 transition group-hover:opacity-100">
-          {isAi ? (
-            <button
-              type="button"
-              onClick={() => (speaking ? onStopSpeak() : onSpeak(msg.id, msg.content))}
-              title={speaking ? 'Detener voz' : 'Escuchar con voz KIVA'}
-              className="flex h-6 w-6 items-center justify-center rounded-md border"
-              style={{ backgroundColor: 'rgba(6,10,20,0.87)', borderColor: `${accent}35` }}
-            >
-              {speaking
-                ? <span style={{ color: 'var(--aria-danger)', fontSize: 11 }}>■</span>
-                : <Volume2 size={11} style={{ color: 'var(--aria-text-ghost)' }} />}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={() => {
-              copyWithExecCommand(msg.content)
-              setCopied(true)
-              window.setTimeout(() => setCopied(false), 900)
-            }}
-            className="flex h-6 w-6 items-center justify-center rounded-md border"
-            style={{ backgroundColor: 'rgba(6,10,20,0.87)', borderColor: `${accent}35` }}
-          >
-            {copied ? <span style={{ color: 'var(--aria-success)', fontSize: 11 }}>✓</span> : <span style={{ color: 'var(--aria-text-ghost)', fontSize: 11 }}>⧉</span>}
-          </button>
-        </div>
-      </div>
-    </motion.article>
-  )
-}
-
-function ThinkingDots({
-  primary,
-  background,
-  textColor,
-}: {
-  primary: string
-  background: string
-  textColor: string
-}) {
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -8 }}
-      className="inline-flex items-center gap-2 rounded-xl border px-3 py-2"
-      style={{
-        borderColor: `${primary}80`,
-        backgroundColor: `${background}f2`,
-        backdropFilter: 'blur(14px)',
-        boxShadow: `0 0 18px ${primary}20`,
-      }}
-    >
-      <motion.span animate={{ rotate: 360 }} transition={{ duration: MOTION_TEMPO.pulseFast, repeat: Number.POSITIVE_INFINITY, ease: 'linear' }}>
-        <LoaderCircle size={11} style={{ color: primary }} />
-      </motion.span>
-      <div className="flex items-center gap-1">
-        {[0, 1, 2].map((i) => (
-          <motion.span
-            key={`dot-${i}`}
-            className="h-1 w-1 rounded-full"
-            style={{ backgroundColor: primary }}
-            animate={{ scale: [0.8, 1.2, 0.8], opacity: [0.4, 1, 0.4] }}
-            transition={{ duration: MOTION_TEMPO.pulseFast, repeat: Number.POSITIVE_INFINITY, delay: i * 0.2 }}
-          />
+      />
+      <div className="pointer-events-none fixed inset-3 z-0" style={{ animation: 'reticle-breathe 6s ease-in-out infinite' }}>
+        {([['top-0 left-0', 'M0 16 L0 0 L16 0'], ['top-0 right-0', 'M0 0 L16 0 L16 16'], ['bottom-0 left-0', 'M0 0 L0 16 L16 16'], ['bottom-0 right-0', 'M16 0 L16 16 L0 16']] as const).map(([position, path]) => (
+          <svg key={position} className={`absolute ${position}`} width="16" height="16" viewBox="0 0 16 16">
+            <path d={path} fill="none" stroke={stateColor} strokeWidth={1.25} strokeLinecap="round" opacity={0.4} />
+          </svg>
         ))}
       </div>
-      <span
-        className="orbitron text-[9px] font-semibold tracking-[0.18em]"
-        style={{ color: textColor, textShadow: '0 1px 2px #000000' }}
-      >
-        procesando...
-      </span>
-    </motion.div>
-  )
-}
 
-function ToolbarSection({ children }: { children: React.ReactNode }) {
-  return <div className="shrink-0 border-r last:border-r-0" style={{ borderColor: '#ffffff0a' }}>{children}</div>
+      <div className="pointer-events-none fixed top-6 left-6 z-0 flex flex-col gap-2">
+        <Readout
+          label="UPLINK"
+          value={linkFault ? (linkFault.severity === 'down' ? 'FAULT' : 'DEGRADED') : 'LOCAL'}
+          color={linkFault ? faultColor(linkFault.severity) : stateColor}
+        />
+        <Readout label="LAT" value={telemetry.lat} color={stateColor} />
+        <Readout label="THRU" value={telemetry.thru} color={stateColor} />
+      </div>
+      <div className="pointer-events-none fixed bottom-6 left-6 z-0 flex flex-col gap-2">
+        <Readout
+          label="MEM·v6"
+          value={fault?.kind === 'memory' ? 'READ-ONLY' : '121 PASS'}
+          color={fault?.kind === 'memory' ? faultColor(fault.severity) : '#a78bfa'}
+        />
+        <Readout label="COH" value={telemetry.coh} color="#10b981" />
+        <Readout label="CHRONO" value={telemetry.clock} color={stateColor} />
+      </div>
+
+      <div
+        ref={panelRef}
+        onPointerDown={onPanelPointerDown}
+        className="group/hud absolute z-10 flex flex-col overflow-hidden rounded-[26px] border bg-surface/75 backdrop-blur-2xl select-none"
+        style={{
+          width: panelW,
+          maxHeight: 'calc(100% - 24px)',
+          left: pos?.x ?? -9999,
+          top: pos?.y ?? -9999,
+          visibility: pos ? 'visible' : 'hidden',
+          cursor: dragging ? 'grabbing' : 'grab',
+          opacity: !appeared ? 0 : ghost ? 0.5 : panelOpacity,
+          borderColor: dragging ? `${stateColor}66` : 'var(--color-hairline)',
+          boxShadow: dragging
+            ? `0 60px 160px -20px rgba(0,0,0,0.92), 0 0 0 1px ${stateColor}44`
+            : '0 50px 140px -24px rgba(0,0,0,0.92)',
+          transform: `scale(${dragging ? 1.015 : appeared ? 1 : 0.96})`,
+          transition: dragging
+            ? 'transform 260ms cubic-bezier(0.22,1,0.36,1), box-shadow 300ms ease, border-color 300ms ease'
+            : 'left 520ms cubic-bezier(0.22,1,0.36,1), top 520ms cubic-bezier(0.22,1,0.36,1), transform 560ms cubic-bezier(0.22,1,0.36,1), opacity 520ms ease, box-shadow 400ms ease, border-color 400ms ease',
+          animation: dragging || justDropped || !appeared ? 'none' : 'hud-float 9s ease-in-out 620ms infinite',
+        }}
+      >
+        {/* holographic top sheen */}
+        <div className="pointer-events-none absolute inset-x-6 top-0 h-px" style={{ background: `linear-gradient(90deg, transparent, ${stateColor}, transparent)`, opacity: 0.6 }} />
+        {ghost && (
+          <div className="absolute top-2.5 left-1/2 z-10 -translate-x-1/2 rounded-full border border-hairline bg-obsidian/70 px-2 py-0.5 font-mono text-[8px] tracking-[0.24em] text-ink-400 backdrop-blur">
+            GHOST · CLICK-THROUGH
+          </div>
+        )}
+
+        {/* recede-able chrome: identity + window controls (dim until hover) */}
+        <div className="flex items-center justify-between px-4 pt-3">
+          <div className="flex items-center gap-2 font-mono text-[10px] tracking-[0.22em] text-ink-400">
+            <KivaMark size={16} color={stateColor} flat />
+            KIVA
+            {/* drag affordance — hints the panel is grabbable, brightens on hover/drag */}
+            <span
+              className="flex gap-[3px] transition-opacity duration-300"
+              style={{ opacity: dragging ? 1 : undefined }}
+              title="Arrastra desde cualquier zona libre · suéltalo para fijar"
+            >
+              <span className="grid grid-cols-2 gap-[2.5px] opacity-40 group-hover/hud:opacity-70">
+                {Array.from({ length: 6 }).map((_, index) => (
+                  <span key={index} className="size-[2px] rounded-full bg-ink-400" />
+                ))}
+              </span>
+            </span>
+          </div>
+          <div data-no-drag className="flex items-center gap-0.5 opacity-60 transition-opacity duration-300 group-hover/hud:opacity-100">
+            <ChromeBtn onClick={() => snap(anchor === 'right' ? 'left' : 'right')} title={`Anclar a la ${anchor === 'right' ? 'izquierda' : 'derecha'}`}>
+              <svg width="13" height="13" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}>
+                {anchor === 'right' ? (<><rect x="3" y="5" width="14" height="14" rx="2" /><path d="M21 5v14" /></>) : (<><rect x="7" y="5" width="14" height="14" rx="2" /><path d="M3 5v14" /></>)}
+              </svg>
+            </ChromeBtn>
+            <div className="relative">
+              <ChromeBtn
+                onClick={() => {
+                  if (onOpenProactive) onOpenProactive()
+                  else setPulse((value) => (value + 1) % Math.max(1, proactiveItems.length))
+                }}
+                title={pendingCount > 0 ? `Centro proactivo · ${pendingCount} sin accionar` : 'Centro proactivo'}
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}>
+                  <circle cx="12" cy="12" r="2" />
+                  <path d="M12 12 20 6" />
+                  <path d="M12 4a8 8 0 0 1 8 8" opacity="0.55" />
+                  <path d="M12 7a5 5 0 0 1 5 5" opacity="0.8" />
+                </svg>
+              </ChromeBtn>
+              {pendingCount > 0 && (
+                <span
+                  aria-hidden
+                  className="pointer-events-none absolute -top-0.5 -right-0.5 flex h-[13px] min-w-[13px] items-center justify-center rounded-full px-[3px] font-mono text-[8px] font-semibold leading-[13px] text-obsidian tabular-nums"
+                  style={{ backgroundColor: 'var(--color-sky-core)', boxShadow: '0 0 8px rgba(56,189,248,0.8)' }}
+                >
+                  {pendingCount > 9 ? '9+' : pendingCount}
+                </span>
+              )}
+            </div>
+            <ChromeBtn onClick={() => setPanelOpacity((value) => (value <= 0.7 ? 1 : Math.round((value - 0.15) * 100) / 100))} title="Opacidad del panel">
+              <svg width="13" height="13" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><circle cx="12" cy="12" r="8" /><path d="M12 4a8 8 0 0 0 0 16Z" fill="currentColor" stroke="none" /></svg>
+            </ChromeBtn>
+            <ChromeBtn onClick={() => setGhost((value) => !value)} active={ghost} title="Modo fantasma (click-through)">
+              <svg width="13" height="13" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M6 20V9a6 6 0 0 1 12 0v11l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5Z" /><path d="M9.5 10h.01M14.5 10h.01" /></svg>
+            </ChromeBtn>
+            <ChromeBtn onClick={onBackToPanel} title="Expandir a consola">
+              <svg width="13" height="13" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" /></svg>
+            </ChromeBtn>
+          </div>
+        </div>
+
+        {/* THE PRESENCE — core with a breathing state halo */}
+        <div className="relative flex flex-col items-center px-6 pt-2 pb-1">
+          <div className="pointer-events-none absolute top-0 size-36 rounded-full" style={{ background: `radial-gradient(circle, ${stateColor}22, transparent 68%)`, animation: 'halo-pulse 3.4s ease-in-out infinite' }} />
+          <CognitiveCore size={88} state={state} amplitude={audioAmplitude} />
+
+          {/* mode chip + live state, read at a glance */}
+          <div data-no-drag className="relative z-10 mt-3 flex items-center gap-2">
+            <button
+              ref={chipRef}
+              type="button"
+              onClick={toggleModeMenu}
+              className="flex items-center gap-1.5 rounded-full border border-hairline py-1 pr-2 pl-2.5 font-mono text-[10px] tracking-[0.1em] transition-all duration-200 hover:border-hairline-strong hover:bg-white/[0.05] active:scale-95"
+            >
+              <span style={{ color: lens.accent }}><ReferenceModeGlyph id={overlayMode} /></span>
+              {isAuto && <span className="text-ink-600">Auto ·</span>}
+              <span className="text-ink-100">{lens.label}</span>
+              <span className="text-ink-600"><ReferenceChevron open={modeOpen} /></span>
+            </button>
+            <span className="flex items-center gap-1.5 font-mono text-[9px] tracking-[0.22em] uppercase" style={{ color: stateColor }}>
+              <span className="size-1 rounded-full" style={{ backgroundColor: stateColor, boxShadow: `0 0 6px ${stateColor}` }} />
+              {stateLabel}
+            </span>
+          </div>
+        </div>
+
+        {/* glanceable status strip — one line that changes with KIVA's state */}
+        <div data-no-drag className="flex min-h-[46px] items-center justify-center px-5 pb-1 text-center" style={{ cursor: 'auto' }}>
+          {isListening ? (
+            <p key={caption || 'listen'} className="flex max-w-full items-center justify-center gap-2 font-mono text-[12px] leading-snug tracking-[0.01em]" style={{ animation: 'caption-rise 240ms ease both' }}>
+              <span className="flex h-3 items-end gap-[2px]" aria-hidden="true">
+                {[0, 1, 2, 3, 4].map((index) => (
+                  <span key={index} className="w-[2px] rounded-full" style={{ height: '100%', transformOrigin: 'bottom', backgroundColor: copiloting ? lens.accent : 'var(--color-emerald-ok)', opacity: 0.85, animation: `eq-bounce ${0.5 + index * 0.13}s ease-in-out infinite` }} />
+                ))}
+              </span>
+              {copiloting && (
+                <span className="shrink-0 tracking-[0.16em] uppercase" style={{ color: lens.accent, fontSize: '9px' }}>{listenSource} ›</span>
+              )}
+              <span className="min-w-0 truncate" style={{ color: 'var(--color-ink-100)' }}>{caption}</span>
+            </p>
+          ) : thinking ? (
+            <p className="font-mono text-[11px] tracking-[0.1em] text-ink-400" style={{ animation: 'caption-rise 240ms ease both' }}>
+              consultando el grafo causal…
+            </p>
+          ) : (
+            // proactive presence — KIVA speaks first, rotating what matters now
+            <button
+              key={pulse}
+              type="button"
+              onClick={() => (onPinProactive ? onPinProactive(proactive) : setPulse((value) => (value + 1) % Math.max(1, proactiveItems.length)))}
+              title={onPinProactive ? 'Fijar en tu campo' : 'Siguiente observación'}
+              className="group/pro flex max-w-full items-center gap-2 rounded-full px-2 py-1 transition-colors duration-200 hover:bg-white/[0.04]"
+              style={{ animation: 'caption-rise 420ms ease both' }}
+            >
+              <span className="relative flex size-1.5 shrink-0">
+                <span className="absolute inline-flex size-full animate-ping rounded-full opacity-60" style={{ backgroundColor: proactive.color }} />
+                <span className="relative inline-flex size-1.5 rounded-full" style={{ backgroundColor: proactive.color }} />
+              </span>
+              <span className="shrink-0 font-mono text-[8px] tracking-[0.18em]" style={{ color: proactive.color }}>{proactive.tag}</span>
+              <span className="truncate text-[12px] text-ink-300 group-hover/pro:text-ink-100">{proactive.text}</span>
+            </button>
+          )}
+        </div>
+
+        {/* live listen ribbon — while hearing, a slim readout + collect action */}
+        {isListening && (
+          <div data-no-drag className="flex items-center justify-center gap-2 px-5 pb-1.5 font-mono text-[9px] tracking-[0.14em] text-ink-600" style={{ cursor: 'auto' }}>
+            <span style={{ color: copiloting ? lens.accent : 'var(--color-emerald-ok)' }}>
+              {copiloting ? `${listenLabel(lens.listen).toUpperCase()} · A LA ESCUCHA` : 'DICTADO EN CURSO'}
+            </span>
+            {msgs.length > 0 && onCollectNotes && (
+              <>
+                <span className="text-ink-700">·</span>
+                <span className="text-ink-400">{msgs.length} nota{msgs.length > 1 ? 's' : ''}</span>
+                <button type="button" onClick={onCollectNotes} className="rounded-md px-1.5 py-0.5 text-ink-600 transition-colors hover:bg-white/[0.06] hover:text-ink-100">RECOGER</button>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* system dock — every subsystem, one tap */}
+        <div data-no-drag className="flex items-center justify-between gap-1 border-t border-hairline px-3 py-2" style={{ cursor: 'auto' }}>
+          {([['memory', 'Memoria', '#38bdf8'], ['profile', 'Perfil', '#a78bfa'], ['tasks', 'Tareas', '#f59e0b'], ['log', 'Bitácora', '#10b981'], ['graph', 'Grafo causal', '#f472b6']] as const).map(([id, label, color]) => (
+            <button
+              key={id}
+              type="button"
+              title={label}
+              aria-label={label}
+              onClick={() => onDockAction?.(id)}
+              className="group/dock flex flex-1 flex-col items-center gap-1 rounded-xl py-1.5 text-ink-600 transition-all duration-200 hover:bg-white/[0.05] active:scale-90"
+            >
+              <span className="transition-colors duration-200 group-hover/dock:text-[var(--dc)]" style={{ '--dc': color } as CSSProperties}><ReferenceDockIcon id={id} /></span>
+              <span className="font-mono text-[8px] tracking-[0.12em] transition-colors duration-200 group-hover/dock:text-ink-100">{label}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* voice-first input — push-to-talk primary, keyboard on demand */}
+        <div data-no-drag className="border-t border-hairline p-3" style={{ cursor: 'auto' }}>
+          {keyboardOpen ? (
+            <form
+              onSubmit={(event) => { event.preventDefault(); onSendText() }}
+              className="flex items-center gap-2 rounded-2xl border border-hairline bg-surface-deep/60 px-3 py-2 transition-colors duration-200 focus-within:border-sky-core/40 focus-within:shadow-[0_0_0_1px_rgba(56,189,248,0.18)]"
+            >
+              <input
+                autoFocus
+                value={textInput}
+                onChange={(event) => onTextInput(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Escape') setKeyboardOpen(false) }}
+                placeholder={`Consulta · ${lens.label}…`}
+                className="min-w-0 flex-1 bg-transparent text-[13px] text-ink-100 placeholder:text-ink-600 focus:outline-none"
+                aria-label="Mensaje para KIVA"
+              />
+              <button type="button" onClick={() => setKeyboardOpen(false)} title="Volver a voz" aria-label="Volver a voz" className="flex size-7 shrink-0 items-center justify-center rounded-lg text-ink-600 transition-all hover:bg-white/[0.06] hover:text-ink-100 active:scale-90">
+                <svg width="14" height="14" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M12 18v3M8 21h8M5 6h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z" /><path d="M8 9h.01M12 9h.01M16 9h.01M8 12h8" /></svg>
+              </button>
+              <button
+                type="submit"
+                aria-label="Enviar mensaje"
+                className="flex size-7 shrink-0 items-center justify-center rounded-lg text-obsidian transition-all duration-200 hover:brightness-110 active:scale-95"
+                style={{ backgroundColor: thinking ? 'var(--color-amber-tac)' : 'var(--color-sky-core)' }}
+              >
+                {thinking
+                  ? (<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>)
+                  : (<svg width="12" height="12" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS} strokeWidth={2}><path d="M5 12h14M13 6l6 6-6 6" /></svg>)}
+              </button>
+            </form>
+          ) : (
+            <div className="flex items-center gap-2">
+              {/* one intelligent listen control — press to talk; the caret is the
+                  quiet source override */}
+              <ListenControl variant="full" listening={isListening} onToggle={onListenToggle} sys={sysAudio} mic={micOn} onSetSource={onSetSource} />
+              <button type="button" onClick={() => setKeyboardOpen(true)} title="Escribir" aria-label="Escribir" className="flex size-11 shrink-0 items-center justify-center rounded-2xl border border-hairline text-ink-400 transition-all duration-200 hover:border-hairline-strong hover:bg-white/[0.05] hover:text-ink-100 active:scale-95">
+                <svg width="16" height="16" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><rect x="2" y="6" width="20" height="12" rx="2" /><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10" /></svg>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* telemetry footer */}
+        <div className="flex items-center justify-between border-t border-hairline px-4 py-1.5 font-mono text-[9px] tracking-[0.14em] text-ink-600">
+          <span>ctx {REFERENCE_OVERLAY_MODE_TTL[overlayMode] ?? '2 d'} · {lens.lang}</span>
+          <span className="flex items-center gap-1"><span className="size-1 rounded-full" style={{ backgroundColor: '#38bdf8' }} />{operatorLabel}</span>
+          <span>{memoryMeta ? `${memoryMeta.dimensions}d · ${memoryMeta.onnx ? 'local' : 'remoto'}` : 'mem · —'}</span>
+        </div>
+      </div>
+
+      {/* lens menu — floats anchored to the chip, flips upward when cramped */}
+      {modeOpen && menuPos && (
+        <div
+          ref={menuRef}
+          data-no-drag
+          className="absolute z-[60] flex w-60 -translate-x-1/2 flex-col overflow-hidden rounded-2xl border border-hairline bg-surface/95 shadow-e3 backdrop-blur-2xl"
+          style={{ left: menuPos.left, top: menuPos.top, bottom: menuPos.bottom, maxHeight: menuPos.maxH, animation: 'rise-in 180ms ease' }}
+        >
+          {/* Adaptive default — pinned; KIVA detects the register itself */}
+          <div className="shrink-0 p-1">
+            <button
+              type="button"
+              onClick={() => { onSetAuto?.(); setModeOpen(false) }}
+              className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors duration-150 hover:bg-white/[0.05]"
+              style={{ backgroundColor: isAuto ? 'rgba(56,189,248,0.10)' : 'transparent' }}
+            >
+              <span className="text-sky-core">
+                <svg width="12" height="12" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3Z" /></svg>
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[11px] text-ink-100">Adaptativo</span>
+                <span className="block truncate font-mono text-[9px] tracking-[0.04em] text-ink-600">KIVA detecta el dominio · recomendado</span>
+              </span>
+              {isAuto && <span className="size-1.5 rounded-full bg-sky-core" style={{ boxShadow: '0 0 6px var(--color-sky-core)' }} />}
+            </button>
+          </div>
+
+          <div className="mx-3 flex shrink-0 items-center gap-2 pb-1">
+            <span className="font-mono text-[8px] tracking-[0.16em] text-ink-600">LENTES DE ENFOQUE</span>
+            <span className="h-px flex-1 bg-hairline" />
+          </div>
+
+          {/* Every lens is selectable. A tiny ear glyph marks the ones where
+              KIVA whispers live notes while listening (assist/coach); the rest
+              take plain dictation. Listening itself works in all of them. */}
+          <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-1">
+            {Object.values(LENS_META).map((m) => {
+              const on = !isAuto && m.id === overlayMode
+              const whispers = m.listen !== 'dictate'
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => { onModeChange(m.id); setModeOpen(false) }}
+                  className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors duration-150 hover:bg-white/[0.05]"
+                  style={{ backgroundColor: on ? 'rgba(255,255,255,0.05)' : 'transparent' }}
+                >
+                  <span style={{ color: m.accent }}><ReferenceModeGlyph id={m.id} /></span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1.5">
+                      <span className="truncate text-[11px] text-ink-100">{m.label}</span>
+                      {whispers && (
+                        <span title="Copiloto en vivo — deja notas mientras escucha" style={{ color: m.accent }}>
+                          <svg width="10" height="10" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M6 9a6 6 0 0 1 12 0c0 3-2 4-2 7a2 2 0 0 1-4 0" /><path d="M6 9c-1.5 0-2 1-2 2.5S5 14 6 14" /></svg>
+                        </span>
+                      )}
+                    </span>
+                    <span className="block truncate font-mono text-[9px] tracking-[0.04em] text-ink-600">{m.subtitle}</span>
+                  </span>
+                  {on && <span className="size-1.5 rounded-full" style={{ backgroundColor: m.accent, boxShadow: `0 0 6px ${m.accent}` }} />}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  )
 }
 
 export default function OverlayPanel({
-  desktopBg,
   onBackToPanel,
   transparentDesktop = false,
   overlayScalePct,
@@ -673,11 +1149,11 @@ export default function OverlayPanel({
   const initialMicEnabled =
     initialBackendSession?.runtime.audio.targetSource === 'Microphone'
 
-  const { theme } = useTheme()
   const storedPreferencesRef = useRef(readOverlayPreferences())
   const storedPreferences = storedPreferencesRef.current
 
   const [overlayMode, setOverlayMode] = useState<PromptMode>(getSharedPromptMode)
+  const [overlayIsAuto, setOverlayIsAuto] = useState(readOverlayAutoFocus)
   const [isListening, setIsListening] = useState(false)
   const [audioAmplitude, setAudioAmplitude] = useState(0)
   const [sysAudio, setSysAudio] = useState(
@@ -686,42 +1162,17 @@ export default function OverlayPanel({
   const [micOn, setMicOn] = useState(
     typeof storedPreferences.micOn === 'boolean' ? storedPreferences.micOn : initialMicEnabled,
   )
-  const [side, setSide] = useState<Side>(
-    storedPreferences.side === 'left' || storedPreferences.side === 'right'
-      ? storedPreferences.side
-      : initialBackendSession?.runtime.overlay.dockSide === 'Left' ? 'left' : 'right',
-  )
-  const [bubbleWidth, setBubbleWidth] = useState(
-    Math.max(220, Math.min(420, Number(storedPreferences.bubbleWidth) || 310)),
-  )
   const [opacity, setOpacity] = useState(
     Math.max(30, Math.min(100, Number(storedPreferences.opacity) || Math.round((initialBackendSession?.runtime.overlay.opacity ?? 0.9) * 100))),
   )
-  const [fontSize, setFontSize] = useState(
-    Math.max(10, Math.min(16, Number(storedPreferences.fontSize) || initialBackendSession?.runtime.overlay.messageFontSize || 12)),
-  )
-  const [compact, setCompact] = useState(storedPreferences.compact === true)
   const [maxMessages, setMaxMessages] = useState(
     initialBackendSession?.runtime.overlay.maxMessages ?? 14,
   )
-  const [enableAnimations, setEnableAnimations] = useState(
-    initialBackendSession?.runtime.overlay.enableAnimations ?? true,
-  )
-  const [roleColor, setRoleColor] = useState(
-    initialBackendSession?.runtime.overlay.enableRoleColors ?? true,
-  )
-  const [showWaitingDots, setShowWaitingDots] = useState(
-    initialBackendSession?.runtime.overlay.showWaitingIndicator ?? true,
-  )
   const [isToolbarDragging, setIsToolbarDragging] = useState(false)
-  const [collapsed, setCollapsed] = useState(false)
-  const [barHidden, setBarHidden] = useState(false)
-  const [toolbarActivity, setToolbarActivity] = useState(() => Date.now())
-  const [textChatEnabled, setTextChatEnabled] = useState(false)
+  const [hudGhost, setHudGhost] = useState(false)
   const [textInput, setTextInput] = useState('')
   const [msgs, setMsgs] = useState<OverlayMessage[]>([])
   const [thinking, setThinking] = useState(false)
-  const [lastAnimId, setLastAnimId] = useState<number | null>(null)
   const [overlaySpeakingMessageId, setOverlaySpeakingMessageId] = useState<number | null>(null)
   const overlayVoicePlayerRef = useRef<HTMLAudioElement | null>(null)
   const overlayVoiceMessageIdRef = useRef<number | null>(null)
@@ -757,8 +1208,9 @@ export default function OverlayPanel({
   const [sttMs, setSttMs] = useState(0)
   const [apiMs, setApiMs] = useState(0)
   const [tokens, setTokens] = useState(0)
+  // t/s REALES del último turno (tokens medidos / tiempo medido)
+  const [overlayThru, setOverlayThru] = useState<number | null>(null)
   const [words, setWords] = useState(0)
-  const [viewportWidth, setViewportWidth] = useState(() => (typeof window === 'undefined' ? 1280 : window.innerWidth))
 
   const stopOverlayVoice = useCallback(() => {
     const player = overlayVoicePlayerRef.current
@@ -844,8 +1296,6 @@ export default function OverlayPanel({
   }, [speakOverlayVoice, stopOverlayVoice])
 
   const endRef = useRef<HTMLDivElement | null>(null)
-  const rootRef = useRef<HTMLDivElement | null>(null)
-  const runIdRef = useRef(0)
   const abortRef = useRef<AbortController | null>(null)
   const apiClientRef = useRef<AriaApiClient | null>(
     initialBackendSession?.client ?? null,
@@ -854,21 +1304,7 @@ export default function OverlayPanel({
   const conversationIdRef = useRef(initialBackendSession?.conversationId || '')
   const captureRuntimeRef = useRef<ActiveCaptureRuntime | null>(null)
   const turnProcessingQueueRef = useRef(Promise.resolve())
-  const dragControls = useDragControls()
   const lastPassthroughRef = useRef<boolean | null>(null)
-
-  const compactViewport = viewportWidth < 980
-  const ultraCompactViewport = viewportWidth < 760
-  const overlayModeLabel = overlayMode.toUpperCase().slice(0, 4)
-  const widthSliderMin = 220
-  const widthSliderMax = 420
-  const effectiveBubbleWidth = Math.max(widthSliderMin, Math.min(bubbleWidth, widthSliderMax))
-
-  const startToolbarDrag = (event: PointerEvent<HTMLDivElement>) => {
-    setIsToolbarDragging(true)
-    void applyMousePassthrough(false)
-    dragControls.start(event)
-  }
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
@@ -878,11 +1314,7 @@ export default function OverlayPanel({
     const preferences: StoredOverlayPreferences = {
       sysAudio,
       micOn,
-      side,
-      bubbleWidth: Math.max(220, Math.min(420, bubbleWidth)),
       opacity: Math.max(30, Math.min(100, opacity)),
-      fontSize: Math.max(10, Math.min(16, fontSize)),
-      compact,
     }
 
     try {
@@ -890,24 +1322,21 @@ export default function OverlayPanel({
     } catch {
       // El overlay sigue funcionando si el almacenamiento está restringido.
     }
-  }, [bubbleWidth, compact, fontSize, micOn, opacity, side, sysAudio])
+  }, [micOn, opacity, sysAudio])
 
   useEffect(() => {
     const syncMode = (event: StorageEvent) => {
       if (event.key === 'aria-main-active-mode' && event.newValue) {
         setOverlayMode(setSharedPromptMode(event.newValue))
       }
+
+      if (event.key === FOCUS_STORAGE_KEY && event.newValue) {
+        setOverlayIsAuto(event.newValue === 'auto')
+      }
     }
 
     window.addEventListener('storage', syncMode)
     return () => window.removeEventListener('storage', syncMode)
-  }, [])
-
-  useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth)
-    onResize()
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
   }, [])
 
   const applyMousePassthrough = useCallback(
@@ -967,22 +1396,6 @@ export default function OverlayPanel({
       void setDesktopOverlayMousePassthrough(false)
     }
   }, [])
-
-  useEffect(() => {
-    if (barHidden || isToolbarDragging) {
-      return
-    }
-
-    const timer = window.setTimeout(() => {
-      setBarHidden(true)
-    }, 10_000)
-
-    return () => window.clearTimeout(timer)
-  }, [barHidden, isToolbarDragging, toolbarActivity])
-
-  const registerToolbarActivity = () => {
-    setToolbarActivity(Date.now())
-  }
 
   const pushMessageWithId = useCallback((payload: Omit<OverlayMessage, 'id'>) => {
     const id = Date.now() + Math.floor(Math.random() * 999)
@@ -1058,16 +1471,9 @@ export default function OverlayPanel({
       setAudioRuntime(backend.runtime.audio)
       setTranscriptionRuntime(backend.runtime.transcription)
       setMaxMessages(backend.runtime.overlay.maxMessages)
-      setEnableAnimations(backend.runtime.overlay.enableAnimations)
-      setRoleColor(backend.runtime.overlay.enableRoleColors)
-      setShowWaitingDots(backend.runtime.overlay.showWaitingIndicator)
 
       const saved = storedPreferencesRef.current
       if (typeof saved.opacity !== 'number') setOpacity(Math.round(backend.runtime.overlay.opacity * 100))
-      if (typeof saved.fontSize !== 'number') setFontSize(backend.runtime.overlay.messageFontSize)
-      if (saved.side !== 'left' && saved.side !== 'right') {
-        setSide(backend.runtime.overlay.dockSide === 'Left' ? 'left' : 'right')
-      }
 
       const targetMic = backend.runtime.audio.targetSource === 'Microphone'
       if (typeof saved.sysAudio !== 'boolean') setSysAudio(!targetMic)
@@ -1151,8 +1557,8 @@ export default function OverlayPanel({
         const createdId = pushMessageWithId({ role: 'ai', content: finalText, time: nowClock() })
         void playIncomingAiSound()
         void overlaySpeakVoiceRef.current(finalText, createdId)
-        setLastAnimId(null)
         setApiMs(Math.max(1, Math.round(performance.now() - startedAt)))
+        setOverlayThru(Math.round(messageTokens(finalText) / Math.max((performance.now() - startedAt) / 1000, 0.001)))
         setTokens((prev) => prev + messageTokens(finalText))
         setWords((prev) => prev + messageWords(finalText))
         setApiConnection('online')
@@ -1300,8 +1706,8 @@ export default function OverlayPanel({
         )
       }
 
-      setLastAnimId(streamMessageId)
       setApiMs(Math.max(1, Math.round(performance.now() - startedAt)))
+      setOverlayThru(Math.round(messageTokens(finalText) / Math.max((performance.now() - startedAt) / 1000, 0.001)))
       setTokens((prev) => prev + messageTokens(finalText))
       setWords((prev) => prev + messageWords(finalText))
       setApiConnection('online')
@@ -1394,13 +1800,11 @@ export default function OverlayPanel({
     })
 
   const stopListening = useCallback(() => {
-    runIdRef.current += 1
     abortRef.current?.abort()
     abortRef.current = null
     void releaseCaptureRuntime()
     setIsListening(false)
     setThinking(false)
-    setLastAnimId(null)
   }, [releaseCaptureRuntime])
 
   useEffect(() => {
@@ -1410,44 +1814,6 @@ export default function OverlayPanel({
     }
   }, [releaseCaptureRuntime])
 
-  const runSimulation = async (runId: number) => {
-    for (const item of SIM_SEQUENCE) {
-      if (runIdRef.current !== runId) {
-        return
-      }
-
-      if (item.role === 'audio') {
-        pushMessage({ role: 'audio', content: item.content, time: nowClock() })
-        setThinking(true)
-        await wait(1300)
-        if (runIdRef.current !== runId) {
-          return
-        }
-        setThinking(false)
-        continue
-      }
-
-      const id = Date.now() + Math.floor(Math.random() * 999)
-      const nextMessage: OverlayMessage = {
-        id,
-        role: 'ai',
-        content: item.content,
-        time: nowClock(),
-      }
-      setMsgs((prev) => [...prev, nextMessage].slice(-maxMessages))
-      setLastAnimId(id)
-      void playIncomingAiSound()
-      await wait(item.content.length * 11 + 1100)
-      if (runIdRef.current !== runId) {
-        return
-      }
-    }
-
-    if (runIdRef.current === runId) {
-      setIsListening(false)
-      setThinking(false)
-    }
-  }
 
   const startRealAudioListening = async (signal: AbortSignal) => {
     if (!sysAudio && !micOn) {
@@ -1727,13 +2093,9 @@ export default function OverlayPanel({
       return
     }
 
-    runIdRef.current += 1
-    const thisRun = runIdRef.current
     setMsgs([])
     setIsListening(true)
     setThinking(false)
-    setCollapsed(false)
-    setLastAnimId(null)
 
     const controller = new AbortController()
     abortRef.current = controller
@@ -1747,7 +2109,10 @@ export default function OverlayPanel({
             return
           }
         } else {
-          await runSimulation(thisRun)
+          // The browser renderer has no trusted desktop capture bridge. Never
+          // fabricate transcripts or replies just to make the HUD look active.
+          setApiStatusText('La escucha real requiere la aplicación Electron.')
+          setIsListening(false)
         }
       } catch (error) {
         if (!(error instanceof DOMException && error.name === 'AbortError')) {
@@ -1782,639 +2147,418 @@ export default function OverlayPanel({
     await sendPromptWithBackend(prompt, buildFallbackReply(promptMode, text))
   }
 
+  const onSetReferenceSource = (nextSys: boolean, nextMic: boolean) => {
+    setSysAudio(nextSys)
+    setMicOn(nextMic)
+  }
+
+  const onReferenceModeChange = (nextMode: PromptMode) => {
+    const normalizedMode = setSharedPromptMode(nextMode)
+    setOverlayMode(normalizedMode)
+    setOverlayIsAuto(false)
+    window.localStorage.setItem('aria-main-active-mode', normalizedMode)
+    window.localStorage.setItem(FOCUS_STORAGE_KEY, normalizedMode)
+  }
+
+  // Volver al enfoque Adaptativo — mismo contrato de storage que el panel
+  // principal (MainWindow lee 'aria-main-focus-lens-v1').
+  const onSetOverlayAuto = useCallback(() => {
+    setOverlayIsAuto(true)
+    try {
+      window.localStorage.setItem(FOCUS_STORAGE_KEY, 'auto')
+    } catch {
+      // Sin storage, el modo auto sigue activo en esta vista.
+    }
+  }, [])
+
+  // RECOGER del ribbon de escucha: limpia los turnos recogidos en la sesión.
+  const collectOverlayNotes = useCallback(() => {
+    setMsgs([])
+  }, [])
+
+  // Falla real del enlace activo: la sonda/watchdog marca offline cuando el
+  // proveedor de chat activo no responde. Alimenta UPLINK FAULT/DEGRADED.
+  const overlayFault: Fault | null = apiConnection === 'offline'
+    ? { kind: 'uplink', severity: 'down', message: apiStatusText, action: '' }
+    : null
+
+  // ── Campo holográfico (mock HudOverlay) — tarjetas con datos REALES ──
+  const [fieldCards, setFieldCards] = useState<OverlayFieldCard[]>([])
+  const fieldCardIdRef = useRef(0)
+  const [fieldDragId, setFieldDragId] = useState<number | null>(null)
+  const fieldCardGrabRef = useRef({ dx: 0, dy: 0 })
+  const [panelRect, setPanelRect] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
+
+  const spawnFieldCards = useCallback((items: Array<{ tag: string; color: string; text: string; use?: string }>) => {
+    if (items.length === 0) return
+    setFieldCards((prev) => {
+      const base = prev.length
+      const made = items.map((it, i) => ({ id: fieldCardIdRef.current++, ...spawnFieldPos(base + i), fresh: true, ...it }))
+      return [...prev, ...made]
+    })
+  }, [])
+
+  // Fade del brillo "fresh" poco después de aterrizar.
+  useEffect(() => {
+    if (!fieldCards.some((c) => c.fresh)) return
+    const t = window.setTimeout(() => setFieldCards((cs) => cs.map((c) => ({ ...c, fresh: false }))), 1800)
+    return () => window.clearTimeout(t)
+  }, [fieldCards])
+
+  // Drag por tarjeta — agarra desde cualquier zona salvo sus botones.
+  useEffect(() => {
+    if (fieldDragId == null) return
+    const move = (event: PointerEvent) => {
+      const x = Math.min(Math.max(8, event.clientX - fieldCardGrabRef.current.dx), window.innerWidth - FIELD_CARD_W - 8)
+      const y = Math.min(Math.max(8, event.clientY - fieldCardGrabRef.current.dy), window.innerHeight - 60)
+      setFieldCards((cs) => cs.map((c) => (c.id === fieldDragId ? { ...c, x, y } : c)))
+    }
+    const up = () => setFieldDragId(null)
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    return () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+    }
+  }, [fieldDragId])
+
+  const dismissFieldCard = useCallback((id: number) => setFieldCards((cs) => cs.filter((c) => c.id !== id)), [])
+
+  // Dock: cada subsistema trae su estado REAL del bridge y lo proyecta.
+  const spawnDockCards = useCallback(async (id: string) => {
+    const bridge = window.ariaDesktop
+    try {
+      if (id === 'memory') {
+        const res = await bridge?.memoryList?.({ kind: 'episodic', limit: 2 })
+        const rows = (res?.ok && Array.isArray(res.data) ? res.data : []) as Array<{ summary?: string }>
+        spawnFieldCards(rows.length
+          ? rows.map((r) => ({ tag: 'MEMORIA · L2', color: '#38bdf8', text: r.summary ?? '—' }))
+          : [{ tag: 'MEMORIA · L2', color: '#38bdf8', text: 'Sin memorias episódicas todavía — se llenan al conversar.' }])
+      } else if (id === 'profile') {
+        const res = await bridge?.memoryList?.({ kind: 'profile', limit: 2 })
+        const rows = (res?.ok && Array.isArray(res.data) ? res.data : []) as Array<{ factValue?: string }>
+        spawnFieldCards(rows.length
+          ? rows.map((f) => ({ tag: 'PERFIL', color: '#a78bfa', text: f.factValue ?? '—' }))
+          : [{ tag: 'PERFIL', color: '#a78bfa', text: 'Perfil vacío — lo que me cuentes queda aquí.' }])
+      } else if (id === 'tasks') {
+        const res = await bridge?.memoryTaskGet?.({})
+        const rows = (res?.ok && Array.isArray(res.data) ? res.data : []) as Array<{ keyName?: string; valueJson?: string }>
+        spawnFieldCards(rows.length
+          ? rows.slice(0, 2).map((t) => ({ tag: `TAREA · ${(t.keyName ?? 'L1').toUpperCase()}`, color: '#f59e0b', text: (t.valueJson ?? '').slice(0, 220) || '—' }))
+          : [{ tag: 'TAREA · L1', color: '#f59e0b', text: 'Sin tarea activa — se llena sola al conversar.' }])
+      } else if (id === 'log') {
+        const client = apiClientRef.current
+        const sessionId = sessionIdRef.current
+        if (client && sessionId) {
+          const response = await client.listConversations(sessionId, { limit: 2, autoRecover: false })
+          const items = (response.items ?? []) as Array<{ title?: string; turns?: number }>
+          spawnFieldCards(items.length
+            ? items.map((s) => ({ tag: 'BITÁCORA', color: '#10b981', text: `${s.title || 'Sesión sin título'}${typeof s.turns === 'number' ? ` · ${s.turns} intercambios` : ''}` }))
+            : [{ tag: 'BITÁCORA', color: '#10b981', text: 'Sin capítulos para este interlocutor todavía.' }])
+        } else {
+          spawnFieldCards([{ tag: 'BITÁCORA', color: '#10b981', text: 'Sin sesión activa — abre la consola para inicializar el puente.' }])
+        }
+      } else if (id === 'graph') {
+        const status = await bridge?.memoryStatus?.()
+        const artifacts = status?.ok && status.data ? Number(status.data.forensicArtifacts ?? 0) : 0
+        spawnFieldCards([{ tag: 'GRAFO CAUSAL', color: '#f472b6', text: `${artifacts} artefactos forenses enlazados · el gate de confianza L2 media cada vínculo según el interlocutor.` }])
+      }
+    } catch {
+      // El dock nunca rompe el HUD.
+    }
+  }, [spawnFieldCards])
+
+  // Respuestas de KIVA se materializan como tarjetas en el campo (mock).
+  const lastReplyIdRef = useRef<number | null>(null)
+  const replyInitRef = useRef(false)
+  useEffect(() => {
+    const lastReply = [...msgs].reverse().find((m) => m.role === 'ai')
+    if (!replyInitRef.current) {
+      replyInitRef.current = true
+      lastReplyIdRef.current = lastReply?.id ?? null
+      return
+    }
+    if (!lastReply || lastReplyIdRef.current === lastReply.id || !lastReply.content) return
+    lastReplyIdRef.current = lastReply.id
+    spawnFieldCards([{ tag: 'KIVA · RESPUESTA', color: '#38bdf8', text: lastReply.content.slice(0, 400) }])
+  }, [msgs, spawnFieldCards])
+
+  // Pill en reposo: fija la observación actual en el campo (mock: Fijar en tu campo).
+  const pinProactiveCard = useCallback((item: { tag: string; text: string; color: string }) => {
+    spawnFieldCards([{ tag: item.tag, color: item.color, text: item.text }])
+  }, [spawnFieldCards])
+
+  // Radar del HUD: abre el centro proactivo de la CONSOLA cruzando ventanas.
+  const openConsoleProactive = useCallback(() => {
+    void window.ariaDesktop?.openProactiveCenter?.()
+  }, [])
+
+  const fieldLayer = (
+    <>
+      {/* Rayos de proyección — el núcleo "lanza" las tarjetas frescas */}
+      {panelRect && fieldCards.some((c) => c.fresh) && createPortal(
+        <svg className="pointer-events-none fixed inset-0 z-[54]" width="100%" height="100%">
+          {(() => {
+            const ox = panelRect.x + panelRect.width / 2
+            const oy = panelRect.y + Math.min(120, panelRect.height / 3)
+            return fieldCards.filter((c) => c.fresh).map((c) => {
+              const tx = c.x + FIELD_CARD_W / 2
+              const ty = c.y + 22
+              return (
+                <g key={c.id}>
+                  <line
+                    x1={ox} y1={oy} x2={tx} y2={ty}
+                    stroke={c.color} strokeWidth={1} strokeOpacity={0.32}
+                    strokeDasharray="3 7" strokeLinecap="round"
+                    style={{ animation: 'beam-flow 0.7s linear infinite' }}
+                  />
+                  <circle r={2.2} fill={c.color} opacity={0.9}>
+                    <animateMotion dur="0.85s" repeatCount="indefinite" path={`M${ox},${oy} L${tx},${ty}`} />
+                  </circle>
+                </g>
+              )
+            })
+          })()}
+        </svg>,
+        document.body,
+      )}
+      {/* Tarjetas proyectadas — arrastrables, descartables, click-through seguro */}
+      {fieldCards.length > 0 && createPortal(
+        <div className="pointer-events-none fixed inset-0 z-[55]">
+          {fieldCards.map((c) => {
+            const held = fieldDragId === c.id
+            return (
+              <div
+                key={c.id}
+                data-overlay-interactive="true"
+                onPointerDown={(event) => {
+                  if ((event.target as HTMLElement).closest('button')) return
+                  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+                  fieldCardGrabRef.current = { dx: event.clientX - rect.left, dy: event.clientY - rect.top }
+                  setFieldDragId(c.id)
+                }}
+                className="group/card pointer-events-auto absolute overflow-hidden rounded-2xl border bg-surface/85 backdrop-blur-2xl select-none"
+                style={{
+                  left: c.x,
+                  top: c.y,
+                  width: FIELD_CARD_W,
+                  cursor: held ? 'grabbing' : 'grab',
+                  borderColor: c.fresh ? `${c.color}88` : 'var(--color-hairline)',
+                  boxShadow: held
+                    ? `0 40px 110px -20px rgba(0,0,0,0.95), 0 0 0 1px ${c.color}66`
+                    : c.fresh
+                      ? `0 26px 70px -22px rgba(0,0,0,0.9), 0 0 22px -4px ${c.color}55`
+                      : '0 22px 60px -24px rgba(0,0,0,0.85)',
+                  transform: `scale(${held ? 1.03 : 1})`,
+                  transition: held ? 'box-shadow 200ms ease, border-color 200ms ease' : 'box-shadow 320ms ease, border-color 600ms ease, transform 220ms cubic-bezier(0.22,1,0.36,1)',
+                  animation: held ? 'none' : 'cue-in 380ms cubic-bezier(0.22,1,0.36,1) both',
+                }}
+              >
+                {/* acento lateral según el tipo de tarjeta */}
+                <div className="absolute inset-y-0 left-0 w-[3px]" style={{ background: `linear-gradient(180deg, ${c.color}, transparent)`, opacity: 0.8 }} />
+                <div className="px-3.5 py-3 pl-4">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="flex items-center gap-1.5">
+                      <span className="size-1.5 rounded-full" style={{ backgroundColor: c.color, boxShadow: `0 0 6px ${c.color}` }} />
+                      <span className="font-mono text-[9px] tracking-[0.2em]" style={{ color: c.color }}>{c.tag}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => dismissFieldCard(c.id)}
+                      title="Descartar"
+                      className="flex size-5 items-center justify-center rounded-md text-ink-600 opacity-0 transition-all duration-200 group-hover/card:opacity-100 hover:bg-white/[0.08] hover:text-ink-100 active:scale-90"
+                    >
+                      <svg width="11" height="11" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M6 6l12 12M18 6L6 18" /></svg>
+                    </button>
+                  </div>
+                  <p className="text-[13.5px] leading-relaxed text-ink-100">{c.text}</p>
+                  {c.use && (
+                    <button
+                      type="button"
+                      onClick={() => { const use = c.use; if (use) setTextInput(use) }}
+                      className="mt-2.5 rounded-lg border px-2.5 py-1 font-mono text-[9px] tracking-[0.16em] transition-all duration-200 hover:brightness-125 active:scale-95"
+                      style={{ color: c.color, borderColor: `${c.color}55` }}
+                    >
+                      USAR ESTO
+                    </button>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+        </div>,
+        document.body,
+      )}
+    </>
+  )
+
+  // Identidad real del interlocutor + meta real del motor de memoria (footer).
+  const [hudOperator, setHudOperator] = useState('')
+  const [memoryMeta, setMemoryMeta] = useState<{ dimensions: number; onnx: boolean } | null>(null)
+  useEffect(() => {
+    let alive = true
+    void loadRuntimeConfig()
+      .then((runtime) => {
+        if (alive) setHudOperator(runtime.memory.active_operator || 'owner')
+      })
+      .catch(() => {
+        // Sin puente (web preview): el footer queda en reposo honesto.
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
+  // Log proactivo compartido por localStorage entre ventanas → badge REAL del radar.
+  const proactiveEntries = useProactiveLog()
+
+  // ── Observaciones proactivas del HUD: compuestas desde estado REAL ──
+  // Memoria del bridge, enlace activo y última respuesta. Sin historias
+  // inventadas; si no hay nada que decir, la pieza de reposo honesta.
+  const [overlayProactive, setOverlayProactive] = useState<OverlayProactiveEntry[]>([])
+  useEffect(() => {
+    let alive = true
+    const build = async () => {
+      const entries: OverlayProactiveEntry[] = []
+      const bridge = window.ariaDesktop
+      try {
+        const status = await bridge?.memoryStatus?.()
+        if (alive && status?.ok && status.data) {
+          setMemoryMeta({ dimensions: status.data.dimensions, onnx: !!status.data.onnx })
+          entries.push({
+            tag: 'MEMORIA',
+            color: '#a78bfa',
+            text: `${status.data.episodicActive} memorias activas · ${status.data.profileFacts} hechos · ${status.data.onnx ? 'ONNX local' : 'fallback'} ${status.data.dimensions}d`,
+          })
+        }
+      } catch {
+        // El HUD degrada sin memoria; nunca rompe.
+      }
+      if (alive) {
+        entries.push({
+          tag: 'ENLACE',
+          color: apiConnection === 'online' ? '#10b981' : apiConnection === 'offline' ? '#f472b6' : '#38bdf8',
+          text: apiStatusText || 'Consultando enlace…',
+        })
+        const lastReply = [...msgs].reverse().find((m) => m.role === 'ai' && m.content.trim())
+        if (lastReply) {
+          entries.push({ tag: 'ÚLTIMA RESPUESTA', color: '#38bdf8', text: lastReply.content.slice(0, 160) })
+        }
+        setOverlayProactive(entries.length > 0 ? entries : [PROACTIVE_RESTING])
+      }
+    }
+    void build()
+    const id = window.setInterval(build, 30000)
+    return () => {
+      alive = false
+      window.clearInterval(id)
+    }
+  }, [apiStatusText, apiConnection, msgs])
+
   const onReturnToPanel = () => {
     void applyMousePassthrough(false)
     onBackToPanel()
   }
 
+  if (!transparentDesktop) {
+    return (
+      <>
+        {fieldLayer}
+        <ReferenceOverlayView
+          overlayMode={overlayMode}
+          isListening={isListening}
+          audioAmplitude={audioAmplitude}
+          thinking={thinking}
+          msgs={msgs}
+          isAuto={overlayIsAuto}
+          sysAudio={sysAudio}
+          micOn={micOn}
+          textInput={textInput}
+          onListenToggle={onListenToggle}
+          onSetSource={onSetReferenceSource}
+          onModeChange={onReferenceModeChange}
+          onTextInput={setTextInput}
+          onSendText={() => void sendTextMessage()}
+          onBackToPanel={onReturnToPanel}
+          fault={overlayFault}
+          onOpenProactive={openConsoleProactive}
+          proactiveItems={overlayProactive}
+          telemetryLatencyMs={apiMs > 0 ? apiMs : null}
+          telemetryThru={overlayThru}
+          operatorLabel={hudOperator || 'owner'}
+          memoryMeta={memoryMeta}
+          pendingCount={proactiveEntries.filter((entry) => !entry.acted).length}
+          onDockAction={(id) => void spawnDockCards(id)}
+          onPinProactive={pinProactiveCard}
+          onPanelRectChange={setPanelRect}
+          onSetAuto={onSetOverlayAuto}
+          onCollectNotes={collectOverlayNotes}
+        />
+      </>
+    )
+  }
+
+  const hudRuntimeTitle = `${apiStatusText} · ${watchdogSnapshot.message} · api:${apiConnection} · stt:${sttMs}ms · apiMs:${apiMs}ms · tok:${tokens} · words:${words} · sid:${(backendSessionId || '--------').slice(0, 8)} · cid:${(conversationId || '--------').slice(0, 8)}`
+
+  const hudCycleOpacity = () => {
+    setOpacity((prev) => (prev <= 70 ? 100 : Math.max(70, prev - 15)))
+  }
+
+  const hudSpeakLast = () => {
+    if (overlaySpeakingMessageId !== null) {
+      overlayStopVoiceRef.current()
+      return
+    }
+    const lastAi = [...msgs].reverse().find((entry) => entry.role === 'ai' && entry.content.trim())
+    if (lastAi) {
+      void overlaySpeakVoiceRef.current(lastAi.content, lastAi.id)
+    }
+  }
+
   return (
-    <div
-      ref={rootRef}
-      className="relative h-full w-full select-none overflow-hidden"
-      style={{ backgroundColor: transparentDesktop ? 'transparent' : theme.bgDeep }}
-    >
-      {!transparentDesktop ? (
-        <img
-          src={desktopBg}
-          alt="desktop"
-          className="absolute inset-0 h-full w-full object-cover"
-          style={{ filter: 'brightness(0.87) saturate(0.9)' }}
-        />
-      ) : null}
-
-      {!transparentDesktop ? (
-        <div className="pointer-events-none absolute inset-0 z-[1] aria-ambient-gradient" />
-      ) : null}
-
-      {!transparentDesktop ? (
-        <div
-          className="pointer-events-none absolute inset-0 z-[2]"
-          style={{
-            background: `repeating-linear-gradient(0deg, transparent 0, transparent 3px, ${theme.scanline} 3px, ${theme.scanline} 4px)`,
-          }}
-        />
-      ) : null}
-
-      <AnimatePresence>
-        {!barHidden ? (
-          <motion.div
-            key="floating-bar"
-            drag
-            dragControls={dragControls}
-            dragListener={false}
-            onPointerMove={registerToolbarActivity}
-            onPointerDown={registerToolbarActivity}
-            onFocusCapture={registerToolbarActivity}
-            onDragStart={() => {
-              registerToolbarActivity()
-              setIsToolbarDragging(true)
-              void applyMousePassthrough(false)
-            }}
-            onDragEnd={() => {
-              setIsToolbarDragging(false)
-              void applyMousePassthrough(false)
-            }}
-            dragConstraints={rootRef}
-            dragMomentum={false}
-            dragElastic={0}
-            initial={{ opacity: 0, y: -12, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -12, scale: 0.95 }}
-            transition={{ duration: MOTION_TEMPO.overlayEntry, ease: HUD_EASE }}
-            className="absolute z-30"
-            style={{
-              top: 12,
-              left: 12,
-              maxWidth: 'calc(100vw - 16px)',
-            }}
-            data-overlay-interactive="true"
-          >
-            <div
-              className="aria-scrollbar-none relative flex max-w-[calc(100vw-16px)] items-center overflow-x-auto overflow-y-hidden rounded-xl border"
-              style={{
-                backgroundColor: `${theme.bgDeep}cc`,
-                backdropFilter: 'blur(22px) saturate(1.8)',
-                borderColor: theme.border,
-                boxShadow: '0 8px 36px #0000008c',
-              }}
-            >
-              <motion.span
-                className="pointer-events-none absolute inset-x-0 top-0 h-px"
-                style={{ background: `linear-gradient(to right, transparent, ${theme.primary}70, transparent)` }}
-                animate={{ opacity: [0.3, 0.85, 0.3] }}
-                transition={{ duration: 3.5, repeat: Number.POSITIVE_INFINITY }}
-              />
-
-              <ToolbarSection>
-                <div
-                  className="flex cursor-grab items-center gap-2 px-3 py-2 active:cursor-grabbing"
-                  onPointerDown={startToolbarDrag}
-                >
-                  <CognitiveCore
-                    state={isListening ? 'listening' : overlaySpeakingMessageId !== null ? 'speaking' : thinking ? 'thinking' : 'idle'}
-                    amplitude={audioAmplitude}
-                    size={28}
-                    accent={theme.primary}
-                  />
-                  <span className="orbitron text-[9px] tracking-[0.2em]" style={{ color: theme.textPrimary }}>
-                    KIVA
-                  </span>
-                  {isListening ? <span className="h-1 w-1 rounded-full" style={{ backgroundColor: theme.success }} /> : null}
-                </div>
-              </ToolbarSection>
-
-              <ToolbarSection>
-                <button
-                  type="button"
-                  onClick={onReturnToPanel}
-                  className="flex items-center gap-1.5 px-3 py-2 text-[10px]"
-                  style={{ color: `${theme.primary}82` }}
-                  title="Volver al panel principal"
-                >
-                  <ArrowLeft size={11} />
-                  <span>Panel</span>
-                </button>
-              </ToolbarSection>
-
-              <ToolbarSection>
-                <button
-                  type="button"
-                  onClick={onListenToggle}
-                  aria-label={isListening ? 'Detener escucha' : 'Iniciar escucha'}
-                  className="flex items-center gap-1.5 px-3 py-2 text-[10px]"
-                  style={{ color: isListening ? theme.danger : `${theme.primary}70`, backgroundColor: isListening ? `${theme.danger}08` : 'transparent' }}
-                >
-                  {isListening ? <Square size={11} /> : <Play size={11} />}
-                  {!ultraCompactViewport ? (isListening ? 'Detener' : 'Escuchar') : null}
-                </button>
-              </ToolbarSection>
-
-              <ToolbarSection>
-                <select
-                  value={overlayMode}
-                  onChange={(event) => {
-                    const nextMode = setSharedPromptMode(event.target.value)
-                    setOverlayMode(nextMode)
-                    window.localStorage.setItem('aria-main-active-mode', nextMode)
-                  }}
-                  className="orbitron max-w-28 bg-transparent px-2 py-2 text-[9px] outline-none"
-                  style={{ color: theme.primary }}
-                  title="Modo y chat activo"
-                  aria-label="Modo y chat activo"
-                >
-                  <option value="interview">Entrevista</option>
-                  <option value="english">Inglés</option>
-                  <option value="meeting">Reunión</option>
-                  <option value="code">Código</option>
-                  <option value="debug">Debug</option>
-                  <option value="writing">Escritura</option>
-                  <option value="general">General</option>
-                </select>
-              </ToolbarSection>
-
-              <ToolbarSection>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTextChatEnabled((prev) => !prev)
-                    setCollapsed(false)
-                  }}
-                  aria-pressed={textChatEnabled}
-                  className="flex items-center gap-1.5 px-3 py-2 text-[10px]"
-                  style={{
-                    color: textChatEnabled ? theme.success : `${theme.primary}45`,
-                    backgroundColor: textChatEnabled ? `${theme.success}0c` : 'transparent',
-                  }}
-                  title={textChatEnabled ? 'Desactivar chat de texto' : 'Activar chat de texto'}
-                >
-                  <MessageSquare size={11} />
-                  {!ultraCompactViewport ? 'Chat' : null}
-                </button>
-              </ToolbarSection>
-
-              <ToolbarSection>
-                <button
-                  type="button"
-                  onClick={() => setSysAudio((prev) => !prev)}
-                  className="flex items-center gap-1.5 px-3 py-2 text-[10px]"
-                  style={{ color: sysAudio ? theme.primary : `${theme.primary}30` }}
-                >
-                  <Monitor size={11} />
-                  <span className="hidden sm:inline">Sys</span>
-                </button>
-              </ToolbarSection>
-
-              <ToolbarSection>
-                <button
-                  type="button"
-                  onClick={() => setMicOn((prev) => !prev)}
-                  className="flex items-center gap-1.5 px-3 py-2 text-[10px]"
-                  style={{ color: micOn ? theme.secondary : `${theme.primary}30` }}
-                >
-                  {micOn ? <Mic size={11} /> : <MicOff size={11} />}
-                  <span className="hidden sm:inline">Mic</span>
-                </button>
-              </ToolbarSection>
-
-              <ToolbarSection>
-                <button
-                  type="button"
-                  onClick={() => setSide((prev) => (prev === 'right' ? 'left' : 'right'))}
-                  className="flex items-center gap-1 px-3 py-2 text-[10px]"
-                  style={{ color: `${theme.primary}70` }}
-                >
-                  {side === 'right' ? <ChevronLeft size={11} /> : <ChevronRight size={11} />}
-                  <span className="hidden md:inline">{side === 'right' ? 'Izq' : 'Der'}</span>
-                </button>
-              </ToolbarSection>
-
-              <ToolbarSection>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (overlaySpeakingMessageId !== null) {
-                      overlayStopVoiceRef.current()
-                      return
-                    }
-
-                    const lastAi = [...msgs].reverse().find((entry) => entry.role === 'ai' && entry.content.trim())
-                    if (lastAi) {
-                      void overlaySpeakVoiceRef.current(lastAi.content, lastAi.id)
-                    }
-                  }}
-                  aria-pressed={overlaySpeakingMessageId !== null}
-                  className="flex items-center gap-1.5 px-3 py-2 text-[10px]"
-                  style={{
-                    color: overlaySpeakingMessageId !== null ? theme.success : `${theme.primary}70`,
-                    backgroundColor: overlaySpeakingMessageId !== null ? `${theme.success}0c` : 'transparent',
-                  }}
-                  title={overlaySpeakingMessageId !== null ? 'Detener voz' : 'Leer ultima respuesta con voz KIVA'}
-                >
-                  {overlaySpeakingMessageId !== null ? <Square size={11} /> : <Volume2 size={11} />}
-                  <span className="hidden sm:inline">{overlaySpeakingMessageId !== null ? 'Callar' : 'Voz'}</span>
-                </button>
-              </ToolbarSection>
-
-              <ToolbarSection>
-                <div className="flex items-center gap-1.5 px-3 py-2">
-                  <button
-                    type="button"
-                    onClick={onOverlayZoomOut}
-                    className="flex h-5 w-5 items-center justify-center rounded-md border"
-                    style={{
-                      borderColor: `${theme.primary}22`,
-                      color: `${theme.primary}65`,
-                      backgroundColor: `${theme.primary}08`,
-                    }}
-                    title="Zoom -"
-                  >
-                    <ZoomOut size={10} />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={onOverlayZoomReset}
-                    className="mono rounded-md border px-2 py-[2px] text-[9px]"
-                    style={{
-                      borderColor: `${theme.primary}22`,
-                      color: theme.primary,
-                      backgroundColor: `${theme.primary}0a`,
-                    }}
-                    title="Reset zoom"
-                  >
-                    {overlayScalePct}%
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={onOverlayZoomIn}
-                    className="flex h-5 w-5 items-center justify-center rounded-md border"
-                    style={{
-                      borderColor: `${theme.primary}22`,
-                      color: `${theme.primary}65`,
-                      backgroundColor: `${theme.primary}08`,
-                    }}
-                    title="Zoom +"
-                  >
-                    <ZoomIn size={10} />
-                  </button>
-                </div>
-              </ToolbarSection>
-
-              <ToolbarSection>
-                <div className="flex items-center gap-2 px-3 py-2" onPointerDown={(event) => event.stopPropagation()}>
-                  <span className="mono text-[8px]" style={{ color: theme.textGhost }} title="Ancho de la columna">
-                    Ancho
-                  </span>
-                  <input
-                    aria-label="Ancho de la columna"
-                    type="range"
-                    min={widthSliderMin}
-                    max={widthSliderMax}
-                    value={effectiveBubbleWidth}
-                    onChange={(event) => setBubbleWidth(Number(event.target.value))}
-                    style={{ accentColor: theme.primary }}
-                  />
-                </div>
-              </ToolbarSection>
-
-              <ToolbarSection>
-                <div className="flex items-center gap-2 px-3 py-2" onPointerDown={(event) => event.stopPropagation()}>
-                  <span className="mono text-[8px]" style={{ color: theme.textGhost }} title="Opacidad del fondo del chat">
-                    Fondo
-                  </span>
-                  <input
-                    aria-label="Opacidad del fondo del chat"
-                    type="range"
-                    min={30}
-                    max={100}
-                    value={opacity}
-                    onChange={(event) => setOpacity(Number(event.target.value))}
-                    style={{ accentColor: theme.secondary }}
-                  />
-                </div>
-              </ToolbarSection>
-
-              <ToolbarSection>
-                <div className="flex items-center gap-2 px-3 py-2" onPointerDown={(event) => event.stopPropagation()}>
-                  <span className="mono text-[8px]" style={{ color: theme.textGhost }} title="Tamaño del texto">
-                    Texto
-                  </span>
-                  <input
-                    aria-label="Tamaño del texto"
-                    type="range"
-                    min={10}
-                    max={16}
-                    value={fontSize}
-                    onChange={(event) => setFontSize(Number(event.target.value))}
-                    style={{ accentColor: theme.success }}
-                  />
-                </div>
-              </ToolbarSection>
-
-              <ToolbarSection>
-                <button
-                  type="button"
-                  onClick={() => setCompact((prev) => !prev)}
-                  className="px-3 py-2"
-                  style={{ color: compact ? theme.primary : `${theme.primary}30` }}
-                >
-                  <ScanLine size={12} />
-                </button>
-              </ToolbarSection>
-
-              <ToolbarSection>
-                <button
-                  type="button"
-                  onClick={() => setCollapsed((prev) => !prev)}
-                  className="px-3 py-2"
-                  style={{ color: `${theme.primary}35` }}
-                >
-                  {collapsed ? <Maximize2 size={12} /> : <Minimize2 size={12} />}
-                </button>
-              </ToolbarSection>
-
-              <ToolbarSection>
-                <button
-                  type="button"
-                  onClick={() => setBarHidden(true)}
-                  className="px-3 py-2"
-                  style={{ color: `${theme.primary}20` }}
-                >
-                  <EyeOff size={12} />
-                </button>
-              </ToolbarSection>
-            </div>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
-
-      <AnimatePresence>
-        {barHidden ? (
-          <motion.div
-            key="peek-bar"
-            initial={{ opacity: 0, y: -8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            className="absolute left-1/2 top-1 z-30 flex -translate-x-1/2 items-center gap-1"
-            data-overlay-interactive="true"
-          >
-            <motion.button
-              type="button"
-              onClick={() => {
-                setBarHidden(false)
-                registerToolbarActivity()
-              }}
-              className="relative flex h-5 w-8 items-center justify-center overflow-hidden rounded-full border"
-              style={{ backgroundColor: '#05060ee6', borderColor: `${theme.primary}60`, backdropFilter: 'blur(12px)' }}
-              animate={{ boxShadow: [`0 0 4px ${theme.primary}20`, `0 0 14px ${theme.primary}70`, `0 0 4px ${theme.primary}20`] }}
-              transition={{ duration: 2.4, repeat: Number.POSITIVE_INFINITY, ease: 'easeInOut' }}
-              title="Expandir controles"
-            >
-              <motion.span
-                className="absolute inset-y-0 w-2"
-                style={{ background: `linear-gradient(90deg, transparent, ${theme.primary}55, transparent)` }}
-                animate={{ x: [-24, 24] }}
-                transition={{ duration: 1.8, repeat: Number.POSITIVE_INFINITY, ease: 'linear' }}
-              />
-              <Eye size={10} style={{ color: theme.primary }} />
-            </motion.button>
-
-            <button
-              type="button"
-              onClick={onReturnToPanel}
-              className="flex h-5 items-center gap-1 rounded-full border px-2 text-[9px]"
-              style={{ backgroundColor: '#05060eb3', borderColor: '#ffffff18', backdropFilter: 'blur(12px)', color: theme.primary }}
-              title="Volver al panel"
-            >
-              <ArrowLeft size={10} />
-              <span>Panel</span>
-            </button>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
-
-      <button
-        type="button"
-        onClick={onReturnToPanel}
-        className="absolute bottom-12 left-4 z-30 flex items-center gap-2 rounded-lg border px-3 py-2 text-[11px]"
-        style={{
-          backgroundColor: '#05060ea6',
-          borderColor: '#ffffff18',
-          backdropFilter: 'blur(12px)',
-          color: `${theme.primary}99`,
-        }}
-        data-overlay-interactive="true"
-        title="Volver al panel principal"
-      >
-        <ArrowLeft size={12} />
-        {!compactViewport ? 'Panel' : null}
-      </button>
-
-      <AnimatePresence>
-        {!collapsed ? (
-          <motion.aside
-            key="bubble-column"
-            initial={{ opacity: 0, x: side === 'right' ? 24 : -24 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: side === 'right' ? 24 : -24 }}
-            transition={{ duration: MOTION_TEMPO.viewSwitch, ease: HUD_EASE }}
-            className="absolute bottom-0 top-0 z-20 flex flex-col"
-            style={{
-              [side]: 0,
-              width: effectiveBubbleWidth,
-              paddingTop: 58,
-              paddingBottom: 44,
-            }}
-            data-overlay-interactive="true"
-          >
-            <span
-              className="pointer-events-none absolute bottom-0 top-0 w-px"
-              style={{
-                [side === 'right' ? 'left' : 'right']: 0,
-                background: `linear-gradient(to bottom, transparent 5%, ${theme.primary}28 30%, ${theme.primary}28 70%, transparent 95%)`,
-              }}
-            />
-
-            <div className="aria-scrollbar-none flex-1 space-y-2 overflow-y-auto px-3" style={{ scrollbarWidth: 'none' }}>
-              <AnimatePresence mode="popLayout">
-                {msgs.length === 0 ? (
-                  <motion.div
-                    key="overlay-empty"
-                    initial={{ opacity: 0, y: 8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -8 }}
-                    className="flex h-full flex-col items-center justify-center"
-                  >
-                    <motion.div
-                      className="mb-3 flex h-12 w-12 items-center justify-center"
-                      style={{
-                        clipPath: 'polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%)',
-                        backgroundColor: `${theme.primary}14`,
-                        border: `1px solid ${theme.primary}35`,
-                      }}
-                      animate={{ boxShadow: ['0 0 0 #00000000', `0 0 24px ${theme.primary}55`, '0 0 0 #00000000'] }}
-                      transition={{ duration: MOTION_TEMPO.sweep, repeat: Number.POSITIVE_INFINITY }}
-                    >
-                      <Zap size={14} style={{ color: theme.primary }} />
-                    </motion.div>
-                    <p className="orbitron text-[8px] tracking-[0.2em]" style={{ color: theme.textVGhost }}>
-                      KIVA en espera
-                    </p>
-                    <p className="orbitron text-[8px] tracking-[0.2em]" style={{ color: `${theme.primary}40` }}>
-                      Presiona Escuchar
-                    </p>
-                  </motion.div>
-                ) : (
-                  <div className="space-y-2">
-                    {msgs.map((msg) => (
-                      <FloatingBubble
-                        key={msg.id}
-                        msg={msg}
-                        compact={compact}
-                        fontSize={fontSize}
-                        primary={theme.primary}
-                        secondary={theme.secondary}
-                        background={theme.bgDeep}
-                        backgroundOpacity={opacity / 100}
-                        labelColor={theme.textPrimary}
-                        useRoleColor={roleColor}
-                        animateTyping={enableAnimations && msg.role === 'ai' && msg.id === lastAnimId}
-                        speaking={overlaySpeakingMessageId === msg.id}
-                        onSpeak={(id, content) => void overlaySpeakVoiceRef.current(content, id)}
-                        onStopSpeak={() => overlayStopVoiceRef.current()}
-                        onTypingDone={(id) => {
-                          if (lastAnimId === id) {
-                            setLastAnimId(null)
-                          }
-                        }}
-                      />
-                    ))}
-
-                    <AnimatePresence>
-                      {showWaitingDots && thinking ? (
-                                              <ThinkingDots
-                                                key="thinking"
-                                                primary={theme.primary}
-                                                background={theme.bgDeep}
-                                                textColor={theme.textPrimary}
-                                              />
-                                            ) : null}
-                    </AnimatePresence>
-                  </div>
-                )}
-              </AnimatePresence>
-              <div ref={endRef} />
-            </div>
-
-            <AnimatePresence initial={false}>
-              {textChatEnabled ? (
-                <motion.form
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: 10 }}
-                  onSubmit={(event) => {
-                    event.preventDefault()
-                    void sendTextMessage()
-                  }}
-                  className="mx-3 mt-2 flex items-center gap-2 rounded-xl border p-1.5"
-                  style={{
-                    borderColor: `${theme.primary}35`,
-                    backgroundColor: `${theme.bgDeep}${Math.round((opacity / 100) * 255).toString(16).padStart(2, '0')}`,
-                    backdropFilter: 'blur(20px) saturate(1.5)',
-                    boxShadow: `0 0 24px ${theme.primary}12`,
-                  }}
-                  data-overlay-interactive="true"
-                >
-                  <input
-                    value={textInput}
-                    onChange={(event) => setTextInput(event.target.value)}
-                    placeholder="Escribe a KIVA..."
-                    className="mono min-w-0 flex-1 bg-transparent px-2 py-1.5 text-[10px] outline-none"
-                    style={{ color: theme.textPrimary }}
-                    autoComplete="off"
-                    aria-label="Mensaje para KIVA"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!textInput.trim() || thinking}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border"
-                    style={{
-                      color: textInput.trim() && !thinking ? theme.primary : theme.textGhost,
-                      borderColor: `${theme.primary}30`,
-                      backgroundColor: `${theme.primary}12`,
-                    }}
-                    title="Enviar mensaje"
-                  >
-                    <Send size={12} />
-                  </button>
-                </motion.form>
-              ) : null}
-            </AnimatePresence>
-          </motion.aside>
-        ) : null}
-      </AnimatePresence>
-
-      <AnimatePresence>
-        {collapsed ? (
-          <motion.button
-            key="overlay-pill"
-            type="button"
-            onClick={() => setCollapsed(false)}
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 12 }}
-            className="absolute bottom-32 z-30 flex items-center gap-2 rounded-full border px-3 py-2"
-            style={{
-              [side]: 12,
-              backgroundColor: '#05060edd',
-              borderColor: `${theme.primary}22`,
-              backdropFilter: 'blur(18px)',
-            }}
-            data-overlay-interactive="true"
-          >
-            <CognitiveCore
-              state={isListening ? 'listening' : overlaySpeakingMessageId !== null ? 'speaking' : thinking ? 'thinking' : 'idle'}
-              amplitude={audioAmplitude}
-              size={30}
-              accent={theme.primary}
-            />
-            <span className="orbitron text-[9px] tracking-[0.2em]" style={{ color: theme.textPrimary }}>
-              KIVA
-            </span>
-            {isListening ? <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: theme.success }} /> : null}
-            <span className="mono rounded-full border px-2 py-[2px] text-[8px]" style={{ borderColor: `${theme.primary}25`, color: theme.primary }}>
-              {msgs.length}
-            </span>
-            <Maximize2 size={12} style={{ color: theme.textGhost }} />
-          </motion.button>
-        ) : null}
-      </AnimatePresence>
-
-      {!compactViewport ? (
-        <div
-          className="absolute top-12 z-20 space-y-1 rounded-lg border px-2 py-1.5"
-          style={{
-            [side === 'right' ? 'left' : 'right']: 10,
-            backgroundColor: `${theme.bgDeep}ed`,
-            borderColor: `${theme.primary}55`,
-            backdropFilter: 'blur(14px)',
-            boxShadow: `0 0 16px ${theme.primary}14`,
-          }}
-          title={`${apiStatusText} · ${watchdogSnapshot.message} · api:${apiConnection} · stt:${sttMs}ms · apiMs:${apiMs}ms · tok:${tokens} · words:${words} · sid:${(backendSessionId || '--------').slice(0, 8)} · cid:${(conversationId || '--------').slice(0, 8)}`}
-          data-overlay-interactive="true"
-        >
-          <div className="mono text-[8px] font-semibold" style={{ color: theme.textPrimary }}>
-            SYS <span style={{ color: sysAudio ? theme.primary : theme.textMuted }}>{sysAudio ? 'ON' : 'OFF'}</span>
-          </div>
-          <div className="mono text-[8px] font-semibold" style={{ color: theme.textPrimary }}>
-            MIC <span style={{ color: micOn ? theme.secondary : theme.textMuted }}>{micOn ? 'ON' : 'OFF'}</span>
-          </div>
-          <div className="mono text-[8px] font-semibold" style={{ color: theme.textPrimary }}>
-            MODE <span style={{ color: theme.success }}>{overlayModeLabel}</span>
-          </div>
-        </div>
-      ) : null}
-    </div>
+    <>
+      {fieldLayer}
+      <TransparentHudView
+        overlayMode={overlayMode}
+        isAuto={overlayIsAuto}
+        onModeChange={onReferenceModeChange}
+        isListening={isListening}
+        thinking={thinking}
+        audioAmplitude={audioAmplitude}
+        msgs={msgs}
+        sysAudio={sysAudio}
+        micOn={micOn}
+        onSetSource={onSetReferenceSource}
+        onListenToggle={onListenToggle}
+        textInput={textInput}
+        onTextInput={setTextInput}
+        onSendText={() => void sendTextMessage()}
+        speaking={overlaySpeakingMessageId !== null}
+        onSpeakLast={hudSpeakLast}
+        opacity={opacity}
+        onCycleOpacity={hudCycleOpacity}
+        ghost={hudGhost}
+        onToggleGhost={() => setHudGhost((value) => !value)}
+        onDraggingChange={setIsToolbarDragging}
+        runtimeTitle={hudRuntimeTitle}
+        overlayScalePct={overlayScalePct}
+        onZoomOut={onOverlayZoomOut}
+        onZoomIn={onOverlayZoomIn}
+        onZoomReset={onOverlayZoomReset}
+        onBackToPanel={onReturnToPanel}
+        fault={overlayFault}
+        onOpenProactive={openConsoleProactive}
+        proactiveItems={overlayProactive}
+        telemetryLatencyMs={apiMs > 0 ? apiMs : null}
+        telemetryThru={overlayThru}
+        operatorLabel={hudOperator || 'owner'}
+        memoryMeta={memoryMeta}
+        pendingCount={proactiveEntries.filter((entry) => !entry.acted).length}
+        onDockAction={(id) => void spawnDockCards(id)}
+        onPinProactive={pinProactiveCard}
+        onPanelRectChange={setPanelRect}
+        onSetAuto={onSetOverlayAuto}
+        onCollectNotes={collectOverlayNotes}
+      />
+    </>
   )
 }
