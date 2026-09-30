@@ -37,8 +37,30 @@ const playTone = (
   osc.stop(startTime + duration + 0.01)
 }
 
+// Sound-cues mute (header speaker toggle). Persisted so the choice survives
+// reloads; every chime route funnels through playIncomingAiSound.
+const SOUND_CUES_KEY = 'kiva-sound-cues'
+let soundCuesEnabled = (() => {
+  try {
+    return localStorage.getItem(SOUND_CUES_KEY) !== '0'
+  } catch {
+    return true
+  }
+})()
+
+export const setSoundCuesEnabled = (enabled: boolean) => {
+  soundCuesEnabled = enabled
+  try {
+    localStorage.setItem(SOUND_CUES_KEY, enabled ? '1' : '0')
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+export const areSoundCuesEnabled = () => soundCuesEnabled
+
 export const playIncomingAiSound = async (volume = 1) => {
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || !soundCuesEnabled) {
     return false
   }
 
