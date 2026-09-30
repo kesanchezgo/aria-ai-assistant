@@ -1,109 +1,38 @@
-# ARIA Redesign UI
+# ARIA Redesign UI — KIVA Console
 
-Rediseño visual a gran escala para ARIA usando:
+Rediseño visual completo de la consola de KIVA (gemelo cognitivo) sobre:
 
 - React 19 + TypeScript
-- Tailwind CSS v4
+- Tailwind CSS v4 (tokens del tema en `styles/theme.css`)
 - Motion (`motion/react`)
-- Lucide React para iconografia
+- Iconografía vectorial propia + `lucide-react` donde aplica
 
-## Vistas incluidas
+## Superficies incluidas
 
-1. Panel principal
-- Titlebar HUD con metricas p95/STT/API.
-- Sidebar de modos activos con transicion `layoutId="modeGlow"`.
-- Barra de audio con toggles SYS/MIC, waveform animado y timer MM:SS.
-- Conversacion con burbujas ARIA/AUDIO, copy on hover, render de `**bold**` y `codigo`.
-- Input multilinea: Enter envia, Shift+Enter salto de linea.
+1. **Consola (panel principal)**
+   - Status bar HUD: CORE / MEMORY / VOICE, lente de enfoque (AUTO + lentes), interlocutor con postura de confianza, y controles del sistema.
+   - Campo ambiental: reticle giratorio, telemetría de margen (UPLINK/LAT/THRU - MEM/COH/CHRONO/TENANT), brackets y reglas de borde.
+   - Estado vacío proactivo: tarjeta "Retomar" del último capítulo, seeds por lente, CTA de escucha.
+   - Composer elástico con paleta de comandos (Ctrl+K), control de escucha por fuente (La sala / Tu voz / Ambas) y envío.
+   - Drawer de sesiones (bitácora), inspector de memoria HOCMA, settings con IA del mock (12 secciones), gestor de lentes.
+   - Boot ritual de arranque en frio, bienvenida de primera ejecución, coach marks, toasts y murmullos ambientales.
 
-2. Vista Overlay
-- Fondo estilo escritorio (simulacion) + grid cyber.
-- Barra de control flotante superior con escuchando/detener, SYS/MIC, posicion, ancho y opacidad.
-- Chat lateral anclable izquierda/derecha, minimizable a pill flotante.
-- Thinking indicator con loader y dots animados.
-- Typewriter para respuestas ARIA (12ms por caracter).
+2. **Overlay / HUD**
+   - Vista de referencia (web): panel HUD centrado idéntico al mock.
+   - Modo transparente (Electron): el mismo panel flotando sobre el escritorio real con
+     passthrough dinámico del mouse, modo fantasma (click-through total), arrastre del panel,
+     anclaje, opacidad y escucha/chat/voz reales del runtime.
 
-## Simulacion en vivo
+## Integración con KIVA
 
-Al presionar Escuchar:
+La UI está conectada al runtime de escritorio vía el puente `window.ariaDesktop`
+(config, audio, transcripción, voz, memoria, overlay, sesión) y al backend local
+(mismos endpoints del cliente). El estado de conexión, la sesión activa y la
+memoria por operador (aislamiento dual-tenant) se reflejan en la UI.
 
-1. Limpia mensajes.
-2. Inserta mensaje AUDIO.
-3. Muestra `ARIA procesando...`.
-4. Escribe respuesta ARIA con typewriter.
-5. Repite por 3 pares de conversacion segun el modo activo.
+## Desarrollo
 
-## Integracion con API real
-
-La UI ya esta conectada al backend local de ARIA (mismos endpoints del cliente .NET):
-
-- `GET /health`
-- `GET /sessions`
-- `POST /sessions/import` (cuando hay bundle disponible en modo desktop)
-- `POST /sessions/bootstrap`
-- `GET /sessions/{sessionId}/conversations`
-- `POST /sessions/{sessionId}/conversation/new`
-- `POST /sessions/{sessionId}/message`
-- `POST /sessions/{sessionId}/message/stream` (preferido para mostrar primer token antes)
-
-Documentacion oficial del API local:
-- Swagger UI: http://127.0.0.1:8010/docs
-- ReDoc: http://127.0.0.1:8010/redoc
-- OpenAPI JSON: http://127.0.0.1:8010/openapi.json
-
-Comportamiento:
-
-1. Al iniciar, intenta resolver sesion activa (listado -> import -> bootstrap).
-2. El envio de turnos usa `POST /sessions/{sessionId}/message/stream` por defecto.
-3. Si `/message/stream` no existe, el cliente hace fallback automatico a `POST /sessions/{sessionId}/message`.
-4. Si falla API, hace fallback controlado a respuesta simulada.
-
-## Captura de audio real (Electron)
-
-En modo `dev:electron`, el boton `Escuchar` ya no depende solo de simulacion:
-
-1. Captura audio real del sistema (`SYS`) y/o microfono (`MIC`) segun toggles.
-2. Detecta turnos por energia + silencio (`Audio.SpeechDbThreshold`, `Audio.SilenceToCloseMs`, `Audio.MinTurnDurationMs`, `Audio.MaxTurnSeconds`).
-3. Convierte el turno a WAV 16k mono.
-4. Transcribe por motor configurado:
-	- `WhisperLocal`: ejecuta `whisper-cli.exe` con modelo local.
-	- `OpenAiCompatible`: envia multipart a `Transcription.BaseUrl + Endpoint`.
-5. Normaliza transcript y lo envia a `/sessions/{sessionId}/message/stream` (o `/message` por fallback).
-
-Notas:
-
-- En `dev:web`, la escucha sigue con secuencia simulada (sin bridge desktop).
-- Acepta permisos de captura de pantalla/audio para `SYS` y de microfono para `MIC`.
-
-La configuracion se toma de `src/AIAssistant.ClientApp/appsettings.json` cuando corres en Electron.
-
-## Comandos
-
-```bash
-npm install
-npm run dev
-```
-
-Dev desktop (Electron + Vite):
-
-```bash
-npm run dev:electron
-```
-
-Build de produccion:
-
-```bash
-npm run build
-```
-
-Build desktop:
-
-```bash
-npm run build:electron
-```
-
-Lint:
-
-```bash
-npm run lint
-```
+- `npm run dev` — renderer en Vite (modo preview web, sin puente de escritorio).
+- `npm run dev:electron` — aplicación Electron completa (panel + overlay).
+- `npm run build` / `npm run build:electron` — builds de producción.
+- `npm run test:memory` — suite de memoria bajo Electron-as-Node.
