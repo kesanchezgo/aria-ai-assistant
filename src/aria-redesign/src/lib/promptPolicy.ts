@@ -8,20 +8,23 @@ export type PromptMode =
   | 'general'
 
 /**
- * Personalidad que el modo aplica sobre la cuenta (capa 1).
- * Se traduce a `personality_type_selection` + traits de la API de
- * personalizacion. `null` = no tocar la personalidad global.
+ * A focus lens changes the requested output format only. It is deliberately
+ * not a model personality and must never overwrite the HOCMA identity kernel.
  */
-export interface ModePersonalityProfile {
-  personalityType: string
-  aboutModel: string
-  traits: {
-    warm: 'more' | 'default' | 'less'
-    enthusiastic: 'more' | 'default' | 'less'
-    scannable: 'more' | 'default' | 'less'
-    emoji: 'more' | 'default' | 'less'
-  }
+export type FocusId = PromptMode | 'auto'
+
+/** Contextual composer placeholder keyed to the active lens (reference copy). */
+export const FOCUS_PLACEHOLDER: Record<FocusId, string> = {
+  auto: 'Consulta al gemelo cognitivo…',
+  interview: 'Practica una respuesta o pídeme que te examine…',
+  english: 'Write in English — I fix as we go…',
+  meeting: 'Dicta la reunión o pídeme el acta…',
+  code: 'Pega código o describe qué revisar…',
+  debug: 'Pega el stack trace o el error…',
+  writing: 'Escribe el borrador o dime qué redactar…',
+  general: 'Piensa en voz alta conmigo…',
 }
+
 
 /** Titulo con el que se nombra el chat remoto de este modo. */
 export const modeChatTitle = (mode: PromptMode): string => {
@@ -88,52 +91,10 @@ const PROMPT_PREFIXES: Record<PromptMode, string[]> = {
   ],
 }
 
-export const PERSONALITY_PROFILES: Record<PromptMode, ModePersonalityProfile> = {
-  interview: {
-    personalityType: 'professional',
-    aboutModel:
-      'Actua como entrevistador tecnico senior. Respuestas cortas, directas y accionables.',
-    traits: { warm: 'default', enthusiastic: 'less', scannable: 'more', emoji: 'less' },
-  },
-  english: {
-    personalityType: 'coach',
-    aboutModel:
-      'Corrige ingles de forma breve y natural, orientado a fluidez conversacional.',
-    traits: { warm: 'more', enthusiastic: 'more', scannable: 'default', emoji: 'default' },
-  },
-  meeting: {
-    personalityType: 'professional',
-    aboutModel: 'Resume reuniones en decisiones, riesgos y action items.',
-    traits: { warm: 'default', enthusiastic: 'less', scannable: 'more', emoji: 'less' },
-  },
-  code: {
-    personalityType: 'professional',
-    aboutModel: 'Code reviewer exigente: bugs primero, luego riesgos, luego mejoras.',
-    traits: { warm: 'less', enthusiastic: 'less', scannable: 'more', emoji: 'less' },
-  },
-  debug: {
-    personalityType: 'professional',
-    aboutModel: 'Encuentra la causa raiz del error y da el fix minimo verificable.',
-    traits: { warm: 'less', enthusiastic: 'less', scannable: 'more', emoji: 'less' },
-  },
-  writing: {
-    personalityType: 'listener',
-    aboutModel: 'Mejora textos manteniendo la voz del autor y explicando los cambios.',
-    traits: { warm: 'more', enthusiastic: 'default', scannable: 'default', emoji: 'less' },
-  },
-  general: {
-    personalityType: 'default',
-    aboutModel: '',
-    traits: { warm: 'default', enthusiastic: 'default', scannable: 'default', emoji: 'default' },
-  },
-}
 
 const SHARED_MODE_STORAGE_KEY = 'aria-main-active-mode'
 let sharedPromptMode: PromptMode = 'interview'
 
-export const modePersonalityProfile = (modeLike?: string): ModePersonalityProfile => {
-  return PERSONALITY_PROFILES[normalizePromptMode(modeLike)]
-}
 
 const KNOWN_MODES: PromptMode[] = [
   'interview',
@@ -184,6 +145,24 @@ export const buildPromptFromUiMode = (modeLike: string | undefined, transcript: 
   return buildPromptForMode(normalizePromptMode(modeLike), transcript)
 }
 
+export const buildFocusDirective = (focus: FocusId, transcript: string): string => {
+  const cleaned = transcript.trim()
+  if (!cleaned) return ''
+  if (focus === 'auto') return cleaned
+
+  const directives: Record<PromptMode, string> = {
+    interview: 'FOCUS LENS: Interview. Act as a rigorous technical interviewer; preserve KIVA identity and HOCMA memory.',
+    english: 'FOCUS LENS: English. Audit grammar and technical English; preserve KIVA identity and HOCMA memory.',
+    meeting: 'FOCUS LENS: Meeting. Extract decisions, risks and action items; preserve KIVA identity and HOCMA memory.',
+    code: 'FOCUS LENS: Code. Review correctness first, then risks and improvements; preserve KIVA identity and HOCMA memory.',
+    debug: 'FOCUS LENS: Debug. Separate evidence, root cause, fix and verification; preserve KIVA identity and HOCMA memory.',
+    writing: 'FOCUS LENS: Writing. Improve clarity without replacing the author\'s voice; preserve KIVA identity and HOCMA memory.',
+    general: 'FOCUS LENS: General. Answer clearly and directly; preserve KIVA identity and HOCMA memory.',
+  }
+
+  return `${directives[focus]}\nDo not replace the identity kernel with a new personality.\n\n${cleaned}`
+}
+
 export const buildFallbackReply = (modeLike: string | undefined, input: string) => {
   const mode = normalizePromptMode(modeLike)
 
@@ -212,4 +191,24 @@ export const buildFallbackReply = (modeLike: string | undefined, input: string) 
   }
 
   return 'Buen enfoque. Lo responderia con arquitectura + trade-off + resultado medible. Si quieres, lo reformulo en version entrevista de 30 segundos.'
+}
+
+
+/**
+ * Display-only domain detection — mirrors the reference console's live lens
+ * readout in the FOCUS pill while the operator types. This does NOT change
+ * the prompt that gets built (the auto path still uses the general register);
+ * it only makes the pill reflect what KIVA would detect, like the mock.
+ */
+export function detectDomain(text: string): PromptMode {
+  const t = text.toLowerCase()
+  const has = (re: RegExp) => re.test(t)
+  if (!t.trim()) return 'general'
+  if (has(/\b(error|stack ?trace|traceback|crash|excepci[oó]n|falla|segfault|npe|undefined is not)\b/)) return 'debug'
+  if (has(/\b(entrevista|interview|vacante|recruiter|puesto|senior|behavioral|leetcode)\b/)) return 'interview'
+  if (has(/\b(reuni[oó]n|meeting|standup|acta|agenda|action ?item|decisi[oó]n|sprint)\b/)) return 'meeting'
+  if (has(/\b(c[oó]digo|code|function|const |=>|refactor|typescript|java|sql|api|componente|deploy)\b/)) return 'code'
+  if (has(/\b(english|ingl[eé]s|grammar|pronunciation|fix:|tense|vocabulary|phrasal)\b/)) return 'english'
+  if (has(/\b(redacta|redactar|escribe|texto|ensayo|borrador|correo|email|art[ií]culo|guion)\b/)) return 'writing'
+  return 'general'
 }

@@ -94,7 +94,7 @@ export interface FactoryResetReport {
 }
 
 function countTable(db: SqliteDb, table: string): number {
-  return Number((db.prepare(`SELECT COUNT(*) AS total FROM \"${table}\"`).get() as { total: number }).total)
+  return Number((db.prepare(`SELECT COUNT(*) AS total FROM "${table}"`).get() as { total: number }).total)
 }
 
 export function memoryRowCounts(db: SqliteDb): MemoryRowCounts {
@@ -142,7 +142,7 @@ export function factoryResetMemory(db: SqliteDb): FactoryResetReport {
       'user_core_profile',
       'people',
     ]) {
-      db.prepare(`DELETE FROM \"${table}\"`).run()
+      db.prepare(`DELETE FROM "${table}"`).run()
     }
   })
   reset()

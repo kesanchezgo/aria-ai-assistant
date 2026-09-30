@@ -351,6 +351,10 @@ export class MemoryService {
     return this.tools.setTaskContext(raw)
   }
 
+  clearTaskContext(raw: unknown): { deleted: number; operatorId: string } {
+    return this.tools.clearTaskContext(raw)
+  }
+
   async log(raw: unknown): Promise<LoggedMemory> {
     return this.tools.logEpisodicMemory(raw)
   }

@@ -26,6 +26,8 @@ export interface ConversationItem {
   title: string
   update_time?: string
   is_archived: boolean
+  /** display-only turn count when the backend reports it */
+  turns?: number
 }
 
 export interface ConversationsResponse {

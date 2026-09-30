@@ -60,7 +60,8 @@ export interface SessionHealthRuntimeOptions {
   autoRecover: boolean
 }
 
-export type VoiceEngine = 'F5' | 'Chatterbox'
+export type VoiceEngine = 'F5' | 'Chatterbox' | 'Kokoro' | 'System'
+export type VoiceQuality = 'fast' | 'balanced' | 'best'
 
 export type VoiceDevice = 'auto' | 'cpu' | 'cuda'
 
@@ -74,6 +75,7 @@ export interface VoiceRuntimeOptions {
   style: string
   speed: number
   nfeStep: number
+  quality: VoiceQuality
   exaggeration: number
   watermark: boolean
   timeoutSeconds: number
@@ -98,6 +100,39 @@ export interface VoiceSynthesizeResult {
   style?: string
   watermark?: string
   latencyMs?: number
+  error?: string
+}
+
+/* ── Provisioning on-demand de engines de voz (venv + pip en el main) ──── */
+
+export type VoiceProvisioningEngine = 'F5' | 'Chatterbox' | 'Kokoro' | 'System'
+
+export type VoiceEngineInstallStatus =
+  | 'ready'
+  | 'missing-venv'
+  | 'missing-package'
+  | 'installing'
+  | 'python-missing'
+
+export interface VoiceEngineEnvStatus {
+  engine: VoiceProvisioningEngine
+  status: VoiceEngineInstallStatus
+  /** Paquete pip que provee el engine (ej. 'f5-tts'). */
+  package?: string
+  /** Informativo: hay cache de pesos HF en ~/.cache/huggingface/hub. */
+  modelCached?: boolean
+  detail?: string
+}
+
+export interface VoiceInstallProgressEvent {
+  engine: VoiceProvisioningEngine
+  line: string
+  done: boolean
+  ok?: boolean
+}
+
+export interface VoiceInstallResult {
+  ok: boolean
   error?: string
 }
 
@@ -162,6 +197,7 @@ export const DEFAULT_VOICE_RUNTIME_OPTIONS: VoiceRuntimeOptions = {
   style: 'auto',
   speed: 1.0,
   nfeStep: 24,
+  quality: 'balanced',
   exaggeration: 0.5,
   watermark: true,
   timeoutSeconds: 300,
@@ -291,12 +327,21 @@ interface AriaDesktopBridge {
     engine?: string
     style?: string
   }) => Promise<VoiceSynthesizeResult>
+  voiceEnvStatus?: () => Promise<VoiceEngineEnvStatus[]>
+  voiceEnvInstall?: (
+    engine: VoiceProvisioningEngine,
+  ) => Promise<VoiceInstallResult>
+  onVoiceInstallProgress?: (
+    listener: (payload: VoiceInstallProgressEvent) => void,
+  ) => () => void
   setWindowViewMode?: (
     mode: 'panel' | 'overlay',
   ) => Promise<WindowViewModeResult>
   setOverlayMousePassthrough?: (
     enabled: boolean,
   ) => Promise<OverlayMousePassthroughResult>
+  openProactiveCenter?: () => Promise<{ ok: boolean; error?: string }>
+  onOpenProactiveRequest?: (listener: () => void) => () => void
   loadSessionBundle: (bundlePath?: string) => Promise<unknown | null>
   transcribeAudioWithBridge?: (
     waveBytes: Uint8Array,
@@ -342,6 +387,7 @@ interface AriaDesktopBridge {
   memoryInvalidate?: (payload: { id?: string }) => Promise<MemoryIpcResult<{ invalidated: boolean }>>
   memoryTaskSet?: (payload: Record<string, unknown>) => Promise<MemoryIpcResult<{ scope: string; keyName: string }>>
   memoryTaskGet?: (payload: { scope?: string; projectId?: string | null; keyName?: string; operatorId?: string }) => Promise<MemoryIpcResult<Array<Record<string, unknown>>>>
+  memoryTaskClear?: (payload: { scope?: string; projectId?: string | null; operatorId?: string }) => Promise<MemoryIpcResult<{ deleted: number; operatorId: string }>>
   memoryStyloObserve?: (payload: { text?: string }) => Promise<MemoryIpcResult<{ ok: boolean }>>
   memoryInterlocutor?: (payload: Record<string, unknown>) => Promise<MemoryIpcResult<Record<string, unknown>>>
   memoryInterlocutorGet?: (payload: { name?: string }) => Promise<MemoryIpcResult<Record<string, unknown> | null>>
@@ -445,7 +491,7 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfigResult> => {
 
 const normalizeVoiceRuntimeOptions = (value?: Partial<VoiceRuntimeOptions>): VoiceRuntimeOptions => ({
   enabled: value?.enabled === true,
-  engine: value?.engine === 'F5' ? 'F5' : 'Chatterbox',
+  engine: (['F5', 'Chatterbox', 'Kokoro', 'System'] as string[]).includes(value?.engine as string) ? value!.engine as VoiceEngine : 'F5',
   device: value?.device === 'cpu' ? 'cpu' : value?.device === 'cuda' ? 'cuda' : 'auto',
   serviceBaseUrl: value?.serviceBaseUrl?.trim().replace(/\/$/, '') || DEFAULT_VOICE_RUNTIME_OPTIONS.serviceBaseUrl,
   refAudio: value?.refAudio?.trim() || DEFAULT_VOICE_RUNTIME_OPTIONS.refAudio,
@@ -455,6 +501,7 @@ const normalizeVoiceRuntimeOptions = (value?: Partial<VoiceRuntimeOptions>): Voi
   style: value?.style?.trim() || 'auto',
   speed: Math.min(1.5, Math.max(0.5, Number(value?.speed) || 1.0)),
   nfeStep: Math.min(64, Math.max(4, Math.trunc(Number(value?.nfeStep) || 24))),
+  quality: value?.quality === 'fast' ? 'fast' : value?.quality === 'best' ? 'best' : 'balanced',
   exaggeration: Math.min(1, Math.max(0, Number.isFinite(Number(value?.exaggeration)) ? Number(value?.exaggeration) : 0.5)),
   watermark: value?.watermark !== false,
   timeoutSeconds: Math.max(10, Number(value?.timeoutSeconds) || 300),
@@ -468,8 +515,44 @@ export const synthesizeVoiceReply = async (payload: {
   text: string
   engine?: string
   style?: string
-}): Promise<VoiceSynthesizeResult> =>
-  window.ariaDesktop?.voiceSynthesize?.(payload) ?? { ok: false, error: 'Disponible solo en desktop.' }
+}): Promise<VoiceSynthesizeResult> => {
+  if (currentVoiceEngine === 'System') {
+    systemSpeak(payload.text, 1.0)
+    return { ok: true }
+  }
+  if (currentVoiceEngine === 'Kokoro') {
+    try {
+      const response = await fetch(`${KOKORO_BASE_URL}/tts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: payload.text, speed: 1.0 }),
+      })
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({}))
+        return { ok: false, error: err.error ?? `Kokoro server error: ${response.status}` }
+      }
+      const blob = await response.blob()
+      // FileReader evita el stack overflow de String.fromCharCode(...bytes)
+      // con audios >64KB (límite de argumentos de JS).
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => {
+          const dataUrl = reader.result as string
+          resolve(dataUrl.split(',')[1]) // strip "data:audio/wav;base64," prefix
+        }
+        reader.onerror = reject
+        reader.readAsDataURL(blob)
+      })
+      return { ok: true, audioBase64: base64 }
+    } catch (error) {
+      return { ok: false, error: `Kokoro no disponible: ${error}` }
+    }
+  }
+  return window.ariaDesktop?.voiceSynthesize?.(payload) ?? {
+    ok: false,
+    error: 'Disponible solo en desktop.',
+  }
+}
 
 const normalizeChatRuntimeOptions = (value?: Partial<ChatRuntimeOptions>): ChatRuntimeOptions => ({
   provider: value?.provider === 'OpenAiCompatible' ? 'OpenAiCompatible' : 'BridgeSession',
@@ -671,6 +754,22 @@ export const setDesktopOverlayMousePassthrough = async (enabled: boolean) => {
   }
 }
 
+export const clearTaskContext = async (payload: {
+  scope?: string
+  projectId?: string | null
+  operatorId?: string
+} = {}) => {
+  if (!window.ariaDesktop?.memoryTaskClear) {
+    return { ok: false, error: 'L1 requiere runtime desktop.' } as const
+  }
+
+  try {
+    return await window.ariaDesktop.memoryTaskClear(payload)
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) } as const
+  }
+}
+
 const normalizeAudioRuntimeOptions = (raw: Partial<AudioRuntimeOptions> | undefined): AudioRuntimeOptions => {
   return {
     silenceToCloseMs: Math.max(250, Number(raw?.silenceToCloseMs) || DEFAULT_AUDIO_RUNTIME_OPTIONS.silenceToCloseMs),
@@ -821,3 +920,34 @@ const parseNumber = (value: string | undefined) => {
 }
 
 export {}
+
+
+/**
+ * System voice engine — uses the browser's built-in speechSynthesis.
+ * Instant (<50ms), no GPU, no server. Windows neural voices are good quality.
+ * Trade-off: not the cloned KIVA voice, but fast enough for conversation.
+ */
+const KOKORO_BASE_URL = 'http://127.0.0.1:8021'
+let currentVoiceEngine: VoiceEngine = 'F5'
+export function setVoiceEngine(engine: VoiceEngine) { currentVoiceEngine = engine }
+export function getVoiceEngine(): VoiceEngine { return currentVoiceEngine }
+
+export function systemSpeak(text: string, rate = 1.0, pitch = 1.0): void {
+  if (typeof window === 'undefined' || !window.speechSynthesis) return
+  window.speechSynthesis.cancel() // stop any previous speech
+  const utterance = new SpeechSynthesisUtterance(text)
+  utterance.lang = 'es-ES'
+  utterance.rate = Math.max(0.5, Math.min(2.0, rate))
+  utterance.pitch = Math.max(0, Math.min(2, pitch))
+  // Prefer a Spanish voice if available
+  const voices = window.speechSynthesis.getVoices()
+  const spanishVoice = voices.find((v) => v.lang.startsWith('es'))
+  if (spanishVoice) utterance.voice = spanishVoice
+  window.speechSynthesis.speak(utterance)
+}
+
+export function systemStop(): void {
+  if (typeof window !== 'undefined' && window.speechSynthesis) {
+    window.speechSynthesis.cancel()
+  }
+}

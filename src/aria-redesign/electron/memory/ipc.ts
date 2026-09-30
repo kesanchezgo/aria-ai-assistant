@@ -96,6 +96,9 @@ export function registerMemoryIpc(ipcMain: IpcMain): void {
       )
     }),
   )
+  ipcMain.handle('aria:memory-task-clear', (_event, payload: { scope?: string; projectId?: string | null; operatorId?: string }) =>
+    guard(async () => (await getMemoryService()).clearTaskContext(payload ?? {})),
+  )
   ipcMain.handle('aria:memory-stylo-observe', (_event, payload: { text?: string }) =>
     guard(async () => {
       const service = await getMemoryService()

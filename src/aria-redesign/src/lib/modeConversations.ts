@@ -2,10 +2,19 @@ import type { AriaApiClient } from './ariaApi'
 import { modeChatTitle, type PromptMode } from './promptPolicy'
 
 const STORAGE_KEY = 'aria-mode-conversations-v1'
+const TENANT_STORAGE_KEY = 'aria-conversation-tenant-v1'
 
 export type ModeConversationMap = Record<string, string>
+export type ConversationTenantMap = Record<string, string>
 
-const scopedModeKey = (sessionId: string, mode: PromptMode) =>
+const normalizeOperatorId = (operatorId?: string) => operatorId?.trim() || 'owner'
+
+const scopedModeKey = (sessionId: string, mode: PromptMode, operatorId = 'owner') =>
+  `${sessionId.trim()}:${normalizeOperatorId(operatorId)}:${mode}`
+
+// Compatibilidad de lectura con el mapa creado antes del aislamiento por
+// operador. Solo owner puede reclamar una entrada legacy sin tenant.
+const legacyScopedModeKey = (sessionId: string, mode: PromptMode) =>
   `${sessionId.trim()}:${mode}`
 
 /**
@@ -57,17 +66,25 @@ const writeMap = (map: ModeConversationMap) => {
   }
 }
 
-export const getStoredModeConversation = (sessionId: string, mode: PromptMode): string => {
-  return readMap()[scopedModeKey(sessionId, mode)] ?? ''
+export const getStoredModeConversation = (
+  sessionId: string,
+  mode: PromptMode,
+  operatorId = 'owner',
+): string => {
+  const map = readMap()
+  return map[scopedModeKey(sessionId, mode, operatorId)]
+    ?? (normalizeOperatorId(operatorId) === 'owner' ? map[legacyScopedModeKey(sessionId, mode)] : '')
+    ?? ''
 }
 
 export const setStoredModeConversation = (
   sessionId: string,
   mode: PromptMode,
   conversationId: string,
+  operatorId = 'owner',
 ) => {
   const next = readMap()
-  next[scopedModeKey(sessionId, mode)] = conversationId
+  next[scopedModeKey(sessionId, mode, operatorId)] = conversationId
   writeMap(next)
 }
 
@@ -81,6 +98,69 @@ export const clearModeConversations = () => {
   } catch {
     // Ignorar.
   }
+}
+
+/** Limpia solo los chats locales del tenant activo; no borra conversaciones remotas. */
+export const clearStoredModeConversations = (sessionId: string, operatorId = 'owner') => {
+  const next = readMap()
+  const operator = normalizeOperatorId(operatorId)
+  const prefix = `${sessionId.trim()}:${operator}:`
+  const legacyPrefix = `${sessionId.trim()}:`
+
+  for (const key of Object.keys(next)) {
+    if (key.startsWith(prefix)) {
+      delete next[key]
+      continue
+    }
+
+    if (operator === 'owner' && key.startsWith(legacyPrefix) && !key.slice(legacyPrefix.length).includes(':')) {
+      delete next[key]
+    }
+  }
+
+  writeMap(next)
+}
+
+const readTenantMap = (): ConversationTenantMap => {
+  if (typeof window === 'undefined') return {}
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(TENANT_STORAGE_KEY) || '{}') as Record<string, unknown>
+    return Object.fromEntries(
+      Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim().length > 0),
+    )
+  } catch {
+    return {}
+  }
+}
+
+const writeTenantMap = (map: ConversationTenantMap) => {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(TENANT_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // El aislamiento remoto sigue siendo la autoridad si localStorage no existe.
+  }
+}
+
+/** Registra el propietario local de un chat remoto; no altera memoria HOCMA. */
+export const rememberConversationTenant = (conversationId: string, operatorId = 'owner') => {
+  const id = conversationId.trim()
+  const operator = operatorId.trim() || 'owner'
+  if (!id) return
+  const map = readTenantMap()
+  map[id] = operator
+  writeTenantMap(map)
+}
+
+export const getConversationTenant = (conversationId: string): string | null => {
+  return readTenantMap()[conversationId.trim()] ?? null
+}
+
+export const conversationVisibleToOperator = (conversationId: string, operatorId: string): boolean => {
+  const tenant = getConversationTenant(conversationId)
+  // Owner puede recuperar chats legacy aún no etiquetados. Un operador
+  // secundario nunca puede reclamar un chat sin etiqueta o etiquetado owner.
+  return operatorId === 'owner' ? tenant === null || tenant === 'owner' : tenant === operatorId
 }
 
 const resolveDynamicIdentifier = (
@@ -104,11 +184,11 @@ const resolveDynamicIdentifier = (
 
 // B2: el pendiente es por (sesion, modo), no global. Migracion suave: la key
 // legacy se reclama una vez si ningun slot por-modo la tiene.
-const PENDING_PREFIX = 'aria-mode-conversation-pending-v1'
+const PENDING_PREFIX = 'aria-mode-conversation-pending-v2'
 const PENDING_LEGACY_KEY = 'aria-mode-conversation-pending-v1'
 
-const pendingKeyFor = (sessionId: string, mode: PromptMode) =>
-  `${PENDING_PREFIX}:${sessionId.trim()}:${mode}`
+const pendingKeyFor = (sessionId: string, mode: PromptMode, operatorId = 'owner') =>
+  `${PENDING_PREFIX}:${sessionId.trim()}:${normalizeOperatorId(operatorId)}:${mode}`
 const PENDING_MAX_AGE_MS = 10 * 60 * 1000
 
 /**
@@ -139,14 +219,14 @@ const readPendingSlot = (key: string): PendingBind | null => {
   }
 }
 
-const setPendingBind = (sessionId: string, mode: PromptMode) => {
+const setPendingBind = (sessionId: string, mode: PromptMode, operatorId = 'owner') => {
   if (typeof window === 'undefined') {
     return
   }
 
   try {
     const payload: PendingBind = { mode, sessionId, at: Date.now() }
-    window.localStorage.setItem(pendingKeyFor(sessionId, mode), JSON.stringify(payload))
+    window.localStorage.setItem(pendingKeyFor(sessionId, mode, operatorId), JSON.stringify(payload))
   } catch {
     // Ignorar.
   }
@@ -155,13 +235,17 @@ const setPendingBind = (sessionId: string, mode: PromptMode) => {
 // Solo consume el pendiente si pertenece EXACTAMENTE al modo pedido.
 // No toca otros slots: el dueno de cada pendiente lo reclama en su propio
 // turno (sin reescritura de `at`, sin extension de TTL).
-const takePendingBind = (sessionId: string, mode: PromptMode): PendingClaim | null => {
+const takePendingBind = (
+  sessionId: string,
+  mode: PromptMode,
+  operatorId = 'owner',
+): PendingClaim | null => {
   if (typeof window === 'undefined') {
     return null
   }
 
   try {
-    const parsed = readPendingSlot(pendingKeyFor(sessionId, mode))
+    const parsed = readPendingSlot(pendingKeyFor(sessionId, mode, operatorId))
     if (
       !parsed ||
       parsed.mode !== mode ||
@@ -173,7 +257,7 @@ const takePendingBind = (sessionId: string, mode: PromptMode): PendingClaim | nu
     }
 
     try {
-      window.localStorage.removeItem(pendingKeyFor(sessionId, mode))
+      window.localStorage.removeItem(pendingKeyFor(sessionId, mode, operatorId))
     } catch {
       // Ignorar.
     }
@@ -193,11 +277,14 @@ export const ensureModeConversation = async (
   client: AriaApiClient,
   sessionId: string,
   mode: PromptMode,
+  operatorId = 'owner',
 ): Promise<string> => {
-  const stored = getStoredModeConversation(sessionId, mode)
-  if (stored) {
+  const stored = getStoredModeConversation(sessionId, mode, operatorId)
+  const storedTenant = stored ? getConversationTenant(stored) : null
+  if (stored && (!storedTenant || storedTenant === normalizeOperatorId(operatorId))) {
     try {
       await client.switchConversation(sessionId, stored)
+      rememberConversationTenant(stored, operatorId)
       return stored
     } catch {
       // El chat pudo borrarse remoto: cae a crear uno nuevo.
@@ -212,13 +299,14 @@ export const ensureModeConversation = async (
   ])
 
   if (conversationId) {
-    setStoredModeConversation(sessionId, mode, conversationId)
+    setStoredModeConversation(sessionId, mode, conversationId, operatorId)
+    rememberConversationTenant(conversationId, operatorId)
     void renameModeConversation(client, sessionId, mode, conversationId)
     return conversationId
   }
 
   // Sin id todavia: el primer turno lo bindeara.
-  setPendingBind(sessionId, mode)
+  setPendingBind(sessionId, mode, operatorId)
   return ''
 }
 
@@ -244,6 +332,7 @@ export const bindConversationIdToMode = (
   client?: AriaApiClient,
   sessionId?: string,
   expectedMode?: PromptMode,
+  operatorId = 'owner',
 ): PromptMode | null => {
   const cleaned = conversationId?.trim() ?? ''
   if (!cleaned) {
@@ -257,20 +346,21 @@ export const bindConversationIdToMode = (
   // B2/B3: solo se reclama el pendiente del modo esperado (el que disparo
   // el turno). Sin expectedMode, el mas reciente — legacy para llamadas
   // viejas. Nunca se reescribe otro slot ni se extiende su TTL.
-  const owner: PendingClaim | null = expectedMode
-    ? takePendingBind(sessionId, expectedMode)
-    : scanPendingForSession(sessionId)
+const owner: PendingClaim | null = expectedMode
+    ? takePendingBind(sessionId, expectedMode, operatorId)
+    : scanPendingForSession(sessionId, operatorId)
 
   if (!owner) {
     return null
   }
 
   const mode: PromptMode = owner.mode
+  rememberConversationTenant(cleaned, operatorId)
 
   // Si otro modo ya tenia ese id, no duplicar: el chat es el mismo.
-  const conflict = findModeWithConversationId(sessionId, cleaned)
+  const conflict = findModeWithConversationId(sessionId, cleaned, operatorId)
   if (!conflict || conflict === mode) {
-    setStoredModeConversation(sessionId, mode, cleaned)
+    setStoredModeConversation(sessionId, mode, cleaned, operatorId)
   }
 
   if (client && sessionId) {
@@ -285,7 +375,7 @@ interface PendingClaim {
 }
 
 /** Escanea los slots por-modo (y el legacy) buscando el pendiente mas reciente. */
-const scanPendingForSession = (sessionId: string): PendingClaim | null => {
+const scanPendingForSession = (sessionId: string, operatorId = 'owner'): PendingClaim | null => {
   if (typeof window === 'undefined') {
     return null
   }
@@ -307,9 +397,11 @@ const scanPendingForSession = (sessionId: string): PendingClaim | null => {
   }
 
   for (const mode of MODES) {
-    consider(pendingKeyFor(sessionId, mode))
+    consider(pendingKeyFor(sessionId, mode, operatorId))
   }
-  consider(PENDING_LEGACY_KEY)
+  if (normalizeOperatorId(operatorId) === 'owner') {
+    consider(PENDING_LEGACY_KEY)
+  }
 
   if (!bestMode || !bestKey) {
     return null
@@ -325,14 +417,21 @@ const scanPendingForSession = (sessionId: string): PendingClaim | null => {
 }
 
 /** Devuelve el modo (distinto) que ya tiene asociado ese conversation_id. */
-const findModeWithConversationId = (sessionId: string, conversationId: string): PromptMode | null => {
+const findModeWithConversationId = (
+  sessionId: string,
+  conversationId: string,
+  operatorId = 'owner',
+): PromptMode | null => {
   const map = readMap()
+  const prefix = `${sessionId.trim()}:${normalizeOperatorId(operatorId)}:`
+  const legacyPrefix = `${sessionId.trim()}:`
   for (const [key, id] of Object.entries(map)) {
-    if (id === conversationId) {
-      const separator = key.lastIndexOf(':')
-      if (separator >= 0 && key.slice(0, separator) === sessionId.trim()) {
-        return key.slice(separator + 1) as PromptMode
-      }
+    if (id !== conversationId) continue
+    if (key.startsWith(prefix)) {
+      return key.slice(prefix.length) as PromptMode
+    }
+    if (normalizeOperatorId(operatorId) === 'owner' && key.startsWith(legacyPrefix) && !key.slice(legacyPrefix.length).includes(':')) {
+      return key.slice(legacyPrefix.length) as PromptMode
     }
   }
 
@@ -340,8 +439,15 @@ const findModeWithConversationId = (sessionId: string, conversationId: string): 
 }
 
 /** Olvida el chat asociado a un modo (sin borrarlo remoto). */
-export const forgetModeConversation = (sessionId: string, mode: PromptMode) => {
+export const forgetModeConversation = (
+  sessionId: string,
+  mode: PromptMode,
+  operatorId = 'owner',
+) => {
   const next = readMap()
-  delete next[scopedModeKey(sessionId, mode)]
+  delete next[scopedModeKey(sessionId, mode, operatorId)]
+  if (normalizeOperatorId(operatorId) === 'owner') {
+    delete next[legacyScopedModeKey(sessionId, mode)]
+  }
   writeMap(next)
 }

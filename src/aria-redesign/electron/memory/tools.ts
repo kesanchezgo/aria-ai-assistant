@@ -61,6 +61,12 @@ export const GetTaskContextSchema = z.object({
   operatorId: z.string().min(1).max(120).optional(),
 })
 
+export const ClearTaskContextSchema = z.object({
+  scope: z.enum(TASK_SCOPES).optional(),
+  projectId: z.string().min(1).max(240).nullish(),
+  operatorId: z.string().min(1).max(120).optional(),
+})
+
 const COMPRESSION_THRESHOLD_BYTES = 1024
 export const FTS_INDEX_TEXT_LIMIT = 20_000
 const FORENSIC_MATCH_LIMIT = 25
@@ -367,6 +373,29 @@ export class MemoryTools {
       updatedAt: row.updated_at,
       operatorId: row.operator_id,
     }
+  }
+
+  clearTaskContext(raw: unknown): { deleted: number; operatorId: string } {
+    const input = ClearTaskContextSchema.parse(raw)
+    const operatorId = this.tenant.active_operator === 'owner'
+      ? (input.operatorId ?? 'owner')
+      : this.tenant.active_operator
+    const clauses = ['operator_id = ?']
+    const params: unknown[] = [operatorId]
+
+    if (input.scope) {
+      clauses.push('scope = ?')
+      params.push(input.scope)
+    }
+    if (input.projectId != null) {
+      clauses.push('project_id = ?')
+      params.push(input.projectId)
+    }
+
+    const result = this.db
+      .prepare(`DELETE FROM task_context WHERE ${clauses.join(' AND ')}`)
+      .run(...params)
+    return { deleted: Number(result.changes), operatorId }
   }
 
   getTaskContext(raw: unknown): TaskContextItem[] {
