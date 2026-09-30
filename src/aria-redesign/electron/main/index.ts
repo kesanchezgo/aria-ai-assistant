@@ -10,6 +10,7 @@ import { registerMemoryIpc } from '../memory/ipc'
 import { getMemoryService } from '../memory/service'
 import { buildChatRequestBody, normalizeChatResponseData } from './chatCompat'
 import type { ChatInputItem } from './chatCompat'
+import { registerVoiceEnvIpc } from './voice-env'
 
 interface AppSettings {
   Api?: {
@@ -40,6 +41,7 @@ interface AppSettings {
     Style?: string
     Speed?: number
     NfeStep?: number
+    Quality?: string
     Exaggeration?: number
     Watermark?: boolean
     TimeoutSeconds?: number
@@ -112,13 +114,14 @@ interface AudioRuntimeUpdatePayload {
 
 interface VoiceRuntimeUpdatePayload {
   enabled?: boolean
-  engine?: 'F5' | 'Chatterbox'
+  engine?: string
   serviceBaseUrl?: string
   refAudio?: string
   refText?: string
   style?: string
   speed?: number
   nfeStep?: number
+  quality?: string
   exaggeration?: number
   watermark?: boolean
   timeoutSeconds?: number
@@ -128,13 +131,14 @@ interface VoiceRuntimeUpdatePayload {
 
 interface VoiceRuntimeOptions {
   enabled: boolean
-  engine: 'F5' | 'Chatterbox'
+  engine: string
   serviceBaseUrl: string
   refAudio: string
   refText: string
   style: string
   speed: number
   nfeStep: number
+  quality: string
   exaggeration: number
   watermark: boolean
   timeoutSeconds: number
@@ -616,7 +620,7 @@ const normalizeVoiceOptions = (
   const rawDevice = String(section?.Device || 'auto').toLowerCase()
   return {
     enabled: section?.Enabled ?? false,
-    engine: rawEngine === 'f5' ? 'F5' : 'Chatterbox',
+    engine: rawEngine === 'f5' ? 'F5' : rawEngine === 'chatterbox' ? 'Chatterbox' : rawEngine === 'kokoro' ? 'Kokoro' : rawEngine === 'system' ? 'System' : 'F5',
     device: rawDevice === 'cpu' ? 'cpu' : rawDevice === 'cuda' ? 'cuda' : 'auto',
     serviceBaseUrl: normalizeVoiceServiceBaseUrl(section?.ServiceBaseUrl, DEFAULT_VOICE_BASE_URL),
     refAudio: readString(section?.RefAudio, DEFAULT_VOICE_REF_AUDIO, true),
@@ -624,6 +628,7 @@ const normalizeVoiceOptions = (
     style: readString(section?.Style, 'auto', true) || 'auto',
     speed: readNumber(section?.Speed, 1.0, 0.5, 1.5),
     nfeStep: readInteger(section?.NfeStep, 24, 4, 64),
+    quality: readString(section?.Quality, 'balanced', true) || 'balanced',
     exaggeration: readNumber(section?.Exaggeration, 0.5, 0, 1),
     watermark: readBoolean(section?.Watermark, true),
     // Default 300s (no 120s): en CPU una frase normal tarda 1-3 min y una
@@ -662,7 +667,7 @@ const resolveVoiceRefPath = async (value: string): Promise<string | null> => {
 
 interface VoiceSynthesisRequest {
   text: string
-  engine?: 'F5' | 'Chatterbox'
+  engine?: string
   style?: string
 }
 
@@ -1075,7 +1080,7 @@ const applyRuntimeUpdateToSettings = (
     nextSettings.Voice = {
       ...currentVoice,
       Enabled: readBoolean(payload.voice.enabled, readBoolean(currentVoice.Enabled, false)),
-      Engine: payload.voice.engine === 'F5' ? 'F5' : 'Chatterbox',
+      Engine: ['F5', 'Chatterbox', 'Kokoro', 'System'].includes(payload.voice.engine ?? '') ? (payload.voice.engine ?? 'F5') : 'F5',
       ServiceBaseUrl: normalizeVoiceServiceBaseUrl(
         payload.voice.serviceBaseUrl,
         normalizeVoiceServiceBaseUrl(currentVoice.ServiceBaseUrl, DEFAULT_VOICE_BASE_URL),
@@ -1085,6 +1090,7 @@ const applyRuntimeUpdateToSettings = (
       Style: readString(payload.voice.style, readString(currentVoice.Style, 'neutral', true), true) || 'neutral',
       Speed: readNumber(payload.voice.speed, readNumber(currentVoice.Speed, 1.0, 0.5, 1.5), 0.5, 1.5),
       NfeStep: readInteger(payload.voice.nfeStep, readInteger(currentVoice.NfeStep, 24, 4, 64), 4, 64),
+      Quality: readString(payload.voice.quality ?? 'balanced', readString(currentVoice.Quality ?? 'balanced', 'balanced', true), true) || 'balanced',
       Exaggeration: readNumber(
         payload.voice.exaggeration,
         readNumber(currentVoice.Exaggeration, 0.5, 0, 1),
@@ -2069,6 +2075,8 @@ app.whenReady().then(async () => {
   }
 
   registerMemoryIpc(ipcMain)
+  // Provisioning de engines de voz (venv + pip): estado e instalacion on-demand.
+  registerVoiceEnvIpc(() => mainWindowRef)
 
   // Prewarm: DB + modelo ONNX en background para latencia cero en el primer turno.
   void getMemoryService()
@@ -2123,6 +2131,25 @@ app.whenReady().then(async () => {
       return applyWindowViewMode(targetWindow, mode)
     },
   )
+
+  // El HUD en modo overlay abre el centro proactivo de la CONSOLA: restaura la
+  // ventana principal (si estaba oculta por el overlay) y le pide abrir el panel.
+  ipcMain.handle('aria:open-proactive-center', async () => {
+    const mainWindow = mainWindowRef
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { ok: false, error: 'Ventana de consola no disponible.' }
+    }
+
+    if (!mainWindow.isVisible()) {
+      restoreMainWindowForPanel(mainWindow)
+    } else {
+      mainWindow.show()
+      mainWindow.focus()
+    }
+
+    mainWindow.webContents.send('aria:proactive-open-request')
+    return { ok: true }
+  })
 
   ipcMain.handle(
     'aria:set-overlay-mouse-passthrough',

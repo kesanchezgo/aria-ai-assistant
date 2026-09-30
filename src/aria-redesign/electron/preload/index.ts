@@ -9,12 +9,37 @@ interface ApiProxyStreamEvent {
   error?: string
 }
 
+type VoiceEnvEngineName = 'F5' | 'Chatterbox' | 'Kokoro' | 'System'
+
+interface VoiceEngineEnvStatus {
+  engine: VoiceEnvEngineName
+  status: 'ready' | 'missing-venv' | 'missing-package' | 'installing' | 'python-missing'
+  package?: string
+  modelCached?: boolean
+  detail?: string
+}
+
+interface VoiceInstallProgressEvent {
+  engine: VoiceEnvEngineName
+  line: string
+  done: boolean
+  ok?: boolean
+}
+
 contextBridge.exposeInMainWorld('ariaDesktop', {
   getRuntimeConfig: () => ipcRenderer.invoke('aria:get-runtime-config'),
   setWindowViewMode: (mode: 'panel' | 'overlay') =>
     ipcRenderer.invoke('aria:set-window-view-mode', mode),
   setOverlayMousePassthrough: (enabled: boolean) =>
     ipcRenderer.invoke('aria:set-overlay-mouse-passthrough', enabled),
+  openProactiveCenter: () => ipcRenderer.invoke('aria:open-proactive-center'),
+  onOpenProactiveRequest: (listener: () => void) => {
+    const wrapped = () => listener()
+    ipcRenderer.on('aria:proactive-open-request', wrapped)
+    return () => {
+      ipcRenderer.removeListener('aria:proactive-open-request', wrapped)
+    }
+  },
   loadSessionBundle: (bundlePath?: string) =>
     ipcRenderer.invoke('aria:load-session-bundle', bundlePath),
   saveRuntimeConfig: (payload: {
@@ -69,6 +94,19 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
   voiceProbe: () => ipcRenderer.invoke('aria:voice-probe'),
   voiceSynthesize: (payload: { text?: string; engine?: string; style?: string }) =>
     ipcRenderer.invoke('aria:voice-synthesize', payload),
+  voiceEnvStatus: () => ipcRenderer.invoke('aria:voice-env-status') as Promise<VoiceEngineEnvStatus[]>,
+  voiceEnvInstall: (engine: string) =>
+    ipcRenderer.invoke('aria:voice-env-install', engine) as Promise<{ ok: boolean; error?: string }>,
+  onVoiceInstallProgress: (listener: (payload: VoiceInstallProgressEvent) => void) => {
+    const wrapped = (_event: unknown, payload: VoiceInstallProgressEvent) => {
+      listener(payload)
+    }
+
+    ipcRenderer.on('aria:voice-install-progress', wrapped)
+    return () => {
+      ipcRenderer.removeListener('aria:voice-install-progress', wrapped)
+    }
+  },
   memoryStatus: () => ipcRenderer.invoke('aria:memory-status'),
   memoryFactoryReset: (payload: { confirmed?: boolean }) =>
     ipcRenderer.invoke('aria:memory-factory-reset', payload),
@@ -91,6 +129,8 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
     ipcRenderer.invoke('aria:memory-task-set', payload),
   memoryTaskGet: (payload: { scope?: string; projectId?: string | null; keyName?: string; operatorId?: string }) =>
     ipcRenderer.invoke('aria:memory-task-get', payload),
+  memoryTaskClear: (payload: { scope?: string; projectId?: string | null; operatorId?: string }) =>
+    ipcRenderer.invoke('aria:memory-task-clear', payload),
   memoryStyloObserve: (payload: { text?: string }) =>
     ipcRenderer.invoke('aria:memory-stylo-observe', payload),
   memoryInterlocutor: (payload: Record<string, unknown>) =>
