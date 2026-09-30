@@ -4,46 +4,36 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent,
-  type SetStateAction,
 } from 'react'
 import {
   Briefcase,
-  Check,
-  ChevronRight,
-  Clock3,
+
   Database,
-  Download,
-  Eye,
+
+
   Globe,
   Hash,
-  Menu,
+
   MessageSquare,
   Mic,
-  MicOff,
   Monitor,
-  MonitorOff,
   Volume2,
   Network,
   Play,
-  Plus,
   RadioTower,
-  RefreshCw,
   Settings,
   Sparkles,
-  Square,
   Terminal,
-  Trash2,
   type LucideIcon,
 } from 'lucide-react'
-import { AnimatePresence, LayoutGroup, motion } from 'motion/react'
-import { MOTION_TEMPO } from '../motionTokens'
+
 import { useTheme } from '../ThemeContext'
 import {
   ApiRequestError,
   resolveDynamicString,
   type AriaApiClient,
+  type ConversationItem,
 } from '../../lib/ariaApi'
 import {
   DEFAULT_AUDIO_RUNTIME_OPTIONS,
@@ -52,6 +42,7 @@ import {
   loadRuntimeConfig,
   probeRuntimeChat,
   saveRuntimeConfig,
+  clearTaskContext,
   synthesizeVoiceReply,
   transcribeWaveBytes,
   transcribeWaveBytesWithBridge,
@@ -64,31 +55,62 @@ import {
   checkBackendSessionHealth,
   ensureBackendSession,
   formatBackendStatus,
-  getBackendWatchdogSnapshot,
   getCachedBackendSession,
   resetCachedBackendSession,
-  subscribeBackendWatchdog,
 } from '../../lib/backendSession'
 import {
   buildFallbackReply,
-  buildPromptFromUiMode,
-  modePersonalityProfile,
+  buildFocusDirective,
   setSharedPromptMode,
+  type FocusId,
 } from '../../lib/promptPolicy'
 import {
   bindConversationIdToMode,
+  clearStoredModeConversations,
   ensureModeConversation,
+  rememberConversationTenant,
+  conversationVisibleToOperator,
+  setStoredModeConversation,
 } from '../../lib/modeConversations'
-import { playIncomingAiSound } from '../../lib/notificationSound'
+import { composeMurmurs } from '../../lib/proactive'
+import { StreamingSTT } from '../../lib/streamingSTT'
+import { SentenceTTSScheduler } from '../../lib/sentenceTTS'
+import { useProactiveLog } from '../../lib/proactive'
+import { LiveAssist } from './LiveAssist'
 import { normalizeTranscript } from '../../lib/transcriptNormalizer'
 import { sendWithOpenAiProvider } from '../../lib/chatProvider'
-import { consolidateTurn, buildIdentityAboutUser } from '../../lib/memoryBridge'
+import { consolidateTurn } from '../../lib/memoryBridge'
 import ModePresetManagerModal from './ModePresetManagerModal'
+import { Toaster } from './Toaster'
+import { AmbientMurmur } from './AmbientMurmur'
+import { useAmbientFlag, useAmbientNumber } from './AmbientSettings'
+import { BootSequence } from './BootSequence'
+import { Welcome } from './Welcome'
+import { CoachMarks } from './CoachMarks'
+import { ProactiveLog } from './ProactiveLog'
+import { SystemAlert, type Fault } from './SystemAlert'
+import { ThinkingCue, CUE_REASON } from './ThinkingCue'
+import { play, startReactor, stopReactor, setReactorLevel, setReactorVolume, toggleSoundCues } from '../../lib/sound'
+import { setVoiceEngine } from '../../lib/runtimeBridge'
+import { areSoundCuesEnabled } from '../../lib/notificationSound'
+import { FOCUS_PLACEHOLDER } from '../../lib/promptPolicy'
+import { detectDomain } from '../../lib/promptPolicy'
+import { StyleGuide } from './StyleGuide'
+
+import { toast } from '../../lib/toast'
+
 import SettingsPanel from './SettingsPanel'
-import CognitiveCore, { type CognitiveCoreState } from './CognitiveCore'
+import type { CognitiveCoreState } from './CognitiveCore'
+
+import ConsoleAmbientField from './ConsoleAmbientField'
 import ConversationFeed from './ConversationFeed'
 import TacticalOmnibar from './TacticalOmnibar'
-import type { StreamMessage } from './MessageStreamItem'
+import SessionDrawer from './SessionDrawer'
+import { MemoryInspectorModal } from './MemoryInspectorModal'
+import CommandPalette, { type KivaCommand } from './CommandPalette'
+import ReferenceStatusBar, { FOCUS_ACCENTS, OPERATOR_META } from './ReferenceStatusBar'
+import { LENS_META } from '../lensMeta'
+import type { StreamMessage, TurnFocus } from './MessageStreamItem'
 
 interface MainWindowProps {
   onSwitchToOverlay: () => void
@@ -121,11 +143,42 @@ type ModeIconKey =
 type ModeAccent = 'primary' | 'secondary' | 'success' | 'warning' | 'danger'
 
 const MODE_STORAGE_KEY = 'aria-main-active-mode'
+const FOCUS_STORAGE_KEY = 'aria-main-focus-lens-v1'
+/* Nivel de "spun up" del reactor por estado cognitivo (0..1). */
+const REACTOR_LEVEL: Record<string, number> = { idle: 0.12, listening: 0.4, thinking: 0.72, speaking: 0.9 }
 const PRESET_STORAGE_KEY = 'aria-main-preset'
 const PRESET_IDS_STORAGE_KEY = 'aria-main-preset-ids'
 const MODE_OVERRIDES_STORAGE_KEY = 'aria-main-mode-overrides'
 const PRESET_INSTRUCTIONS_STORAGE_KEY = 'aria-main-preset-instructions'
 const PRESET_PROFILES_STORAGE_KEY = 'aria-main-preset-profiles'
+
+const FOCUS_OPTIONS: Array<{ id: FocusId; label: string }> = [
+  { id: 'auto', label: 'AUTO' },
+  { id: 'interview', label: 'INTERVIEW' },
+  { id: 'english', label: 'ENGLISH' },
+  { id: 'meeting', label: 'MEETING' },
+  { id: 'code', label: 'CODE' },
+  { id: 'debug', label: 'DEBUG' },
+  { id: 'writing', label: 'WRITING' },
+]
+
+// Web-preview only (no `window.ariaDesktop` bridge): sample chapter that keeps
+// the empty-state resume card visible so the console matches the reference
+// design even before any backend session exists. Never used inside Electron.
+const isWebPreviewRuntime = () =>
+  typeof window !== 'undefined' && !(window as { ariaDesktop?: unknown }).ariaDesktop
+
+const webPreviewLastConversation = (): ConversationItem => {
+  const stamp = new Date()
+  stamp.setHours(14, 2, 0, 0)
+  return {
+    id: 'web-preview-last-chapter',
+    title: 'Aislamiento dual-tenant: grafo causal',
+    update_time: stamp.toISOString(),
+    is_archived: false,
+    turns: 12,
+  }
+}
 
 type ApiConnectionState = 'connecting' | 'online' | 'offline'
 
@@ -425,22 +478,17 @@ const FALLBACK_PRESET_PROFILE: PresetProfile = {
   },
 }
 
-const readStoredMode = (): ModeId => {
-  if (typeof window === 'undefined') {
-    return 'interview'
-  }
-
+const readStoredFocus = (): FocusId => {
+  if (typeof window === 'undefined') return 'auto'
   try {
-    const stored = window.localStorage.getItem(MODE_STORAGE_KEY)
-    if (stored && MODE_INFOS.some((mode) => mode.id === stored)) {
-      return stored as ModeId
-    }
+    const stored = window.localStorage.getItem(FOCUS_STORAGE_KEY)?.trim().toLowerCase()
+    if (stored === 'auto' || MODE_INFOS.some((mode) => mode.id === stored)) return stored as FocusId
   } catch {
     // Ignore localStorage read errors in restricted runtimes.
   }
-
-  return 'interview'
+  return 'auto'
 }
+
 
 const readStoredPresetIds = (): PresetId[] => {
   if (typeof window === 'undefined') {
@@ -688,11 +736,6 @@ const applyPromptPreset = (
   ].join('\n')
 }
 
-const formatElapsed = (seconds: number) => {
-  const mm = Math.floor(seconds / 60)
-  const ss = seconds % 60
-  return `${mm.toString().padStart(2, '0')}:${ss.toString().padStart(2, '0')}`
-}
 
 const nowClock = () => {
   return new Date().toLocaleTimeString('en', {
@@ -940,6 +983,7 @@ const buildFastManualPrompt = (
   input: string,
   preset: PresetId,
   presetInstructions: PresetInstructions,
+  focus: FocusId = 'auto',
 ) => {
   const clean = input.trim()
   if (!clean) {
@@ -950,13 +994,12 @@ const buildFastManualPrompt = (
   const customPrompt = mode.promptOverride?.trim() || ''
 
   if (customPrompt) {
-    prompt = [
-      `Modo activo: ${mode.label}.`,
-      customPrompt,
+    prompt = buildFocusDirective(focus, [
+      `Directiva de formato: ${customPrompt}`,
       'Entrada:',
       clean,
-    ].join('\n')
-  } else if (mode.id === 'meeting') {
+    ].join('\n'))
+  } else if (mode.id === 'meeting' && focus !== 'auto') {
     prompt = [
       'Modo: Meeting Notes.',
       'Objetivo: Resume en maximo 2 bullets accionables.',
@@ -964,20 +1007,12 @@ const buildFastManualPrompt = (
       clean,
     ].join('\n')
   } else {
-    prompt = buildPromptFromUiMode(mode.id, clean)
+    prompt = focus === 'auto'
+      ? buildFocusDirective('auto', clean)
+      : buildFocusDirective(focus, clean)
   }
 
-  return applyPromptPreset(prompt, preset, presetInstructions)
-}
-
-const copyWithExecCommand = (text: string) => {
-  const el = document.createElement('textarea')
-  el.value = text
-  el.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0'
-  document.body.appendChild(el)
-  el.select()
-  document.execCommand('copy')
-  document.body.removeChild(el)
+  return focus === 'auto' ? prompt : applyPromptPreset(prompt, preset, presetInstructions)
 }
 
 const downloadTextFile = (fileName: string, content: string, mimeType: string) => {
@@ -992,153 +1027,7 @@ const downloadTextFile = (fileName: string, content: string, mimeType: string) =
   URL.revokeObjectURL(url)
 }
 
-const toCsvCell = (value: string) => {
-  const escaped = value.replace(/"/g, '""')
-  return `"${escaped}"`
-}
-
-
-function LiveClock({ color }: { color: string }) {
-  const [clock, setClock] = useState(nowClock)
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setClock(nowClock()), 1000)
-    return () => window.clearInterval(timer)
-  }, [])
-
-  return (
-    <span className="mono text-[11px]" style={{ color }}>
-      {clock}
-    </span>
-  )
-}
-
-function ConnectionQuality({ color }: { color: string }) {
-  const bars = [3, 5, 7, 9]
-
-  return (
-    <div className="flex items-end gap-1">
-      {bars.map((height, index) => (
-        <motion.span
-          key={`signal-${index}`}
-          className="w-1 rounded-sm"
-          style={{
-            height,
-            backgroundColor: index < 3 ? color : `${color}22`,
-          }}
-          animate={{ opacity: [0.55, 1, 0.55] }}
-          transition={{ duration: 1.8, repeat: Number.POSITIVE_INFINITY, delay: index * 0.28 }}
-        />
-      ))}
-    </div>
-  )
-}
-
-function Toggle({ on, color }: { on: boolean; color: string }) {
-  return (
-    <span
-      aria-hidden="true"
-      className="relative h-4 w-7 overflow-hidden rounded-full border"
-      style={{
-        backgroundColor: on ? `${color}90` : '#ffffff0d',
-        borderColor: on ? color : '#ffffff12',
-        boxShadow: on ? `0 0 8px ${color}` : 'none',
-      }}
-    >
-      <motion.span
-        className="absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full bg-white"
-        animate={{ left: on ? 12 : 2 }}
-        transition={{ type: 'spring', stiffness: 500, damping: 30 }}
-      />
-    </span>
-  )
-}
-
-function StatBar({
-  label,
-  value,
-  max,
-  color,
-}: {
-  label: string
-  value: number
-  max: number
-  color: string
-}) {
-  const pct = Math.max(0, Math.min(100, Math.round((value / max) * 100)))
-
-  return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between">
-        <span className="orbitron text-[7px] tracking-[0.22em]" style={{ color: 'var(--aria-text-vghost)' }}>
-          {label}
-        </span>
-        <span className="mono text-[8px]" style={{ color }}>
-          {value}ms
-        </span>
-      </div>
-      <div className="h-px w-full rounded-full" style={{ backgroundColor: `${color}14` }}>
-        <motion.div
-          className="h-px rounded-full"
-          style={{ backgroundColor: color, boxShadow: `0 0 5px ${color}90` }}
-          animate={{ width: `${pct}%` }}
-          transition={{ duration: 0.7, ease: 'easeOut' }}
-        />
-      </div>
-    </div>
-  )
-}
-
-function Waveform({ active, color }: { active: boolean; color: string }) {
-  return (
-    <div className="relative flex h-7 flex-1 items-end justify-center gap-[2px]">
-      {Array.from({ length: 40 }).map((_, i) => (
-        <motion.span
-          key={`wf-${i}`}
-          className="inline-block w-[2px] rounded-full"
-          style={{ backgroundColor: active ? color : `${color}15` }}
-          animate={
-            active
-              ? {
-                  height: [2, 4 + Math.abs(Math.sin(i * 0.85)) * 18, 2],
-                  opacity: [0.35, 1, 0.35],
-                }
-              : {
-                  height: 2,
-                  opacity: 0.1,
-                }
-          }
-          transition={
-            active
-              ? {
-                  duration: 0.32 + (i % 6) * 0.08,
-                  delay: i * 0.025,
-                  repeat: Number.POSITIVE_INFINITY,
-                  ease: 'easeInOut',
-                }
-              : { duration: 0.2 }
-          }
-        />
-      ))}
-
-      {active
-        ? [0, 1].map((ring) => (
-            <motion.span
-              key={`ring-${ring}`}
-              className="pointer-events-none absolute rounded-full border"
-              style={{
-                width: 30,
-                height: 30,
-                borderColor: `${color}55`,
-              }}
-              animate={{ scale: [0.3, 2.0], opacity: [0.8, 0] }}
-              transition={{ duration: 1.7, repeat: Number.POSITIVE_INFINITY, delay: ring * 0.85 }}
-            />
-          ))
-        : null}
-    </div>
-  )
-}
+const toCsvCell = (value: string) => `"${value.replace(/"/g, '""')}"`
 
 
 export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
@@ -1146,8 +1035,12 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   const initialMicEnabled =
     initialBackendSession?.runtime.audio.targetSource === 'Microphone'
 
-  const { theme } = useTheme()
-  const [activeMode, setActiveMode] = useState<ModeId>(readStoredMode)
+  const { theme, setThemeId } = useTheme()
+  const [focusId, setFocusId] = useState<FocusId>(readStoredFocus)
+  const [activeMode, setActiveMode] = useState<ModeId>(() => {
+    const focus = readStoredFocus()
+    return focus === 'auto' ? 'general' : focus
+  })
   const [listening, setListening] = useState(false)
   const [thinking, setThinking] = useState(false)
   const [audioAmplitude, setAudioAmplitude] = useState(0)
@@ -1159,31 +1052,87 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   const [presetIds, setPresetIds] = useState<PresetId[]>(readStoredPresetIds)
   const [preset, setPreset] = useState<PresetId>(() => readStoredPreset(readStoredPresetIds()))
   const [inputText, setInputText] = useState('')
-  const [messagesByMode, setMessagesByMode] = useState<Record<ModeId, ChatMessage[]>>({
-    interview: [],
-    english: [],
-    meeting: [],
-    code: [],
-    debug: [],
-    writing: [],
-    general: [],
-  })
-  const messages = messagesByMode[activeMode]
-  const setMessages = useCallback((update: SetStateAction<ChatMessage[]>) => {
-    setMessagesByMode((current) => {
-      const currentMessages = current[activeMode]
-      const nextMessages = typeof update === 'function' ? update(currentMessages) : update
-      return nextMessages === currentMessages
-        ? current
-        : { ...current, [activeMode]: nextMessages }
-    })
-  }, [activeMode])
+  // L0 es una sola línea temporal. Las lentes no fragmentan ni ocultan la
+  // conversación visible; la separación de memoria sigue siendo del backend.
+  const [messages, setMessages] = useState<ChatMessage[]>([])
   const [showSettings, setShowSettings] = useState(false)
+  const [showMemoryInspector, setShowMemoryInspector] = useState(false)
+  const [showCommandPalette, setShowCommandPalette] = useState(false)
+  // Preferencias ambientales VIVAS: los hooks se re-sincronizan con el StorageEvent
+  // que emite AmbientSettings, así el reactor/intensidad/murmurs aplican en vivo.
+  const ambientReactorOn = useAmbientFlag('reactor')
+  const ambientReactorVolume = useAmbientNumber('reactorVolume', 0.6)
+  const ambientFieldIntensity = useAmbientNumber('fieldIntensity', 1)
+  const ambientMurmursOn = useAmbientFlag('murmurs')
+  const [booting, setBooting] = useState(() => {
+    try {
+      const ambient = (JSON.parse(window.localStorage.getItem('kiva-settings') || '{}')?.ambient ?? {}) as { bootOnLaunch?: boolean }
+      if (ambient.bootOnLaunch === false) return false
+    } catch {
+      // Sin storage, el boot decide por sessionStorage.
+    }
+    try {
+      return window.sessionStorage.getItem('kiva-booted') !== '1'
+    } catch {
+      return false
+    }
+  })
+  const [welcomed, setWelcomed] = useState(() => {
+    try {
+      return window.localStorage.getItem('kiva-welcomed') === '1'
+    } catch {
+      return false
+    }
+  })
+  const proactiveEntries = useProactiveLog()
+  const [fault, setFault] = useState<Fault | null>(null)
+  const [faultRecovering, setFaultRecovering] = useState(false)
+  const [proactiveOpen, setProactiveOpen] = useState(false)
+  // El HUD en la ventana overlay pide abrir el centro proactivo aquí (IPC).
+  useEffect(() => {
+    const unsubscribe = window.ariaDesktop?.onOpenProactiveRequest?.(() => setProactiveOpen(true))
+    return () => unsubscribe?.()
+  }, [])
+  const [styleGuideOpen, setStyleGuideOpen] = useState(false)
+  const [soundOn, setSoundOn] = useState(areSoundCuesEnabled())
+  const [lastEffectiveMode, setLastEffectiveMode] = useState<string>('general')
+  // Sello de enfoque por turno (mock FocusSeal): cómo KIVA abordó la respuesta.
+  const lastDetectedModeRef = useRef<string>('general')
+  const turnFocusRef = useRef<TurnFocus | null>(null)
+  // Timer de escucha en el composer + lente efectivo para el pill del omnibar.
+  // Fiabilidad de sesión MEDIDA: % de turnos que terminaron en respuesta real.
+  // Alimenta COH en la telemetría ambiental (nunca un número inventado).
+  const [turnStats, setTurnStats] = useState({ ok: 0, total: 0 })
+  const sessionCoherence = turnStats.total > 0
+    ? `${Math.round((turnStats.ok / turnStats.total) * 1000) / 10}%`
+    : null
+  const [listeningSince, setListeningSince] = useState<number | null>(null)
+  const omniLensKey = (focusId !== 'auto' ? focusId : lastEffectiveMode) as keyof typeof LENS_META
+  const omniLens = LENS_META[omniLensKey] ?? LENS_META.general
+
+  // El botón del composer es send/stop: mientras piensa, aborta el stream.
+  const handleOmniSubmit = () => {
+    if (thinking) {
+      abortRef.current?.abort()
+      abortRef.current = null
+      sentenceTTSRef.current?.stop()
+      return
+    }
+    sendManualMessage()
+  }
+  const sentenceTTSRef = useRef<SentenceTTSScheduler | null>(null)
+  const streamingSTTRef = useRef<StreamingSTT | null>(null)
+  const [partialTranscript, setPartialTranscript] = useState('')
+  const [coached, setCoached] = useState(() => {
+    try {
+      return window.localStorage.getItem('kiva-coached') === '1'
+    } catch {
+      return false
+    }
+  })
   const [showModePresetManager, setShowModePresetManager] = useState(false)
   const [managerTab, setManagerTab] = useState<ManagerTab>('modes')
-  const [presetPushStatus, setPresetPushStatus] = useState<'idle' | 'pushing' | 'pushed'>('idle')
-  const [copiedId, setCopiedId] = useState<number | null>(null)
-  const [elapsed, setElapsed] = useState(0)
+  const [, setPresetPushStatus] = useState<'idle' | 'pushing' | 'pushed'>('idle')
   const [modeOverrides, setModeOverrides] = useState<ModeUiOverrides>(
     readStoredModeOverrides,
   )
@@ -1192,9 +1141,12 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   const [presetProfiles, setPresetProfiles] = useState<PresetProfiles>(
     readStoredPresetProfiles,
   )
-  const [stats, setStats] = useState({ stt: 0, api: 0, p95: 0, tokens: 0, words: 0 })
+  const [, setStats] = useState({ stt: 0, api: 0, p95: 0, tokens: 0, words: 0 })
+  const [lastLatencyMs, setLastLatencyMs] = useState<number | null>(null)
+  const [liveThroughput, setLiveThroughput] = useState<number | null>(null)
   const [speakingMessageId, setSpeakingMessageId] = useState<number | null>(null)
   const voicePlayerRef = useRef<HTMLAudioElement | null>(null)
+  const voiceAudioContextRef = useRef<AudioContext | null>(null)
   const voiceMessageIdRef = useRef<number | null>(null)
   const [audioRuntime, setAudioRuntime] = useState<AudioRuntimeOptions>(
     initialBackendSession?.runtime.audio ?? DEFAULT_AUDIO_RUNTIME_OPTIONS,
@@ -1208,12 +1160,8 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     (initialBackendSession?.runtime as { voice?: VoiceRuntimeOptions } | undefined)?.voice
       ?? DEFAULT_VOICE_RUNTIME_OPTIONS,
   )
-  const [apiLatencySamples, setApiLatencySamples] = useState<number[]>([])
   const [apiConnection, setApiConnection] = useState<ApiConnectionState>(
     initialBackendSession ? 'online' : 'connecting',
-  )
-  const [watchdogSnapshot, setWatchdogSnapshot] = useState(() =>
-    getBackendWatchdogSnapshot(),
   )
   const [apiStatusText, setApiStatusText] = useState(() =>
     initialBackendSession
@@ -1229,20 +1177,8 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   const [conversationId, setConversationId] = useState(
     initialBackendSession?.conversationId || '',
   )
-  const [compactUi, setCompactUi] = useState(() => {
-    if (typeof window === 'undefined') {
-      return false
-    }
-
-    return window.innerWidth < 1180
-  })
-  const [sidebarOpen, setSidebarOpen] = useState(() => {
-    if (typeof window === 'undefined') {
-      return true
-    }
-
-    return window.innerWidth >= 1180
-  })
+  const [sessionsOpen, setSessionsOpen] = useState(false)
+  const [lastConversation, setLastConversation] = useState<ConversationItem | null>(null)
 
   const endRef = useRef<HTMLDivElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -1315,6 +1251,16 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   }, [activeMode])
 
   useEffect(() => {
+    const nextMode = focusId === 'auto' ? 'general' : focusId
+    if (activeMode !== nextMode) setActiveMode(nextMode)
+    try {
+      window.localStorage.setItem(FOCUS_STORAGE_KEY, focusId)
+    } catch {
+      // Ignore localStorage write errors in restricted runtimes.
+    }
+  }, [activeMode, focusId])
+
+  useEffect(() => {
     const syncModeFromOverlay = (event: StorageEvent) => {
       if (
         event.key === MODE_STORAGE_KEY
@@ -1322,6 +1268,16 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         && MODE_INFOS.some((mode) => mode.id === event.newValue)
       ) {
         setActiveMode(event.newValue as ModeId)
+      }
+
+      // El HUD (otra ventana) también fija el FOCUS: adoptarlo aquí evita la
+      // guerra de escrituras — si no, el focusId local ('auto') recalcula
+      // activeMode='general' y pisa el lente que el operador eligió en el HUD.
+      if (event.key === FOCUS_STORAGE_KEY && event.newValue) {
+        const next = event.newValue.trim().toLowerCase()
+        if (next === 'auto' || MODE_INFOS.some((mode) => mode.id === next)) {
+          setFocusId(next as FocusId)
+        }
       }
     }
 
@@ -1416,65 +1372,14 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     }
   }, [presetProfiles])
 
-  useEffect(() => {
-    return subscribeBackendWatchdog((snapshot) => {
-      setWatchdogSnapshot(snapshot)
-    })
-  }, [])
 
-  const p95LatencyMs = useMemo(() => {
-    if (apiLatencySamples.length === 0) {
-      return stats.p95
-    }
-
-    const sorted = [...apiLatencySamples].sort((a, b) => a - b)
-    const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * 0.95) - 1))
-    return sorted[index]
-  }, [apiLatencySamples, stats.p95])
-  const shownSessionId = useMemo(
-    () => (backendSessionId || '0aeb0285-cbff').slice(0, 12).toUpperCase(),
-    [backendSessionId],
-  )
-  const connectionColor =
-    apiConnection === 'online'
-      ? theme.success
-      : apiConnection === 'connecting'
-        ? theme.warning
-        : theme.danger
   const connectionLabel =
     apiConnection === 'online'
-      ? compactUi
-        ? 'ON'
-        : 'ONLINE'
+      ? 'ONLINE'
       : apiConnection === 'connecting'
-        ? compactUi
-          ? '...'
-          : 'CONNECTING'
-        : compactUi
-          ? 'OFF'
-          : 'OFFLINE'
-  const sidebarVisible = !compactUi || sidebarOpen
-  const resolveModeColor = (mode: ModeInfo) => {
-    if (mode.accent === 'secondary') {
-      return theme.secondary
-    }
+        ? 'CONNECTING'
+        : 'OFFLINE'
 
-    if (mode.accent === 'success') {
-      return theme.success
-    }
-
-    if (mode.accent === 'warning') {
-      return theme.warning
-    }
-
-    if (mode.accent === 'danger') {
-      return theme.danger
-    }
-
-    return theme.primary
-  }
-
-  const activeModeColor = resolveModeColor(activeModeInfo)
   const cognitiveState: CognitiveCoreState = listening
     ? 'listening'
     : speakingMessageId !== null
@@ -1482,36 +1387,15 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       : thinking
         ? 'thinking'
         : 'idle'
-  const activePresetInstruction = (effectivePresetInstructions[preset] || '').trim()
-  const activePresetProfile = useMemo(
-    () =>
-      presetProfiles[preset]
-      ?? {
-        ...FALLBACK_PRESET_PROFILE,
-        aboutModel: effectivePresetInstructions[preset] || FALLBACK_PRESET_PROFILE.aboutModel,
-      },
-    [effectivePresetInstructions, preset, presetProfiles],
-  )
-  const activePresetTraits = useMemo(() => {
-    const labels: Array<{
-      key: keyof PresetProfile['traits']
-      label: string
-    }> = [
-      { key: 'warm', label: 'warm' },
-      { key: 'enthusiastic', label: 'enthusiastic' },
-      { key: 'scannable', label: 'scannable' },
-      { key: 'emoji', label: 'emoji' },
-    ]
-
-    return labels
-      .map(({ key, label }) => ({
-        key,
-        label,
-        value: activePresetProfile.traits[key],
-      }))
-      .filter((trait) => trait.value !== 'default')
-  }, [activePresetProfile])
-
+  const activeFocusAccent = activeModeInfo.accent === 'secondary'
+    ? theme.secondary
+    : activeModeInfo.accent === 'success'
+      ? theme.success
+      : activeModeInfo.accent === 'warning'
+        ? theme.warning
+        : activeModeInfo.accent === 'danger'
+          ? theme.danger
+          : theme.primary
   const clearPresetPushTimers = useCallback(() => {
     for (const timer of presetPushTimersRef.current) {
       window.clearTimeout(timer)
@@ -1554,153 +1438,83 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     }
   }, [clearPresetPushTimers])
 
-  /**
-   * Aplica la personalidad del modo sobre la cuenta.
-   * Solo aplica en modo sesion capturada (backend-api); con API key la
-   * personalidad viaja en el system prompt, asi que se omite.
-   */
-  const syncModePersonality = useCallback(
-    async (modeId: ModeId) => {
-      const client = apiClientRef.current
-      const activeSessionId = sessionIdRef.current
-      if (!client || !activeSessionId) {
-        return
-      }
-
-      const profile = modePersonalityProfile(modeId)
-      if (!profile) {
-        return
-      }
-
-      try {
-        // La identidad KIVA viaja nativa en el slot about_user_message de la
-        // cuenta (canal real de custom instructions). B4: si la identidad
-        // llega vacia (memoria off o kernel ausente), NO sincronizar para
-        // no pisar el kernel previo en la cuenta.
-        const aboutUser = await buildIdentityAboutUser()
-        if (!aboutUser.trim()) {
-          return
-        }
-        await client.saveAccountPersonalization(activeSessionId, {
-          personality_type_selection: profile.personalityType,
-          personality_traits: {
-            warm: profile.traits.warm,
-            enthusiastic: profile.traits.enthusiastic,
-            scannable: profile.traits.scannable,
-            emoji: profile.traits.emoji,
-          },
-          about_model_message: profile.aboutModel,
-          about_user_message: aboutUser,
-          enabled: true,
-          traits_enabled: true,
-        })
-      } catch (error) {
-        console.warn('[MainWindow] syncModePersonality fallo (no bloquea)', error)
-      }
-    },
-    [],
-  )
-
-  useEffect(() => {
-    if (backendSessionId) {
-      void syncModePersonality(activeMode)
-    }
-  }, [activeMode, backendSessionId, syncModePersonality])
 
   const activateMode = useCallback(
     (nextModeId: ModeId) => {
+      setFocusId(nextModeId)
       setActiveMode(nextModeId)
 
       const linkedPreset = modeInfos.find((mode) => mode.id === nextModeId)?.linkedPreset
       if (linkedPreset) {
         applyPresetSelection(linkedPreset)
       }
-
     },
     [applyPresetSelection, modeInfos],
   )
 
-  const tickerItems = useMemo(
-    () => [
-      { key: 'stt', label: 'STT', value: `${stats.stt}ms`, color: theme.secondary },
-      { key: 'api', label: 'API', value: `${stats.api}ms`, color: theme.success },
-      { key: 'p95', label: 'p95', value: `${Math.round(p95LatencyMs)}ms`, color: theme.primary },
-      { key: 'session', label: 'SESSION', value: shownSessionId.toLowerCase(), color: theme.textMuted },
-      { key: 'tokens', label: 'TOKENS', value: String(stats.tokens), color: theme.primary },
-      { key: 'words', label: 'WORDS', value: String(stats.words), color: theme.secondary },
-      {
-        key: 'uptime',
-        label: 'UPTIME',
-        value: formatElapsed(elapsed),
-        color: listening ? theme.danger : theme.textMuted,
-      },
-      {
-        key: 'mode',
-        label: 'MODE',
-        value: activeMode.toUpperCase(),
-        color: activeModeColor,
-      },
-      { key: 'preset', label: 'PRESET', value: preset.toUpperCase(), color: theme.textMuted },
-      {
-        key: 'sys',
-        label: 'SYS',
-        value: sysAudio ? 'ACTIVE' : 'MUTED',
-        color: sysAudio ? theme.success : theme.textMuted,
-      },
-      {
-        key: 'mic',
-        label: 'MIC',
-        value: micOn ? 'ACTIVE' : 'MUTED',
-        color: micOn ? theme.secondary : theme.textMuted,
-      },
-      { key: 'msgs', label: 'MSGS', value: String(messages.length), color: theme.textMuted },
-    ],
-    [
-      activeMode,
-      activeModeColor,
-      elapsed,
-      listening,
-      messages.length,
-      micOn,
-      preset,
-      shownSessionId,
-      stats,
-      sysAudio,
-      theme,
-      p95LatencyMs,
-    ],
-  )
-
-  useEffect(() => {
-    if (!listening) {
+  const selectFocus = (nextFocus: FocusId) => {
+    if (nextFocus === 'auto') {
+      setFocusId('auto')
+      setActiveMode('general')
+      toast('Enfoque adaptativo · KIVA elige el registro', { accent: '#38bdf8' })
       return
     }
 
-    const timer = window.setInterval(() => setElapsed((prev) => prev + 1), 1000)
-    return () => window.clearInterval(timer)
-  }, [listening])
+    activateMode(nextFocus)
+    const lensLabel = FOCUS_OPTIONS.find((option) => option.id === nextFocus)?.label ?? nextFocus
+    toast(`Lente fijada · ${lensLabel}`, { accent: FOCUS_ACCENTS[nextFocus] })
+  }
+
+  const liveAssistSource = sysAudio && micOn ? 'SYS + MIC' : sysAudio ? 'SYS' : micOn ? 'MIC' : '—'
+  const liveAssistHeard = [...messages].reverse().find((m) => m.role === 'audio')?.content ?? ''
+  const liveAssistNotes = proactiveEntries
+    .filter((e) => !e.acted)
+    .slice(-3)
+    .map((e) => ({ text: e.murmur.text, kind: 'note' as const }))
+  const showLiveAssist = (listening || thinking) && !showCommandPalette && !sessionsOpen && !showSettings && !showMemoryInspector
+  const voiceStatus = speakingMessageId !== null
+    ? 'SPEAKING'
+    : listening
+      ? 'LISTENING'
+      : 'STANDBY'
 
   useEffect(() => {
-    const onResize = () => {
-      const compact = window.innerWidth < 1180
-      setCompactUi(compact)
-      if (!compact) {
-        setSidebarOpen(true)
+    const handleCommandShortcut = (event: globalThis.KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setShowCommandPalette((open) => !open)
       }
     }
 
-    onResize()
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
+    window.addEventListener('keydown', handleCommandShortcut)
+    return () => window.removeEventListener('keydown', handleCommandShortcut)
   }, [])
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages])
 
-  const pushApiSample = (value: number) => {
-    setApiLatencySamples((prev) => [...prev.slice(-49), value])
-  }
+  // Ambient reactor — the console's power-on hum, spun up by the core's state.
+  useEffect(() => {
+    if (soundOn && !booting && ambientReactorOn) startReactor()
+    else stopReactor()
+    return () => stopReactor()
+  }, [soundOn, booting, ambientReactorOn])
+
+  useEffect(() => {
+    setReactorLevel(REACTOR_LEVEL[cognitiveState] ?? 0.12)
+    setReactorVolume(ambientReactorVolume)
+  }, [cognitiveState, ambientReactorVolume])
+
+  // Panel open/close cues — one effect watching every surface.
+  const anyPanel = sessionsOpen || showSettings || showMemoryInspector || showModePresetManager || proactiveOpen
+  const prevAnyPanel = useRef(anyPanel)
+  useEffect(() => {
+    if (prevAnyPanel.current === anyPanel) return
+    prevAnyPanel.current = anyPanel
+    play(anyPanel ? 'open' : 'close')
+  }, [anyPanel])
+
 
   const releaseCaptureRuntime = useCallback(async () => {
     const runtime = captureRuntimeRef.current
@@ -1753,6 +1567,11 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     abortRef.current = null
     void releaseCaptureRuntime()
     setListening(false)
+    setListeningSince(null)
+    play('listen-off')
+    streamingSTTRef.current?.stop('stopped')
+    streamingSTTRef.current = null
+    setPartialTranscript('')
   }, [releaseCaptureRuntime])
 
   useEffect(() => {
@@ -1766,6 +1585,52 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     const id = Date.now() + Math.floor(Math.random() * 999)
     setMessages((prev) => [...prev, { ...msg, id }])
     return id
+  }
+
+  // Latencia real de la respuesta, visible en el inspector cognitivo del turno.
+  const attachReplyMeta = (id: number | null, apiMs: number) => {
+    if (!id) {
+      return
+    }
+    setMessages((prev) =>
+      prev.map((entry) =>
+        entry.id === id && entry.role === 'ai'
+          ? { ...entry, footprint: { ...entry.footprint, latencySeconds: apiMs / 1000 } }
+          : entry,
+      ),
+    )
+  }
+
+  // Huella de memoria REAL del turno: tras consolidar, el estado del motor
+  // (episódicos en L2) + la confianza REAL del interlocutor alimentan el
+  // inspector cognitivo. Nada decorativo: son los números del gate.
+  const attachMemoryFootprint = (id: number | null) => {
+    if (!id) {
+      return
+    }
+    void (async () => {
+      try {
+        const status = await window.ariaDesktop?.memoryStatus?.()
+        const trust = OPERATOR_META[operatorLabel]?.trust
+        setMessages((prev) =>
+          prev.map((entry) =>
+            entry.id === id && entry.role === 'ai'
+              ? {
+                  ...entry,
+                  footprint: {
+                    ...entry.footprint,
+                    l2Count: status?.ok && status.data ? status.data.episodicActive : undefined,
+                    l1Active: true,
+                    trustScore: typeof trust === 'number' ? trust : undefined,
+                  },
+                }
+              : entry,
+          ),
+        )
+      } catch {
+        // La memoria nunca rompe el chat.
+      }
+    })()
   }
 
   const appendMessageDelta = (id: number, delta: string) => {
@@ -1844,6 +1709,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       apiClientRef.current = backend.client
 
       setAudioRuntime(backend.runtime.audio)
+      setVoiceEngine(backend.runtime.voice?.engine ?? 'F5')
       setTranscriptionRuntime(backend.runtime.transcription)
       setOperatorLabel(backend.runtime.memory.active_operator)
 
@@ -1885,6 +1751,42 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     void initializeBackend()
   }, [initializeBackend])
 
+  useEffect(() => {
+    const client = apiClientRef.current
+    if (!client || !backendSessionId) {
+      // Pure web preview (no desktop bridge, no backend): mirror the reference
+      // empty-state chrome with the sample chapter so the resume card renders.
+      // The Electron runtime always has the bridge, so this never ships there.
+      setLastConversation(isWebPreviewRuntime() ? webPreviewLastConversation() : null)
+      return
+    }
+
+    let cancelled = false
+    void client.listConversations(backendSessionId, {
+      limit: 100,
+      offset: 0,
+      includeArchived: false,
+      autoRecover: true,
+    }).then((response) => {
+      if (cancelled) return
+      const recent = (response.items ?? [])
+        .filter((item) => item.id !== conversationId)
+        .filter((item) => conversationVisibleToOperator(item.id, operatorLabel))
+        .sort((left, right) => {
+          const leftTime = left.update_time ? Date.parse(left.update_time) : 0
+          const rightTime = right.update_time ? Date.parse(right.update_time) : 0
+          return rightTime - leftTime
+        })[0]
+      setLastConversation(recent ?? (isWebPreviewRuntime() ? webPreviewLastConversation() : null))
+    }).catch(() => {
+      if (!cancelled) setLastConversation(isWebPreviewRuntime() ? webPreviewLastConversation() : null)
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [backendSessionId, conversationId, operatorLabel])
+
   const recoverConversationAfterDeletion = async (
     client: AriaApiClient,
     sessionId: string,
@@ -1917,16 +1819,22 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   ) => {
     const startedAt = performance.now()
     setThinking(true)
+    setLiveThroughput(null)
 
     try {
       const runtime = await loadRuntimeConfig()
       if (runtime.chat.provider === 'OpenAiCompatible') {
         const finalText = await sendWithOpenAiProvider(activeMode, prompt)
-        const createdId = addMessage({ role: 'ai', content: finalText, time: nowClock() })
-        void playIncomingAiSound()
+        const createdId = addMessage({ role: 'ai', content: finalText, time: nowClock(), focus: turnFocusRef.current ?? undefined })
+        play('seal')
         void speakWithKivaVoice(finalText, createdId)
         const apiMs = Math.max(1, Math.round(performance.now() - startedAt))
-        pushApiSample(apiMs)
+        setLastLatencyMs(apiMs)
+        attachReplyMeta(createdId, apiMs)
+        // Consolidación del turno también en la ruta OpenAiCompatible (antes
+        // solo ocurría en el puente: los turnos no llegaban a L2).
+        void consolidateTurn(prompt, finalText).then(() => attachMemoryFootprint(createdId))
+        setLiveThroughput(Math.round(messageTokens(finalText) / Math.max(apiMs / 1000, 0.001)))
         setStats((prev) => ({
           ...prev,
           api: apiMs,
@@ -1934,6 +1842,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
           tokens: prev.tokens + messageTokens(finalText),
           words: prev.words + messageWords(finalText),
         }))
+        setTurnStats((prev) => ({ ok: prev.ok + 1, total: prev.total + 1 }))
         setApiConnection('online')
         setApiStatusText(`Chat · ${runtime.chat.model}`)
         return
@@ -1957,6 +1866,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         client,
         activeSessionId,
         activeMode,
+        operatorLabel,
       )
       if (modeConversationId && modeConversationId !== conversationIdRef.current) {
         conversationIdRef.current = modeConversationId
@@ -1977,6 +1887,14 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
       let streamMessageId: number | null = null
       let streamedText = ''
+      let streamStartedAt: number | null = null
+
+      // Sentence-level TTS — genera audio por oración durante el streaming.
+      // La primera oración suena mientras el resto del texto sigue llegando.
+      const voiceSynth = async (text: string) => synthesizeVoiceReply({ text })
+      sentenceTTSRef.current?.stop()
+      sentenceTTSRef.current = new SentenceTTSScheduler(voiceSynth, 1.0, () => {})
+      const sentenceTTS = sentenceTTSRef.current
 
       const response = await client.sendMessageStreaming(
         activeSessionId,
@@ -1990,13 +1908,19 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
               return
             }
 
+            if (streamStartedAt === null) {
+              streamStartedAt = performance.now()
+            }
             if (!streamMessageId) {
-              streamMessageId = addMessage({ role: 'ai', content: '', time: nowClock() })
-              void playIncomingAiSound()
+              streamMessageId = addMessage({ role: 'ai', content: '', time: nowClock(), focus: turnFocusRef.current ?? undefined })
+              play('seal')
             }
 
             streamedText += deltaText
             appendMessageDelta(streamMessageId, deltaText)
+            sentenceTTS.feed(deltaText)
+            const elapsedSeconds = Math.max((performance.now() - streamStartedAt) / 1000, 0.001)
+            setLiveThroughput(Math.round(messageTokens(streamedText) / elapsedSeconds))
           },
         },
         signal,
@@ -2017,6 +1941,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
           client,
           activeSessionId,
           activeMode as import('../../lib/promptPolicy').PromptMode,
+          operatorLabel,
         )
 
         if (boundConversationId !== conversationIdRef.current) {
@@ -2065,9 +1990,10 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       }
 
       const finalText = backendText
+      sentenceTTSRef.current?.flush(finalText.slice(streamedText.length))
       if (!streamMessageId) {
-        const createdId = addMessage({ role: 'ai', content: finalText, time: nowClock() })
-        void playIncomingAiSound()
+        const createdId = addMessage({ role: 'ai', content: finalText, time: nowClock(), focus: turnFocusRef.current ?? undefined })
+        play('seal')
         void speakWithKivaVoice(finalText, createdId)
       } else if (!streamedText) {
         replaceMessageContent(streamMessageId, finalText)
@@ -2077,8 +2003,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         replaceMessageContent(streamMessageId, finalText)
       }
 
-      // El gemelo recuerda: consolidacion episodica del turno (puente).
-      void consolidateTurn(prompt, finalText)
+      // El gemelo recuerda: consolidacion episodica del turno (puente) y
+      // huella de memoria real para el inspector del turno.
+      void consolidateTurn(prompt, finalText).then(() => attachMemoryFootprint(streamMessageId))
 
       if (!response.text && payloadMeta.ok === false && payloadMeta.errorText) {
         console.warn(
@@ -2087,7 +2014,11 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       }
 
       const apiMs = Math.max(1, Math.round(performance.now() - startedAt))
-      pushApiSample(apiMs)
+      setLastLatencyMs(apiMs)
+      attachReplyMeta(streamMessageId, apiMs)
+      if (!streamMessageId) {
+        setLiveThroughput(Math.round(messageTokens(finalText) / Math.max(apiMs / 1000, 0.001)))
+      }
       setStats((prev) => ({
         ...prev,
         api: apiMs,
@@ -2096,6 +2027,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         words: prev.words + messageWords(finalText),
       }))
 
+      setTurnStats((prev) => ({ ok: prev.ok + 1, total: prev.total + 1 }))
       setApiConnection('online')
       setApiStatusText(
         formatBackendStatus(activeSessionId, conversationIdRef.current),
@@ -2118,14 +2050,17 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       const runtimeNow = await loadRuntimeConfig().catch(() => null)
       if (runtimeNow?.chat.provider === 'OpenAiCompatible') {
         const detail = error instanceof Error ? error.message : String(error)
+        setTurnStats((prev) => ({ ok: prev.ok, total: prev.total + 1 }))
         addMessage({ role: 'ai', content: `No pude responder con ${runtimeNow.chat.model}: ${detail}`, time: nowClock() })
         setApiConnection('offline')
         setApiStatusText(`Chat no disponible: ${detail}`)
         return
       }
 
-      addMessage({ role: 'ai', content: fallbackText, time: nowClock() })
-      void playIncomingAiSound()
+      setTurnStats((prev) => ({ ok: prev.ok, total: prev.total + 1 }))
+      addMessage({ role: 'ai', content: fallbackText, time: nowClock(), focus: turnFocusRef.current ?? undefined })
+      play('seal')
+      setLiveThroughput(null)
       setStats((prev) => ({
         ...prev,
         tokens: prev.tokens + messageTokens(fallbackText),
@@ -2313,6 +2248,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
                 client,
                 sessionId,
                 activeMode,
+                operatorLabel,
               )
               if (modeConversationId && modeConversationId !== conversationIdRef.current) {
                 conversationIdRef.current = modeConversationId
@@ -2344,8 +2280,8 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
             const bridgeReply = normalizeTranscript(bridged?.reply ?? '')
             if (bridgeReply) {
-              addMessage({ role: 'ai', content: bridgeReply, time: nowClock() })
-              void playIncomingAiSound()
+              addMessage({ role: 'ai', content: bridgeReply, time: nowClock(), focus: turnFocusRef.current ?? undefined })
+              play('seal')
               setStats((prev) => ({
                 ...prev,
                 api: sttMs,
@@ -2360,6 +2296,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
               transcript,
               preset,
               effectivePresetInstructions,
+              focusId,
             )
             if (!promptPayload) {
               return
@@ -2436,8 +2373,30 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       return
     }
 
-    setElapsed(0)
     setListening(true)
+    setListeningSince(Date.now())
+    play('listen-on')
+
+    // Streaming STT preview — VAD-chunked Whisper in the renderer for
+    // real-time partial transcription in LiveAssist. The main pipeline
+    // (turn-based Whisper, full quality) continues unchanged.
+    const sttPreview = new StreamingSTT(
+      async (wavBytes) => {
+        try {
+          const bridged = await transcribeWaveBytesWithBridge(wavBytes, sessionIdRef.current)
+          if (bridged?.text) return normalizeTranscript(bridged.text)
+        } catch { /* bridge not available */ }
+        try {
+          return normalizeTranscript(await transcribeWaveBytes(wavBytes))
+        } catch { return '' }
+      },
+      {
+        onPartial: (text) => setPartialTranscript(text),
+        onEnd: () => setPartialTranscript(''),
+      },
+    )
+    streamingSTTRef.current = sttPreview
+    void sttPreview.start()
 
     const controller = new AbortController()
     abortRef.current = controller
@@ -2447,6 +2406,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         const started = await startRealAudioListening(controller.signal)
         if (!started) {
           setListening(false)
+          setListeningSince(null)
           return
         }
       } catch (error) {
@@ -2459,14 +2419,35 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         if (abortRef.current === controller) {
           abortRef.current = null
           setListening(false)
+          setListeningSince(null)
         }
       }
     })()
   }
 
+  const handleOmnibarMicToggle = () => {
+    const nextMicOn = !micOn
+    setMicOn(nextMicOn)
+    if (nextMicOn && !listening) {
+      startListening()
+    } else if (!nextMicOn && !sysAudio && listening) {
+      stopListening()
+    }
+  }
+
   const handleOperatorChange = (operator: string) => {
     const nextOperator = operator.trim() || 'owner'
     setOperatorLabel(nextOperator)
+    // L0 nunca cruza tenants. L1 se conserva por operador en backend; la
+    // nueva sesión visible empieza limpia para evitar fugas en la UI.
+    setMessages([])
+    conversationIdRef.current = ''
+    setConversationId('')
+    play('toggle')
+    toast(
+      `Interlocutor · ${nextOperator === 'owner' ? 'OWNER' : nextOperator === 'mateo' ? 'FAMILY · MATEO' : 'STRANGER'}`,
+      { accent: nextOperator === 'owner' ? '#38bdf8' : nextOperator === 'mateo' ? '#10b981' : '#f59e0b' },
+    )
     void saveRuntimeConfig({ memory: { activeOperator: nextOperator } }).then((result) => {
       if (!result.ok) {
         setApiStatusText(`Operador solo local: ${result.error ?? 'no se pudo guardar'}`)
@@ -2484,18 +2465,35 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
     addMessage({ role: 'audio', content: clean, time: nowClock() })
     setInputText('')
+    play('send')
 
+    // AUTO: detecta el dominio del texto y enruta al lente correspondiente.
+    // El pill FOCUS ya muestra el lente detectado (display-only); aquí el
+    // detectado afecta el prompt real, igual que en el mock.
+    const effectiveMode = focusId === 'auto' && inputText.trim()
+      ? detectDomain(clean)
+      : activeMode
+    const effectiveModeInfo = modeInfos.find((m) => m.id === effectiveMode) ?? activeModeInfo
+    // Snapshot del sello de enfoque para la respuesta de este turno.
+    turnFocusRef.current = {
+      modeId: effectiveMode as TurnFocus['modeId'],
+      auto: focusId === 'auto',
+      shifted: focusId === 'auto' && effectiveMode !== lastDetectedModeRef.current,
+    }
+    lastDetectedModeRef.current = effectiveMode
+    setLastEffectiveMode(effectiveMode)
     const promptPayload = buildFastManualPrompt(
-      activeModeInfo,
+      effectiveModeInfo,
       clean,
       preset,
       effectivePresetInstructions,
+      focusId,
     )
     if (!promptPayload) {
       return
     }
 
-    const fallback = buildFallbackReply(activeMode, clean)
+    const fallback = buildFallbackReply(effectiveMode, clean)
     void sendPromptWithBackend(promptPayload, fallback)
   }
 
@@ -2506,26 +2504,23 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     }
   }
 
-  const onCopy = (id: number, content: string) => {
-    copyWithExecCommand(content)
-    setCopiedId(id)
-    window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1200)
-  }
-
   const exportConversation = (format: 'JSON' | 'CSV' | 'TXT') => {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
     const baseName = `kiva-conversation-${stamp}`
 
     if (format === 'JSON') {
-      const payload = {
-        exportedAt: new Date().toISOString(),
-        sessionId: sessionIdRef.current || backendSessionId,
-        conversationId: conversationIdRef.current || conversationId,
-        mode: activeMode,
-        messages,
-      }
-
-      downloadTextFile(`${baseName}.json`, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8')
+      downloadTextFile(
+        `${baseName}.json`,
+        JSON.stringify({
+          exportedAt: new Date().toISOString(),
+          sessionId: sessionIdRef.current || backendSessionId,
+          conversationId: conversationIdRef.current || conversationId,
+          mode: activeMode,
+          operator: operatorLabel,
+          messages,
+        }, null, 2),
+        'application/json;charset=utf-8',
+      )
       return
     }
 
@@ -2534,27 +2529,126 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         ['id', 'role', 'time', 'content'],
         ...messages.map((msg) => [String(msg.id), msg.role, msg.time, msg.content]),
       ]
-
-      const csv = rows
-        .map((row) => row.map((cell) => toCsvCell(cell)).join(','))
-        .join('\n')
-
-      downloadTextFile(`${baseName}.csv`, csv, 'text/csv;charset=utf-8')
+      downloadTextFile(
+        `${baseName}.csv`,
+        rows.map((row) => row.map(toCsvCell).join('\n')).join('\n'),
+        'text/csv;charset=utf-8',
+      )
       return
     }
 
-    const lines = messages.map((msg) => `[${msg.time}] ${msg.role.toUpperCase()}: ${msg.content}`)
-    const txt = lines.join('\n\n')
-    downloadTextFile(`${baseName}.txt`, txt, 'text/plain;charset=utf-8')
+    downloadTextFile(
+      `${baseName}.txt`,
+      messages.map((msg) => `[${msg.time}] ${msg.role.toUpperCase()}: ${msg.content}`).join('\n\n'),
+      'text/plain;charset=utf-8',
+    )
   }
 
-  const resetConversation = () => {
-    setMessages([])
+
+  const handleOpenConversation = async (nextConversationId: string) => {
+    const client = apiClientRef.current
+    const sessionId = sessionIdRef.current
+    if (!client || !sessionId || !nextConversationId.trim()) {
+      return
+    }
+
+    try {
+      await client.switchConversation(sessionId, nextConversationId, true)
+      rememberConversationTenant(nextConversationId, operatorLabel)
+      setStoredModeConversation(
+        sessionId,
+        activeMode as import('../../lib/promptPolicy').PromptMode,
+        nextConversationId,
+        operatorLabel,
+      )
+      conversationIdRef.current = nextConversationId
+      setConversationId(nextConversationId)
+      setMessages([])
+      setApiConnection('online')
+      setApiStatusText(formatBackendStatus(sessionId, nextConversationId))
+    } catch (error) {
+      setApiStatusText(`No se pudo abrir la sesión: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
-  const refreshStats = () => {
+  // Fallo REAL del enlace: apiConnection offline enciende la banda de alerta de
+  // la consola (la misma señal que ya consume el HUD). Sin inyección demo.
+  const prevConnectionRef = useRef(apiConnection)
+  useEffect(() => {
+    const prev = prevConnectionRef.current
+    prevConnectionRef.current = apiConnection
+    if (apiConnection === 'offline' && prev !== 'offline') {
+      setFault({ kind: 'uplink', severity: 'down', message: apiStatusText, action: '' })
+      play('error')
+    } else if (apiConnection === 'online') {
+      setFault(null)
+      setFaultRecovering(false)
+    }
+  }, [apiConnection, apiStatusText])
+
+  // Recuperación REAL: re-inicializa el puente/backend y reporta el resultado.
+  const recoverFault = () => {
+    if (faultRecovering) return
+    setFaultRecovering(true)
     void initializeBackend(true)
+      .then((ready) => {
+        setFaultRecovering(false)
+        if (ready) {
+          setFault(null)
+          toast('Enlace restablecido', { tone: 'ok' })
+        } else {
+          toast('El enlace sigue caído', { tone: 'warn' })
+        }
+      })
+      .catch(() => {
+        setFaultRecovering(false)
+        toast('No se pudo restablecer el enlace', { tone: 'warn' })
+      })
   }
+
+  const handleNewSession = async () => {
+    toast('Nueva línea de tiempo', { tone: 'ok' })
+    const client = apiClientRef.current
+    const sessionId = sessionIdRef.current
+    if (!client || !sessionId) {
+      setMessages([])
+      return
+    }
+
+    try {
+      const created = await client.startNewConversation(sessionId, true)
+      const nextConversationId = resolveDynamicIdentifier(created, [
+        'conversation_id',
+        'conversationId',
+        'id',
+      ])
+
+      clearStoredModeConversations(sessionId, operatorLabel)
+      if (nextConversationId) {
+        rememberConversationTenant(nextConversationId, operatorLabel)
+        setStoredModeConversation(
+          sessionId,
+          activeMode as import('../../lib/promptPolicy').PromptMode,
+          nextConversationId,
+          operatorLabel,
+        )
+        conversationIdRef.current = nextConversationId
+        setConversationId(nextConversationId)
+      } else {
+        conversationIdRef.current = ''
+        setConversationId('')
+      }
+
+      setMessages([])
+      await clearTaskContext({ operatorId: operatorLabel })
+      setApiStatusText(nextConversationId
+        ? formatBackendStatus(sessionId, nextConversationId)
+        : 'Nueva sesión local lista · L1 limpiado')
+    } catch (error) {
+      setApiStatusText(`No se pudo crear la sesión: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
 
   // Hoisted arriba de stopListening para que el toggle de escucha tambien
   // detenga la reproduccion de voz en curso.
@@ -2562,9 +2656,15 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
   const stopKivaVoice = useCallback(() => {
     const player = voicePlayerRef.current
+    const audioContext = voiceAudioContextRef.current
     voicePlayerRef.current = null
+    voiceAudioContextRef.current = null
     voiceMessageIdRef.current = null
     setSpeakingMessageId(null)
+
+    if (audioContext) {
+      void audioContext.close().catch(() => undefined)
+    }
 
     if (!player) {
       return
@@ -2615,9 +2715,26 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'audio/wav' })
       const url = URL.createObjectURL(blob)
       const player = new Audio(url)
-      // Volumen configurable desde Settings (0.1-2.0, default 1.0). Hasta 2.0
-      // porque el clon a veces sale bajo: ganar sin re-sintetizar.
-      player.volume = Math.min(2, Math.max(0.1, runtime.voice.volume || 1.0))
+      const requestedVolume = Math.min(2, Math.max(0.1, runtime.voice.volume || 1.0))
+      // HTMLAudioElement.volume solo admite 0..1. Para conservar el rango de
+      // Settings hasta 2.0 usamos GainNode cuando se solicita amplificación,
+      // con fallback seguro a volumen 1 si Web Audio no está disponible.
+      player.volume = Math.min(1, requestedVolume)
+      if (requestedVolume > 1 && typeof AudioContext !== 'undefined') {
+        try {
+          const audioContext = new AudioContext()
+          const source = audioContext.createMediaElementSource(player)
+          const gain = audioContext.createGain()
+          gain.gain.value = requestedVolume
+          source.connect(gain)
+          gain.connect(audioContext.destination)
+          voiceAudioContextRef.current = audioContext
+          await audioContext.resume()
+        } catch {
+          voiceAudioContextRef.current = null
+          player.volume = 1
+        }
+      }
       voicePlayerRef.current = player
       voiceMessageIdRef.current = messageId ?? null
       setSpeakingMessageId(messageId ?? null)
@@ -2628,6 +2745,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
           setSpeakingMessageId(null)
         }
 
+        const audioContext = voiceAudioContextRef.current
+        voiceAudioContextRef.current = null
+        if (audioContext) void audioContext.close().catch(() => undefined)
         URL.revokeObjectURL(url)
       }
       player.onerror = () => {
@@ -2637,11 +2757,19 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
           setSpeakingMessageId(null)
         }
 
+        const audioContext = voiceAudioContextRef.current
+        voiceAudioContextRef.current = null
+        if (audioContext) void audioContext.close().catch(() => undefined)
         URL.revokeObjectURL(url)
       }
       await player.play()
-    } catch {
-      // La voz nunca rompe el chat: falla en silencio.
+    } catch (error) {
+      stopKivaVoice()
+      // La voz nunca rompe el chat; los errores de reproducción sí quedan
+      // visibles en el turno para poder diagnosticar autoplay o dispositivo.
+      if (messageId !== undefined) {
+        appendVoiceError(messageId, error instanceof Error ? error.message : String(error))
+      }
     }
   }, [appendVoiceError, stopKivaVoice])
 
@@ -2821,708 +2949,277 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     [applyPresetSelection, preset, presetIds],
   )
 
+  const commandPaletteCommands: KivaCommand[] = (() => {
+    const focusCommands: KivaCommand[] = FOCUS_OPTIONS.map((option) => ({
+      id: `focus-${option.id}`,
+      label: `Lente: ${option.label}`,
+      group: 'Enfoque',
+      keywords: 'focus directiva registro',
+      active: focusId === option.id,
+      run: () => selectFocus(option.id),
+    }))
+
+    return [
+      { id: 'nav-sessions', label: 'Abrir sesiones', group: 'Navegación', keywords: 'timeline historial drawer', run: () => setSessionsOpen(true) },
+      { id: 'nav-memory', label: 'Inspeccionar memoria HOCMA', group: 'Navegación', keywords: 'l2 l1 ledger retrieval', run: () => setShowMemoryInspector(true) },
+      { id: 'nav-settings', label: 'Abrir configuración del sistema', group: 'Navegación', keywords: 'runtime voz audio tema', run: () => setShowSettings(true) },
+      { id: 'nav-focus-manager', label: 'Gestionar lentes de enfoque', group: 'Navegación', keywords: 'presets focus directives', run: () => { setManagerTab('modes'); setShowModePresetManager(true) } },
+      { id: 'export-json', label: 'Exportar conversación · JSON', group: 'Sistema', keywords: 'exportar descargar json', run: () => exportConversation('JSON') },
+      { id: 'export-csv', label: 'Exportar conversación · CSV', group: 'Sistema', keywords: 'exportar descargar csv', run: () => exportConversation('CSV') },
+      { id: 'export-txt', label: 'Exportar conversación · TXT', group: 'Sistema', keywords: 'exportar descargar txt', run: () => exportConversation('TXT') },
+      ...focusCommands,
+      { id: 'session-new', label: 'Nueva sesión', group: 'Sesión', keywords: 'limpiar l0 l1 timeline', run: () => { void handleNewSession() } },
+      { id: 'nav-proactive', label: 'Centro proactivo de KIVA', group: 'Navegación', keywords: 'murmullos observaciones radar log historial', run: () => setProactiveOpen(true) },
+      { id: 'session-listen', label: listening ? 'Detener escucha' : 'Iniciar escucha', group: 'Sesión', keywords: 'stt microphone audio', active: listening, run: startListening },
+      { id: 'session-composer', label: 'Enfocar omnibar', group: 'Sesión', keywords: 'prompt escribir', hint: 'Enter', run: () => window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Directriz para KIVA"]')?.focus(), 0) },
+      { id: 'operator-owner', label: 'Operador: owner', group: 'Interlocutor', keywords: 'creator tenant', active: operatorLabel === 'owner', run: () => handleOperatorChange('owner') },
+      { id: 'operator-mateo', label: 'Operador: family: Mateo', group: 'Interlocutor', keywords: 'familia tenant', active: operatorLabel === 'mateo', run: () => handleOperatorChange('mateo') },
+      { id: 'operator-stranger', label: 'Operador: stranger', group: 'Interlocutor', keywords: 'externo tenant', active: operatorLabel === 'stranger', run: () => handleOperatorChange('stranger') },
+      { id: 'diag-recover', label: 'Restablecer subsistema en fallo', group: 'Diagnóstico', keywords: 'recuperar reconectar reintentar recover enlace', accent: '#10b981', run: recoverFault },
+      { id: 'overlay', label: 'Abrir vista overlay', group: 'Sistema', keywords: 'hud flotante', run: onSwitchToOverlay },
+    ]
+  })()
+
   return (
-    <div className="relative flex h-full flex-col" style={{ backgroundColor: theme.bg }}>
-      <div className="pointer-events-none absolute inset-0 aria-ambient-gradient z-[6]" />
-      <div className="pointer-events-none absolute inset-0 aria-vignette z-[7]" />
-      <div className="pointer-events-none absolute inset-0 aria-scanlines z-10" />
+    <div
+      data-testid="kiva-console"
+      className="relative flex h-full min-h-0 flex-col overflow-hidden"
+      style={{ backgroundColor: theme.bgDeep }}
+    >
+      <div className="app-ground pointer-events-none fixed inset-0" />
+      <ConsoleAmbientField
+        state={cognitiveState}
+        active={messages.length > 0}
+        latencyMs={lastLatencyMs}
+        throughput={liveThroughput}
+        fault={fault}
+        intensity={ambientFieldIntensity}
+        coherence={sessionCoherence}
+      />
+      <ReferenceStatusBar
+        focusId={focusId}
+        focusLabel={focusId === 'auto' ? (inputText.trim() && detectDomain(inputText) !== 'general' ? activeModeInfo.label : 'Libre') : activeModeInfo.label}
+        effectiveModeId={lastEffectiveMode}
+        focusOptions={FOCUS_OPTIONS.map((option) => option.id === 'auto' ? { ...option, label: 'AUTO-DETECT' } : option)}
+        onFocusChange={(value) => selectFocus(value as FocusId)}
+        operatorLabel={operatorLabel}
+        onOperatorChange={handleOperatorChange}
+        voiceStatus={voiceStatus}
+        connectionLabel={connectionLabel}
+        connectionTitle={apiStatusText}
+        onToggleTheme={() => {
+          const nextDark = theme.id === 'core-obsidian'
+          setThemeId(nextDark ? 'porcelain' : 'core-obsidian')
+          toast(nextDark ? 'Tema Daylight' : 'Tema Obsidian')
+        }}
+        onOpenSessions={() => setSessionsOpen(true)}
+        onOpenModes={() => {
+          setManagerTab('modes')
+          setShowModePresetManager(true)
+        }}
+        onOpenSettings={() => setShowSettings(true)}
+        onOpenOverlay={onSwitchToOverlay}
+        onOpenProactive={() => setProactiveOpen(true)}
+        onOpenStyleGuide={() => setStyleGuideOpen(true)}
+        soundOn={soundOn}
+        onToggleSound={() => setSoundOn(toggleSoundCues())}
+        pendingCount={proactiveEntries.filter((entry) => !entry.acted).length}
+        compactCore={messages.length > 0}
+      />
 
-      <header
-        className="relative z-20 flex items-center gap-3 border-b px-4 py-2"
-        style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderDim }}
+      {/* Left-edge tactical handle — discoverable grip that reveals the session drawer */}
+      <button
+        onClick={() => setSessionsOpen(true)}
+        onMouseEnter={() => setSessionsOpen(true)}
+        className="group fixed top-1/2 left-0 z-20 flex h-24 w-3 -translate-y-1/2 items-center justify-center"
+        aria-label="Open sessions"
+        title="Sessions — hover or click"
       >
-        <motion.div
-          className="pointer-events-none absolute inset-x-0 top-0 h-px"
-          style={{
-            background: `linear-gradient(to right, transparent 5%, ${theme.primary}60 40%, ${theme.primary}60 60%, transparent 95%)`,
+        <span className="h-10 w-[3px] rounded-full bg-hairline-strong transition-all duration-300 group-hover:h-16 group-hover:bg-sky-core/70" />
+      </button>
+
+      <main className="relative min-h-0 flex-1 overflow-hidden">
+        <ConversationFeed
+          messages={messages}
+          focusId={focusId}
+          lastConversation={lastConversation
+            ? {
+                id: lastConversation.id,
+                title: lastConversation.title,
+                updateTime: lastConversation.update_time,
+                turns: lastConversation.turns,
+              }
+            : null}
+          onOpenConversation={lastConversation?.id === 'web-preview-last-chapter'
+            ? undefined
+            : (nextConversationId) => { void handleOpenConversation(nextConversationId) }}
+          onSeedPrompt={(prompt) => {
+            setInputText(prompt)
+            window.setTimeout(() => {
+              document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Directriz para KIVA"]')?.focus()
+            }, 0)
           }}
-          animate={{ opacity: [0.2, 0.85, 0.2] }}
-          transition={{ duration: 4, repeat: Number.POSITIVE_INFINITY, ease: 'easeInOut' }}
+          onStartListening={startListening}
+          thinking={thinking}
+          listening={listening}
+          speaking={speakingMessageId !== null}
+          amplitude={audioAmplitude}
+          operatorLabel={operatorLabel}
+          effectiveModeId={lastEffectiveMode}
+          copilotLive={showLiveAssist}
+          sysAudio={sysAudio}
+          micOn={micOn}
+          endRef={endRef}
         />
-
-        <div className="flex min-w-0 items-center gap-2">
-          {compactUi ? (
-            <button
-              type="button"
-              onClick={() => setSidebarOpen((prev) => !prev)}
-              className="flex h-7 w-7 items-center justify-center rounded-md border"
-              style={{ borderColor: theme.borderDim, color: theme.primary, backgroundColor: `${theme.primary}0c` }}
-            >
-              <Menu size={12} />
-            </button>
-          ) : null}
-
-          <CognitiveCore
-            state={cognitiveState}
-            amplitude={audioAmplitude}
-            size={34}
-            accent={theme.primary}
-          />
-
-          <div className="min-w-0 leading-tight">
-            <div className="flex items-center gap-1">
-              <span className="orbitron text-sm tracking-[0.2em]" style={{ color: theme.textPrimary }}>
-                KIVA
-              </span>
-              <span
-                className="mono rounded-md border px-1 py-[1px] text-[7px]"
-                style={{ borderColor: `${theme.primary}35`, color: theme.primary }}
-              >
-                v2.1
-              </span>
-            </div>
-            <div className="flex items-center gap-1">
-              <Hash size={7} style={{ color: theme.textVGhost }} />
-              <span className="mono text-[7px]" style={{ color: theme.textVGhost }}>
-                {shownSessionId.toLowerCase()}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {!compactUi ? (
-          <>
-            <div className="h-6 w-px" style={{ backgroundColor: `${theme.primary}14` }} />
-
-            <div
-              className="relative h-[22px] min-w-0 flex-1 overflow-hidden"
-              style={{ maskImage: 'linear-gradient(to right, transparent 0%, black 6%, black 94%, transparent 100%)' }}
-            >
-              <div
-                className="aria-ticker-track"
-                style={{ '--ticker-duration': `${tickerItems.length * 4}s` } as CSSProperties}
-              >
-                {[...tickerItems, ...tickerItems].map((item, idx) => (
-                  <div key={`${item.key}-${idx}`} className="flex items-center px-2">
-                    <span className="orbitron text-[7px] tracking-[0.18em]" style={{ color: theme.textVGhost }}>
-                      {item.label}
-                    </span>
-                    <span className="mono ml-2 text-[9px]" style={{ color: item.color }}>
-                      {item.value}
-                    </span>
-                    <span className="ml-2 text-[8px]" style={{ color: `${theme.primary}55` }}>
-                      ◆
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="h-6 w-px" style={{ backgroundColor: `${theme.primary}14` }} />
-          </>
-        ) : (
-          <div className="ml-2 flex min-w-0 flex-1 items-center gap-2">
-            <span className="orbitron text-[7px] tracking-[0.2em]" style={{ color: theme.textVGhost }} title={apiStatusText}>
-              LIVE TELEMETRY
-            </span>
-            <span className="mono text-[9px]" style={{ color: connectionColor }}>
-              API {stats.api}ms
-            </span>
-          </div>
-        )}
-
-        <div className={`flex items-center ${compactUi ? 'gap-2' : 'gap-3'}`}>
-          {!compactUi ? <ConnectionQuality color={connectionColor} /> : null}
-          {!compactUi ? <LiveClock color={theme.primary} /> : null}
-          {compactUi && listening ? (
-            <span className="mono text-[9px]" style={{ color: theme.danger }}>
-              {formatElapsed(elapsed)}
-            </span>
-          ) : null}
-          <div className="flex items-center gap-1">
-            <motion.span
-              className="h-1.5 w-1.5 rounded-full"
-              style={{ backgroundColor: connectionColor }}
-              animate={{ opacity: [0.5, 1, 0.5] }}
-              transition={{ duration: MOTION_TEMPO.pulseFast, repeat: Number.POSITIVE_INFINITY }}
-            />
-            <span className="orbitron text-[8px] tracking-[0.2em]" style={{ color: connectionColor }} title={`${apiStatusText} · ${watchdogSnapshot.message}`}>
-              {connectionLabel}
-            </span>
-          </div>
-        </div>
-      </header>
-
-      <div className="relative z-20 flex min-h-0 flex-1">
-        <aside
-          className={`aria-soft-scrollbar overflow-y-auto border-r transition-all duration-200 ${
-            sidebarVisible
-              ? `${compactUi ? 'w-44' : 'w-52'} px-2.5 py-3 opacity-100`
-              : 'w-0 px-0 py-0 opacity-0 pointer-events-none'
-          }`}
-          style={{ backgroundColor: theme.bgDeep, borderColor: sidebarVisible ? theme.borderDim : 'transparent' }}
-          aria-hidden={!sidebarVisible}
-        >
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-1 px-1">
-              <span className="flex items-center gap-1">
-                <RadioTower size={8} style={{ color: theme.textVGhost }} />
-                <span className="orbitron text-[7px] tracking-[0.22em]" style={{ color: theme.textVGhost }}>
-                  Modos activos
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setManagerTab('modes')
-                  setShowModePresetManager(true)
-                }}
-                className="text-[7px]"
-                style={{ color: theme.textMuted }}
-              >
-                Gestionar →
-              </button>
-            </div>
-
-            <LayoutGroup>
-              <div className="space-y-1.5">
-                {modeInfos.map((mode) => {
-                  const active = mode.id === activeMode
-                  const Icon = mode.icon
-                  const modeColor = resolveModeColor(mode)
-
-                  return (
-                    <motion.button
-                      key={mode.id}
-                      type="button"
-                      disabled={mode.disabled}
-                      whileHover={mode.disabled ? undefined : { x: 2 }}
-                      whileTap={mode.disabled ? undefined : { scale: 0.98 }}
-                      onClick={() => {
-                        if (!mode.disabled) {
-                          activateMode(mode.id)
-                        }
-                      }}
-                      className="relative w-full overflow-hidden rounded-xl border px-3 py-2 text-left"
-                      style={{
-                        opacity: mode.disabled ? 0.35 : 1,
-                        cursor: mode.disabled ? 'not-allowed' : 'pointer',
-                        clipPath: 'polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 0 100%)',
-                        borderColor: active ? `${modeColor}35` : '#ffffff0c',
-                        background: active
-                          ? `radial-gradient(ellipse at 0% 50%, ${modeColor}12, transparent 65%)`
-                          : '#ffffff05',
-                      }}
-                    >
-                      {active ? (
-                        <motion.span
-                          className="pointer-events-none absolute inset-x-0 bottom-0 h-px"
-                          style={{ background: `linear-gradient(to right, ${modeColor}70, ${modeColor}00)` }}
-                          animate={{ opacity: [0.35, 1, 0.35] }}
-                          transition={{ duration: MOTION_TEMPO.pulseMedium, repeat: Number.POSITIVE_INFINITY }}
-                        />
-                      ) : null}
-
-                      <span className="absolute right-[5px] top-0 h-px w-[5px]" style={{ backgroundColor: modeColor, opacity: active ? 0.8 : 0 }} />
-                      <span className="absolute right-0 top-0 h-[5px] w-px" style={{ backgroundColor: modeColor, opacity: active ? 0.8 : 0 }} />
-
-                      <div className="relative z-10 flex items-center gap-2">
-                        <span
-                          className="relative flex h-5 w-5 items-center justify-center rounded-md border"
-                          style={{ borderColor: `${modeColor}40`, backgroundColor: '#00000022' }}
-                        >
-                          {active ? (
-                            <motion.span
-                              layoutId="modeGlow"
-                              className="absolute inset-0 rounded-md"
-                              style={{ boxShadow: `0 0 16px ${modeColor}80` }}
-                            />
-                          ) : null}
-                          <Icon size={10} style={{ color: modeColor }} />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div
-                            className="truncate text-[11px] font-medium"
-                            style={{ color: active ? modeColor : theme.textSec, textShadow: active ? `0 0 12px ${modeColor}55` : 'none' }}
-                          >
-                            {mode.label}
-                          </div>
-                          <div className="truncate text-[8px]" style={{ color: theme.textVGhost }}>
-                            {mode.subtitle}
-                          </div>
-                        </div>
-                        {mode.badge ? (
-                          <span
-                            className="orbitron rounded-md border px-1 py-[1px] text-[6px] tracking-[0.16em]"
-                            style={{ borderColor: `${modeColor}25`, color: modeColor }}
-                          >
-                            {mode.badge}
-                          </span>
-                        ) : null}
-                        <span
-                          className="orbitron rounded-md border px-1 py-[1px] text-[6px] tracking-[0.16em]"
-                          style={{ borderColor: `${modeColor}25`, color: modeColor }}
-                        >
-                          {mode.lang}
-                        </span>
-                      </div>
-                    </motion.button>
-                  )
-                })}
-
-                <motion.button
-                  type="button"
-                  whileHover={{ x: 2 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={() => {
-                    setManagerTab('modes')
-                    setShowModePresetManager(true)
-                  }}
-                  className="flex w-full items-center gap-2 rounded-xl border border-dashed px-3 py-2"
-                  style={{ borderColor: '#ffffff0d', color: theme.textGhost }}
-                >
-                  <Plus size={10} />
-                  <span className="text-[8px]">Nuevo modo</span>
-                </motion.button>
-              </div>
-            </LayoutGroup>
-
-            <div className="h-px" style={{ backgroundColor: `${theme.primary}08` }} />
-
-            <div className="flex items-center justify-between gap-1 px-1">
-              <span className="flex items-center gap-1">
-                <Sparkles size={8} style={{ color: theme.textVGhost }} />
-                <span className="orbitron text-[7px] tracking-[0.22em]" style={{ color: theme.textVGhost }}>
-                  Response Preset
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setManagerTab('presets')
-                  setShowModePresetManager(true)
-                }}
-                className="text-[7px]"
-                style={{ color: theme.textMuted }}
-              >
-                Gestionar →
-              </button>
-            </div>
-
-            <AnimatePresence>
-              {presetPushStatus === 'pushing' ? (
-                <motion.div
-                  key="preset-pushing"
-                  initial={{ opacity: 0, y: -4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  className="mb-1.5 flex items-center gap-1.5 rounded-md border px-2 py-1"
-                  style={{ backgroundColor: `${theme.primary}08`, borderColor: `${theme.primary}18` }}
-                >
-                  <motion.span
-                    className="h-1 w-1 rounded-full"
-                    style={{ backgroundColor: theme.primary }}
-                    animate={{ opacity: [0.3, 1, 0.3] }}
-                    transition={{ repeat: Number.POSITIVE_INFINITY, duration: 0.7 }}
-                  />
-                  <span className="text-[8px]" style={{ color: theme.primary }}>
-                    Aplicando preset...
-                  </span>
-                </motion.div>
-              ) : null}
-
-              {presetPushStatus === 'pushed' ? (
-                <motion.div
-                  key="preset-pushed"
-                  initial={{ opacity: 0, y: -4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  className="mb-1.5 flex items-center gap-1.5 rounded-md border px-2 py-1"
-                  style={{ backgroundColor: `${theme.success}08`, borderColor: `${theme.success}18` }}
-                >
-                  <Check size={8} style={{ color: theme.success }} />
-                  <span className="text-[8px]" style={{ color: theme.success }}>
-                    Preset aplicado
-                  </span>
-                </motion.div>
-              ) : null}
-            </AnimatePresence>
-
-            <motion.button
-              type="button"
-              whileHover={{ x: 1 }}
-              onClick={() => {
-                setManagerTab('presets')
-                setShowModePresetManager(true)
-              }}
-              className="relative w-full overflow-hidden rounded-xl border px-3 py-2 text-left"
-              style={{
-                backgroundColor: `${theme.primary}0a`,
-                borderColor: `${theme.primary}22`,
-                clipPath: 'polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 0 100%)',
-              }}
-            >
-              <span className="absolute right-[5px] top-0 h-px w-[5px]" style={{ backgroundColor: theme.primary, opacity: 0.6 }} />
-              <span className="absolute right-0 top-0 h-[5px] w-px" style={{ backgroundColor: theme.primary, opacity: 0.6 }} />
-
-              <div className="mb-1 flex items-center justify-between gap-2">
-                <p className="truncate text-[9px]" style={{ color: theme.primary }}>
-                  {preset}
-                </p>
-                <span className="flex items-center gap-1">
-                  <motion.span
-                    className="h-1 w-1 rounded-full"
-                    style={{ backgroundColor: theme.success }}
-                    animate={{ opacity: [0.4, 1, 0.4] }}
-                    transition={{ repeat: Number.POSITIVE_INFINITY, duration: 1.8 }}
-                  />
-                  <span className="orbitron text-[6px] tracking-[0.16em]" style={{ color: theme.success }}>
-                    ACTIVO
-                  </span>
-                </span>
-              </div>
-
-              <p className="truncate text-[8px]" style={{ color: `${theme.primary}cc` }}>
-                {activePresetProfile.roleUser || 'Perfil activo'}
-              </p>
-
-              <p className="mt-1 line-clamp-2 text-[7px]" style={{ color: theme.textVGhost }}>
-                {activePresetInstruction || 'Sin instrucciones de preset.'}
-              </p>
-
-              <div className="mt-1.5 flex flex-wrap gap-1">
-                {activePresetTraits.length > 0
-                  ? activePresetTraits.map((trait) => (
-                      <span
-                        key={trait.key}
-                        className="rounded px-1.5 py-0.5 text-[6px]"
-                        style={{
-                          backgroundColor: `${theme.primary}0a`,
-                          color: theme.textMuted,
-                        }}
-                      >
-                        {trait.label}: {trait.value}
-                      </span>
-                    ))
-                  : (
-                    <span
-                      className="rounded px-1.5 py-0.5 text-[6px]"
-                      style={{
-                        backgroundColor: `${theme.primary}0a`,
-                        color: theme.textMuted,
-                      }}
-                    >
-                      balanced profile
-                    </span>
-                  )}
-              </div>
-            </motion.button>
-
-            <div className="h-px" style={{ backgroundColor: `${theme.primary}08` }} />
-
-            <motion.button
-              type="button"
-              whileHover={{ x: 2 }}
-              whileTap={{ scale: 0.97 }}
-              onClick={onSwitchToOverlay}
-              className="relative flex w-full items-center justify-between overflow-hidden rounded-xl border px-3 py-2"
-              style={{
-                clipPath: 'polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%)',
-                background: `linear-gradient(135deg, ${theme.primary}09, ${theme.primaryDeep}05)`,
-                borderColor: `${theme.primary}18`,
-              }}
-            >
-              <span className="absolute right-[6px] top-0 h-px w-[6px]" style={{ backgroundColor: theme.primary, opacity: 0.8 }} />
-              <span className="absolute right-0 top-0 h-[6px] w-px" style={{ backgroundColor: theme.primary, opacity: 0.8 }} />
-              <span className="flex items-center gap-2">
-                <Eye size={12} style={{ color: theme.primary }} />
-                <span className="text-[11px] font-medium" style={{ color: theme.primary, textShadow: `0 0 8px ${theme.primary}55` }}>
-                  Vista Overlay
-                </span>
-              </span>
-              <ChevronRight size={12} style={{ color: theme.primary }} />
-            </motion.button>
-
-            <div className="h-px" style={{ backgroundColor: `${theme.primary}08` }} />
-
-            <div className="flex items-center gap-1">
-              <Terminal size={8} style={{ color: theme.textVGhost }} />
-              <span className="orbitron text-[7px] tracking-[0.22em]" style={{ color: theme.textVGhost }}>
-                SYS METRICS
-              </span>
-            </div>
-
-            <div className="space-y-2">
-              <StatBar label="STT" value={stats.stt} max={8000} color={theme.secondary} />
-              <StatBar label="API" value={stats.api} max={8000} color={theme.success} />
-              <StatBar label="p95" value={Math.round(p95LatencyMs)} max={15000} color={theme.primary} />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div className="rounded-md border px-2 py-1.5" style={{ backgroundColor: `${theme.primary}07`, borderColor: `${theme.primary}16` }}>
-                <div className="flex items-center gap-1">
-                  <Database size={8} style={{ color: theme.primary }} />
-                  <span className="orbitron text-[6px]" style={{ color: theme.textVGhost }}>
-                    TOKENS
-                  </span>
-                </div>
-                <div className="mono text-[9px]" style={{ color: theme.primary }}>
-                  {stats.tokens}
-                </div>
-              </div>
-              <div className="rounded-md border px-2 py-1.5" style={{ backgroundColor: `${theme.secondary}07`, borderColor: `${theme.secondary}16` }}>
-                <div className="flex items-center gap-1">
-                  <Terminal size={8} style={{ color: theme.secondary }} />
-                  <span className="orbitron text-[6px]" style={{ color: theme.textVGhost }}>
-                    WORDS
-                  </span>
-                </div>
-                <div className="mono text-[9px]" style={{ color: theme.secondary }}>
-                  {stats.words}
-                </div>
-              </div>
-              <div className="rounded-md border px-2 py-1.5" style={{ backgroundColor: `${theme.success}07`, borderColor: `${theme.success}16` }}>
-                <div className="flex items-center gap-1">
-                  <MessageSquare size={8} style={{ color: theme.success }} />
-                  <span className="orbitron text-[6px]" style={{ color: theme.textVGhost }}>
-                    MSGS
-                  </span>
-                </div>
-                <div className="mono text-[9px]" style={{ color: theme.success }}>
-                  {messages.length}
-                </div>
-              </div>
-              <div className="rounded-md border px-2 py-1.5" style={{ backgroundColor: `${theme.danger}07`, borderColor: `${theme.danger}16` }}>
-                <div className="flex items-center gap-1">
-                  <Clock3 size={8} style={{ color: listening ? theme.danger : theme.textGhost }} />
-                  <span className="orbitron text-[6px]" style={{ color: theme.textVGhost }}>
-                    UPTIME
-                  </span>
-                </div>
-                <div className="mono text-[9px]" style={{ color: listening ? theme.danger : theme.textGhost }}>
-                  {formatElapsed(elapsed)}
-                </div>
-              </div>
-            </div>
-
-            <div className="h-px" style={{ backgroundColor: `${theme.primary}08` }} />
-
-            <div className="flex items-center gap-1">
-              <Download size={8} style={{ color: theme.textVGhost }} />
-              <span className="orbitron text-[7px] tracking-[0.22em]" style={{ color: theme.textVGhost }}>
-                EXPORT
-              </span>
-            </div>
-
-            <div className="flex gap-1">
-              {['JSON', 'CSV', 'TXT'].map((item) => (
-                <motion.button
-                  key={item}
-                  type="button"
-                  whileTap={{ scale: 0.93 }}
-                  onClick={() => exportConversation(item as 'JSON' | 'CSV' | 'TXT')}
-                  className="flex-1 rounded-md border py-1.5 text-[7px]"
-                  style={{ borderColor: '#ffffff0c', color: theme.textGhost, backgroundColor: '#ffffff05' }}
-                >
-                  {item}
-                </motion.button>
-              ))}
-            </div>
-
-            <div className="mt-auto border-t pt-3" style={{ borderColor: theme.borderDim }}>
-              <motion.button
-                type="button"
-                whileTap={{ scale: 0.97 }}
-                onClick={() => setShowSettings(true)}
-                className="flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-[11px]"
-                style={{ borderColor: '#ffffff12', backgroundColor: '#ffffff05', color: theme.textSec }}
-              >
-                <Settings size={12} />
-                Configuracion
-              </motion.button>
-            </div>
-          </div>
-        </aside>
-
-        <main className="relative flex min-w-0 flex-1 flex-col">
-          <section className="relative border-b px-4 py-2.5" style={{ borderColor: theme.borderDim }}>
-            <div
-              className="pointer-events-none absolute inset-0"
-              style={{ background: `radial-gradient(ellipse at 50% -30%, ${activeModeColor}09, transparent 60%)` }}
-            />
-
-            <div className="relative flex flex-wrap items-center gap-2.5">
-              {compactUi ? (
-                <button
-                  type="button"
-                  onClick={() => setSidebarOpen((prev) => !prev)}
-                  className="flex h-8 w-8 items-center justify-center rounded-xl border"
-                  style={{ borderColor: `${theme.primary}20`, color: theme.primary, backgroundColor: `${theme.primary}10` }}
-                >
-                  <Menu size={12} />
-                </button>
-              ) : null}
-
-              <div
-                className="relative flex items-center gap-2 overflow-hidden rounded-xl border px-3 py-1.5"
-                style={{
-                  clipPath: 'polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%)',
-                  borderColor: `${activeModeColor}35`,
-                  backgroundColor: `${activeModeColor}10`,
-                }}
-              >
-                <span className="absolute right-[6px] top-0 h-px w-[6px]" style={{ backgroundColor: activeModeColor, opacity: 0.8 }} />
-                <span className="absolute right-0 top-0 h-[6px] w-px" style={{ backgroundColor: activeModeColor, opacity: 0.8 }} />
-                <activeModeInfo.icon size={12} style={{ color: activeModeColor }} />
-                <span className="text-[11px] font-semibold" style={{ color: activeModeColor }}>
-                  {activeModeInfo.label}
-                </span>
-                <span className="orbitron rounded-md border px-1 py-[1px] text-[7px]" style={{ borderColor: `${activeModeColor}30`, color: activeModeColor }}>
-                  {activeModeInfo.lang}
-                </span>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setSysAudio((prev) => !prev)}
-                className="flex items-center gap-2 rounded-xl border px-3 py-1.5 text-[11px]"
-                aria-label="Alternar audio del sistema"
-                style={{
-                  borderColor: sysAudio ? `${theme.primary}22` : '#ffffff12',
-                  backgroundColor: sysAudio ? `${theme.primary}09` : '#ffffff05',
-                  color: sysAudio ? theme.primary : theme.textGhost,
-                }}
-              >
-                {sysAudio ? <Monitor size={12} /> : <MonitorOff size={12} />}
-                {!compactUi ? 'Sistema' : null}
-                <Toggle on={sysAudio} color={theme.primary} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setMicOn((prev) => !prev)}
-                className="flex items-center gap-2 rounded-xl border px-3 py-1.5 text-[11px]"
-                aria-label="Alternar microfono"
-                style={{
-                  borderColor: micOn ? `${theme.secondary}22` : '#ffffff12',
-                  backgroundColor: micOn ? `${theme.secondary}09` : '#ffffff05',
-                  color: micOn ? theme.secondary : theme.textGhost,
-                }}
-              >
-                {micOn ? <Mic size={12} /> : <MicOff size={12} />}
-                {!compactUi ? 'Mic' : null}
-                <Toggle on={micOn} color={theme.secondary} />
-              </button>
-
-              {!compactUi ? <Waveform active={listening} color={theme.primary} /> : null}
-
-              <AnimatePresence>
-                {listening ? (
-                  <motion.div
-                    key="rec-timer"
-                    initial={{ opacity: 0, scale: 0.8 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.8 }}
-                    className="flex items-center gap-2 rounded-xl border px-3 py-1.5"
-                    style={{ backgroundColor: `${theme.danger}0a`, borderColor: `${theme.danger}22` }}
-                  >
-                    <motion.span
-                      className="h-1.5 w-1.5 rounded-full"
-                      style={{ backgroundColor: theme.danger }}
-                      animate={{ opacity: [1, 0.15, 1] }}
-                      transition={{ duration: MOTION_TEMPO.blink, repeat: Number.POSITIVE_INFINITY }}
-                    />
-                    <span className="mono text-[9px]" style={{ color: theme.danger }}>
-                      {formatElapsed(elapsed)}
-                    </span>
-                  </motion.div>
-                ) : null}
-              </AnimatePresence>
-
-              <div className="ml-auto flex items-center gap-1.5">
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.97 }}
-                  onClick={startListening}
-                  className="relative overflow-hidden rounded-xl border px-4 py-2 text-[11px] font-semibold"
-                  style={{
-                    clipPath: !listening
-                      ? 'polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%)'
-                      : undefined,
-                    borderColor: listening ? `${theme.danger}44` : `${theme.primary}32`,
-                    background: listening
-                      ? `linear-gradient(135deg, ${theme.danger}16, ${theme.danger}0c)`
-                      : `linear-gradient(135deg, ${theme.primary}20, ${theme.primaryDeep}20)`,
-                    color: listening ? theme.danger : theme.textPrimary,
-                  }}
-                >
-                  {!listening ? (
-                    <motion.span
-                      className="pointer-events-none absolute inset-0"
-                      style={{ background: `linear-gradient(135deg, ${theme.primary}00, ${theme.primary}24, ${theme.primary}00)` }}
-                      animate={{ opacity: [0, 0.12, 0] }}
-                      transition={{ duration: MOTION_TEMPO.pulseMedium, repeat: Number.POSITIVE_INFINITY }}
-                    />
-                  ) : null}
-                  <span className="relative flex items-center gap-2">
-                    {listening ? <Square size={12} /> : <Play size={12} />}
-                    {listening ? 'Detener' : compactUi ? 'Escuchar' : 'Iniciar escucha'}
-                  </span>
-                </motion.button>
-
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.95 }}
-                  onClick={resetConversation}
-                  className="flex h-9 w-9 items-center justify-center rounded-xl border"
-                  style={{ borderColor: '#ffffff12', color: theme.textGhost, backgroundColor: '#ffffff05' }}
-                >
-                  <Trash2 size={12} />
-                </motion.button>
-
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.95 }}
-                  onClick={refreshStats}
-                  className="flex h-9 w-9 items-center justify-center rounded-xl border"
-                  style={{ borderColor: '#ffffff12', color: theme.textGhost, backgroundColor: '#ffffff05' }}
-                >
-                  <RefreshCw size={12} />
-                </motion.button>
-              </div>
-            </div>
-          </section>
-
-          <section className="relative min-h-0 flex-1 overflow-hidden">
-            <div className="absolute inset-0 aria-grid-28" />
-            <div
-              className="pointer-events-none absolute inset-0"
-              style={{ background: `radial-gradient(ellipse at 50% 100%, ${activeModeColor}05, transparent 55%)` }}
-            />
-            <div className="relative h-full">
-              <ConversationFeed
-                messages={messages}
-                thinking={thinking}
-                listening={listening}
-                speaking={speakingMessageId !== null}
-                amplitude={audioAmplitude}
-                operatorLabel={operatorLabel}
-                copiedId={copiedId}
-                speakingMessageId={speakingMessageId}
-                onCopy={onCopy}
-                onSpeak={(id, content) => void speakWithKivaVoice(content, id)}
-                onStopSpeak={() => stopKivaVoice()}
-                endRef={endRef}
-              />
-            </div>
-          </section>
-
-          <section className={`border-t ${compactUi ? 'p-2.5' : 'p-3'}`} style={{ borderColor: theme.borderDim }}>
+        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-30 flex justify-center px-4">
+          <div className="pointer-events-auto relative w-full max-w-2xl">
             <TacticalOmnibar
               value={inputText}
               onChange={setInputText}
-              onSubmit={sendManualMessage}
+              onSubmit={handleOmniSubmit}
               onKeyDown={onInputKeyDown}
               processing={thinking}
               listening={listening}
+              speaking={speakingMessageId !== null}
+              listeningSince={listeningSince}
               amplitude={audioAmplitude}
+              sysAudio={sysAudio}
+              micOn={micOn}
+              onToggleSystemAudio={() => setSysAudio((prev) => !prev)}
+              onToggleMic={handleOmnibarMicToggle}
+              onToggleListening={startListening}
+              onSetSource={(nextSysAudio, nextMicOn) => {
+                setSysAudio(nextSysAudio)
+                setMicOn(nextMicOn)
+              }}
+              onOpenPalette={() => setShowCommandPalette(true)}
               operatorLabel={operatorLabel}
               onOperatorChange={handleOperatorChange}
-              placeholder="Escribe una pregunta o directriz..."
+              focusLabel={omniLens.label}
+              focusAccent={omniLens.accent}
+              isAuto={focusId === 'auto'}
+              placeholder={FOCUS_PLACEHOLDER[focusId === 'auto' ? 'auto' : focusId] ?? 'Consulta al gemelo cognitivo…'}
             />
-          </section>
-        </main>
-      </div>
+          </div>
+        </div>
+      </main>
+
+      {booting ? (
+        <BootSequence
+          lines={[
+            { t: 'INIT', label: 'Cognitive core', ok: 'ONLINE' },
+            { t: 'MOUNT', label: 'HOCMA · memoria', ok: backendSessionId ? 'ACTIVE' : 'OFFLINE' },
+            { t: 'GATE', label: 'Aislamiento dual-tenant', ok: operatorLabel === 'owner' ? 'SEALED' : operatorLabel.toUpperCase() },
+            { t: 'VOICE', label: 'TTS / STT', ok: areSoundCuesEnabled() ? 'LOCAL' : 'MUTED' },
+            { t: 'GRAPH', label: 'Backend', ok: apiConnection === 'online' ? 'ONLINE' : apiConnection === 'connecting' ? '...' : 'OFFLINE' },
+          ]}
+          onDone={() => {
+            setBooting(false)
+            try {
+              window.sessionStorage.setItem('kiva-booted', '1')
+            } catch {
+              /* storage unavailable */
+            }
+          }}
+        />
+      ) : null}
+      {!booting && !welcomed ? (
+        <Welcome
+          onClose={() => {
+            setWelcomed(true)
+            try {
+              window.localStorage.setItem('kiva-welcomed', '1')
+            } catch {
+              /* storage unavailable */
+            }
+          }}
+        />
+      ) : null}
+      {welcomed && !booting && !coached ? (
+        <CoachMarks
+          onDone={() => {
+            setCoached(true)
+            try {
+              window.localStorage.setItem('kiva-coached', '1')
+            } catch {
+              /* storage unavailable */
+            }
+          }}
+        />
+      ) : null}
+      <AmbientMurmur
+        active={!booting && welcomed && !listening && !thinking && messages.length === 0 && ambientMurmursOn}
+        murmurs={composeMurmurs({
+          hasLastConversation: !!lastConversation,
+          lastConversationTitle: lastConversation?.title,
+          operatorLabel,
+          apiConnection,
+          backendSessionId,
+          proactiveCount: 0,
+        })}
+        onSeed={(text) => {
+          setInputText(text)
+          window.setTimeout(() => {
+            document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Directriz para KIVA"]')?.focus()
+          }, 0)
+        }}
+      />
+      {showLiveAssist ? (
+        <LiveAssist
+          listening={listening}
+          thinking={thinking}
+          lensAccent={omniLens.accent}
+          lensLabel={omniLens.label}
+          lensListen={omniLens.listen}
+          source={liveAssistSource}
+          heard={partialTranscript || liveAssistHeard}
+          notes={liveAssistNotes}
+          onUse={(text) => {
+            setInputText(text)
+            window.setTimeout(() => {
+              document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Directriz para KIVA"]')?.focus()
+            }, 0)
+          }}
+          onDismiss={stopListening}
+        />
+      ) : null}
+      <Toaster />
+      {fault ? (
+        <SystemAlert
+          fault={fault}
+          recovering={faultRecovering}
+          onRecover={recoverFault}
+          onDismiss={() => setFault(null)}
+        />
+      ) : null}
+      {thinking && !listening ? (
+        <ThinkingCue
+          reason={focusId === 'auto' ? CUE_REASON[lastEffectiveMode] ?? CUE_REASON.general : `aplico el lente «${activeModeInfo.label}» desde mi ADN`}
+          accent={activeFocusAccent}
+        />
+      ) : null}
+      {styleGuideOpen ? <StyleGuide onExit={() => setStyleGuideOpen(false)} /> : null}
+      <ProactiveLog
+        open={proactiveOpen}
+        onClose={() => setProactiveOpen(false)}
+        onSeed={(text) => {
+          setProactiveOpen(false)
+          setInputText(text)
+          window.setTimeout(() => {
+            document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Directriz para KIVA"]')?.focus()
+          }, 0)
+        }}
+      />
+      <SessionDrawer
+        open={sessionsOpen}
+        onClose={() => setSessionsOpen(false)}
+        client={apiClientRef.current}
+        sessionId={backendSessionId}
+        operatorLabel={operatorLabel}
+        activeConversationId={conversationId}
+        onOpenConversation={handleOpenConversation}
+        onNewSession={handleNewSession}
+      />
 
       <ModePresetManagerModal
         key={`${managerTab}-${showModePresetManager ? 'open' : 'closed'}`}
@@ -3544,6 +3241,16 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         presetInstructions={effectivePresetInstructions}
         presetProfiles={presetProfiles}
         activePresetId={preset}
+        activeModeId={activeMode}
+        isAuto={focusId === 'auto'}
+        onActivateAuto={() => {
+          selectFocus('auto')
+          setShowModePresetManager(false)
+        }}
+        onActivateMode={(modeId) => {
+          selectFocus(modeId as ModeId)
+          setShowModePresetManager(false)
+        }}
         onSelectPreset={applyPresetSelection}
         onClose={() => setShowModePresetManager(false)}
         onSaveMode={handleModeOverrideSave}
@@ -3556,7 +3263,24 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       <SettingsPanel
         open={showSettings}
         onClose={() => setShowSettings(false)}
+        onOpenMemory={() => setShowMemoryInspector(true)}
         onRuntimeSaved={handleRuntimeSaved}
+        statusText={apiStatusText}
+        onOperatorChange={handleOperatorChange}
+        operatorLabel={operatorLabel}
+      />
+
+      <MemoryInspectorModal
+        open={showMemoryInspector}
+        onClose={() => setShowMemoryInspector(false)}
+        operatorLabel={operatorLabel}
+      />
+
+      <CommandPalette
+        key={showCommandPalette ? 'command-open' : 'command-closed'}
+        open={showCommandPalette}
+        onClose={() => setShowCommandPalette(false)}
+        commands={commandPaletteCommands}
       />
     </div>
   )

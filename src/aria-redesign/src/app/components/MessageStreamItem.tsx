@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { Check, ChevronDown, Copy, Volume2, Square } from 'lucide-react'
-import { motion } from 'motion/react'
+import type { FocusId } from '../../lib/promptPolicy'
+import { FOCUS_REASON, LENS_META } from '../lensMeta'
+import { CodeBlock } from './CodeBlock'
 import { useTheme } from '../ThemeContext'
 
 export type ConversationMessageRole = 'audio' | 'ai'
@@ -10,6 +11,15 @@ export interface MemoryFootprint {
   l1Active?: boolean
   trustScore?: number | string
   references?: string[]
+  /** latencia real de la respuesta que aterrizó, en segundos */
+  latencySeconds?: number
+}
+
+/** Declaración de enfoque por turno — cómo KIVA abordó esta respuesta. */
+export interface TurnFocus {
+  modeId: Exclude<FocusId, 'auto'>
+  auto: boolean
+  shifted?: boolean
 }
 
 export interface StreamMessage {
@@ -18,16 +28,56 @@ export interface StreamMessage {
   content: string
   time: string
   footprint?: MemoryFootprint
+  focus?: TurnFocus
 }
 
-interface MessageStreamItemProps {
-  message: StreamMessage
-  operatorLabel: string
-  copied: boolean
-  speaking: boolean
-  onCopy: (id: number, content: string) => void
-  onSpeak: (id: number, content: string) => void
-  onStopSpeak: () => void
+/**
+ * Live micro-seal above each KIVA reply — the twin visibly declares how it
+ * approached this turn. In AUTO it reasons freely and self-selects the register;
+ * a shift announces itself. KIVA decides, the human doesn't drive a mode selector.
+ */
+function FocusSeal({ focus }: { focus: TurnFocus }) {
+  const mode = LENS_META[focus.modeId] ?? LENS_META.general
+  const free = focus.auto && focus.modeId === 'general'
+
+  // Free reasoning reads as titanium/sky; a specialized register wears its accent.
+  const color = free ? '#38bdf8' : mode.accent
+  const label = !focus.auto
+    ? `lente fija · ${mode.label}`
+    : free
+      ? 'razonando libre'
+      : focus.shifted
+        ? `reenfoqué · ${mode.label}`
+        : `foco · ${mode.label}`
+
+  // KIVA thinks out loud when it self-selects a register (AUTO) — most vividly
+  // the moment it re-focuses. A pinned lens is the human's choice, so no rationale.
+  const reason = focus.auto && (focus.shifted || free) ? FOCUS_REASON[focus.modeId] : null
+
+  return (
+    <div className="animate-seal mb-2.5">
+      <div className="flex items-center gap-2">
+        <span className="animate-spark" style={{ color }}>
+          {/* four-point spark — the moment KIVA commits to a register */}
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 3l1.7 6.3L20 11l-6.3 1.7L12 21l-1.7-8.3L4 11l6.3-1.7L12 3Z" />
+          </svg>
+        </span>
+        <span className="font-mono text-[10px] tracking-[0.22em] uppercase" style={{ color }}>
+          {label}
+        </span>
+        <span className="h-px flex-1 max-w-[64px]" style={{ background: `linear-gradient(90deg, ${color}55, transparent)` }} />
+      </div>
+      {reason && (
+        <div className="mt-1.5 flex items-start gap-2 pl-[4px]">
+          <span className="mt-[6px] h-2.5 w-px shrink-0" style={{ backgroundColor: color, opacity: 0.45 }} />
+          <span className="font-mono text-[10px] leading-relaxed tracking-[0.02em] text-ink-400 italic">
+            {reason}
+          </span>
+        </div>
+      )}
+    </div>
+  )
 }
 
 type MarkdownBlock =
@@ -80,31 +130,6 @@ const parseMarkdownBlocks = (content: string): MarkdownBlock[] => {
   return blocks
 }
 
-const copyText = async (value: string) => {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(value)
-      return true
-    }
-  } catch {
-    // El fallback cubre Electron y navegadores sin permiso de clipboard.
-  }
-
-  try {
-    const textarea = document.createElement('textarea')
-    textarea.value = value
-    textarea.style.position = 'fixed'
-    textarea.style.opacity = '0'
-    document.body.appendChild(textarea)
-    textarea.select()
-    const copied = document.execCommand('copy')
-    textarea.remove()
-    return copied
-  } catch {
-    return false
-  }
-}
-
 const renderInline = (value: string, primary: string) => {
   const segments = value.split(/(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g).filter(Boolean)
   return segments.map((segment, index) => {
@@ -114,7 +139,7 @@ const renderInline = (value: string, primary: string) => {
 
     if (segment.startsWith('`') && segment.endsWith('`')) {
       return (
-        <code key={`inline-code-${index}`} className="mono rounded px-1 py-0.5 text-[12px]" style={{ backgroundColor: `${primary}12`, color: primary }}>
+        <code key={`inline-code-${index}`} className="font-mono rounded px-1 py-0.5 text-[12px]" style={{ backgroundColor: `${primary}12`, color: primary }}>
           {segment.slice(1, -1)}
         </code>
       )
@@ -128,11 +153,6 @@ const renderInline = (value: string, primary: string) => {
   })
 }
 
-const operatorDisplayLabel = (operator: string) => {
-  if (operator === 'mateo') return 'family: Mateo'
-  return operator || 'owner'
-}
-
 const languageLabel = (language: string) => {
   const normalized = language.toLowerCase()
   if (normalized === 'typescript' || normalized === 'tsx') return 'TS'
@@ -144,155 +164,199 @@ const languageLabel = (language: string) => {
   return normalized ? normalized.toUpperCase() : 'TEXT'
 }
 
-function MarkdownContent({ content, primary }: { content: string; primary: string }) {
-  const [copiedCode, setCopiedCode] = useState<number | null>(null)
-  const blocks = parseMarkdownBlocks(content)
+/** Párrafos como el mock: líneas contiguas forman un párrafo, una línea vacía
+    lo separa — ritmo natural en vez de un <p> por salto de línea. */
+function TextSegments({ lines, primary }: { lines: string[]; primary: string }) {
+  const renderLine = (line: string, lineKey: string) => {
+    const heading = line.match(/^\s*(#{1,6})\s+(.+)$/)
+    const unordered = line.match(/^\s*[-*]\s+(.+)$/)
+    const ordered = line.match(/^\s*(\d+)\.\s+(.+)$/)
+    const quote = line.match(/^\s*>\s?(.*)$/)
 
-  const copyCode = async (index: number, value: string) => {
-    const copied = await copyText(value)
-    if (!copied) return
-    setCopiedCode(index)
-    window.setTimeout(() => setCopiedCode((current) => current === index ? null : current), 1100)
+    if (heading) {
+      return <h3 key={lineKey} className="font-semibold tracking-tight" style={{ color: primary }}>{renderInline(heading[2], primary)}</h3>
+    }
+    if (unordered) {
+      return <p key={lineKey} className="pl-4 text-[15.5px] leading-[1.72] tracking-[-0.006em] text-pretty text-ink-100 before:mr-2 before:text-sky-core before:content-['•']">{renderInline(unordered[1], primary)}</p>
+    }
+    if (ordered) {
+      return <p key={lineKey} className="pl-4 text-[15.5px] leading-[1.72] tracking-[-0.006em] text-pretty text-ink-100"><span className="font-mono mr-2 text-[11px]" style={{ color: primary }}>{ordered[1]}.</span>{renderInline(ordered[2], primary)}</p>
+    }
+    if (quote) {
+      return (
+        <blockquote key={lineKey} className="border-l-2 border-sky-core/40 pl-4 text-[15px] leading-[1.7] tracking-[-0.004em] text-pretty text-ink-400 italic">
+          {renderInline(quote[1], primary)}
+        </blockquote>
+      )
+    }
+    return <p key={lineKey} className="text-[15.5px] leading-[1.72] tracking-[-0.006em] text-pretty text-ink-100">{renderInline(line, primary)}</p>
   }
 
+  // Agrupa líneas contiguas sin estructura markdown en un solo párrafo.
+  const groups: Array<{ lines: string[]; plain: boolean }> = []
+  let current: string[] = []
+  let currentPlain = true
+  const flush = () => {
+    if (current.length > 0) groups.push({ lines: current, plain: currentPlain })
+    current = []
+    currentPlain = true
+  }
+  for (const line of lines) {
+    if (!line.trim()) {
+      flush()
+      continue
+    }
+    const structured = /^\s*(#{1,6}\s|[-*]\s|\d+\.\s|>\s?)/.test(line)
+    if (structured) {
+      flush()
+      groups.push({ lines: [line], plain: false })
+      continue
+    }
+    current.push(line)
+  }
+  flush()
+
+  return (
+    <>
+      {groups.map((group, groupIndex) =>
+        group.plain && group.lines.length > 1 ? (
+          <p key={`g-${groupIndex}`} className="text-[15.5px] leading-[1.72] tracking-[-0.006em] text-pretty text-ink-100">
+            {renderInline(group.lines.join(' '), primary)}
+          </p>
+        ) : (
+          group.lines.map((line, i) => renderLine(line, `g-${groupIndex}-${i}`))
+        ),
+      )}
+    </>
+  )
+}
+
+function Body({ content, primary }: { content: string; primary: string }) {
+  const blocks = parseMarkdownBlocks(content)
   return (
     <div className="space-y-3">
-      {blocks.map((block, blockIndex) => {
-        if (block.kind === 'code') {
-          const lines = block.value.split('\n')
-          return (
-            <div key={`code-block-${blockIndex}`} className="overflow-hidden rounded-md border" style={{ backgroundColor: '#0D0E12', borderColor: 'rgba(255,255,255,0.06)' }}>
-              <div className="flex items-center justify-between border-b px-3 py-1.5" style={{ borderColor: 'rgba(255,255,255,0.06)' }}>
-                <span className="mono text-[10px] font-semibold tracking-[0.16em]" style={{ color: primary }}>{languageLabel(block.language)}</span>
-                <button
-                  type="button"
-                  onClick={() => void copyCode(blockIndex, block.value)}
-                  className="flex items-center gap-1 rounded border px-1.5 py-1 mono text-[9px] tracking-[0.08em]"
-                  style={{ borderColor: `${primary}24`, color: copiedCode === blockIndex ? 'var(--aria-success)' : 'var(--aria-text-muted)' }}
-                  aria-label="Copiar bloque de código"
-                >
-                  {copiedCode === blockIndex ? <Check size={10} /> : <Copy size={10} />}
-                  {copiedCode === blockIndex ? 'COPIED' : 'COPY'}
-                </button>
-              </div>
-              <pre className="overflow-x-auto py-2 text-[12px] leading-5" style={{ color: '#D7E3F4' }}>
-                {lines.map((line, lineIndex) => (
-                  <code key={`line-${lineIndex}`} className="flex min-w-max px-3">
-                    <span className="mr-4 inline-block w-5 select-none text-right text-zinc-700" aria-hidden="true">{lineIndex + 1}</span>
-                    <span>{line || ' '}</span>
-                  </code>
-                ))}
-              </pre>
-            </div>
-          )
-        }
-
-        return (
-          <div key={`text-block-${blockIndex}`} className="space-y-2">
-            {block.lines.map((line, lineIndex) => {
-              if (!line.trim()) return <div key={`blank-${lineIndex}`} className="h-1" aria-hidden="true" />
-              const heading = line.match(/^\s*(#{1,6})\s+(.+)$/)
-              const unordered = line.match(/^\s*[-*]\s+(.+)$/)
-              const ordered = line.match(/^\s*(\d+)\.\s+(.+)$/)
-              const quote = line.match(/^\s*>\s?(.*)$/)
-
-              if (heading) {
-                return <h3 key={`heading-${lineIndex}`} className="font-semibold tracking-tight" style={{ color: primary }}>{renderInline(heading[2], primary)}</h3>
-              }
-              if (unordered) {
-                return <p key={`unordered-${lineIndex}`} className="pl-4 before:mr-2 before:text-sky-400 before:content-['•']">{renderInline(unordered[1], primary)}</p>
-              }
-              if (ordered) {
-                return <p key={`ordered-${lineIndex}`} className="pl-4"><span className="mono mr-2 text-[11px]" style={{ color: primary }}>{ordered[1]}.</span>{renderInline(ordered[2], primary)}</p>
-              }
-              if (quote) {
-                return <p key={`quote-${lineIndex}`} className="border-l pl-3 italic text-zinc-400" style={{ borderColor: `${primary}44` }}>{renderInline(quote[1], primary)}</p>
-              }
-              return <p key={`paragraph-${lineIndex}`}>{renderInline(line, primary)}</p>
-            })}
-          </div>
-        )
-      })}
+      {blocks.map((block, index) =>
+        block.kind === 'code' ? (
+          <CodeBlock key={`block-${index}`} lang={languageLabel(block.language)} value={block.value} />
+        ) : (
+          <TextSegments key={`block-${index}`} lines={block.lines} primary={primary} />
+        ),
+      )}
     </div>
   )
+}
+
+function CognitiveInspector({
+  l2Count,
+  l1Active,
+  trustScore,
+  references,
+  latencySeconds,
+}: {
+  l2Count?: number
+  l1Active?: boolean
+  trustScore?: number | string
+  references?: string[]
+  latencySeconds?: number
+}) {
+  const [open, setOpen] = useState(false)
+  const trust = typeof trustScore === 'number' ? trustScore.toFixed(1) : typeof trustScore === 'string' && trustScore ? trustScore : '—'
+  const latency = typeof latencySeconds === 'number' && Number.isFinite(latencySeconds) ? `${latencySeconds.toFixed(1)}s` : '—'
+
+  return (
+    <div className="mb-3">
+      <button
+        onClick={() => setOpen((v) => !v)}
+        className="group flex items-center gap-2 rounded-md border border-hairline bg-surface/60 px-2.5 py-1 font-mono text-[11px] tracking-[0.08em] backdrop-blur-xl transition-colors hover:border-hairline-strong"
+      >
+        <span
+          className="size-1.5 rounded-full bg-sky-core"
+          style={{ boxShadow: '0 0 6px var(--color-sky-core)' }}
+        />
+        <span className="text-sky-core">L2: {typeof l2Count === 'number' ? l2Count : 0}</span>
+        <span className="text-ink-600">·</span>
+        <span className="text-ink-400">Trust: {trust}</span>
+        <span className="text-ink-600">·</span>
+        <span className="text-ink-400">Latency: {latency}</span>
+        <span className="text-ink-600 transition-transform group-hover:text-ink-400">
+          {open ? '▾' : '▸'}
+        </span>
+      </button>
+      {open && (
+        <div className="animate-rise mt-1.5 ml-2 space-y-1 border-l border-hairline pl-3">
+          <div className="font-mono text-[11px] leading-relaxed">
+            <span className="text-emerald-ok">◇ task_context</span>
+            <span className="ml-2 text-ink-600">{l1Active === false ? 'L1 inactivo' : 'L1 activo'}</span>
+          </div>
+          {(references ?? []).map((reference) => (
+            <div key={reference} className="font-mono text-[11px] leading-relaxed">
+              <span className="text-emerald-ok">◇ referencia</span>
+              <span className="ml-2 text-ink-600">{reference}</span>
+            </div>
+          ))}
+          {(references ?? []).length === 0 ? (
+            <div className="font-mono text-[11px] leading-relaxed text-ink-600">sin referencias reportadas esta sesión</div>
+          ) : null}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const operatorDisplayLabel = (operator: string) => {
+  if (operator === 'mateo') return 'family: Mateo'
+  return operator || 'owner'
+}
+
+interface MessageStreamItemProps {
+  message: StreamMessage
+  operatorLabel: string
+  /** retardo de entrada para el stagger del primer pintado */
+  entranceDelay?: string
 }
 
 export default function MessageStreamItem({
   message,
   operatorLabel,
-  copied,
-  speaking,
-  onCopy,
-  onSpeak,
-  onStopSpeak,
+  entranceDelay = '0ms',
 }: MessageStreamItemProps) {
   const { theme } = useTheme()
   const isAi = message.role === 'ai'
-  const l2Label = typeof message.footprint?.l2Count === 'number' ? String(message.footprint.l2Count) : 'no reportado'
-  const l1Label = message.footprint?.l1Active === false ? 'inactivo' : 'activo'
-  const references = message.footprint?.references ?? []
   const displayOperator = operatorDisplayLabel(operatorLabel)
-  const trustLabel = message.footprint?.trustScore ?? displayOperator
 
   return (
-    <motion.article
-      layout
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -6 }}
-      className="group border-b py-6 last:border-b-0"
-      style={{ borderColor: 'rgba(255,255,255,0.04)' }}
+    <article
+      className="animate-rise border-b border-white/[0.04] py-6 last:border-b-0"
+      style={{ animationDelay: entranceDelay }}
     >
-      <div className="mb-3 flex items-center gap-2">
-        <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: isAi ? theme.primary : theme.secondary, boxShadow: `0 0 8px ${isAi ? theme.primary : theme.secondary}80` }} />
-        <span className="mono text-[10px] font-semibold tracking-[0.16em]" style={{ color: isAi ? theme.primary : theme.textMuted }}>
-          {isAi ? 'KIVA' : `[OPERATOR: ${displayOperator}]`}
-        </span>
-        <span className="mono ml-auto text-[10px]" style={{ color: theme.textGhost }}>{message.time}</span>
-      </div>
-
       {isAi ? (
-        <details className="group/footprint mb-3">
-          <summary className="flex cursor-pointer list-none items-center gap-2 text-[10px] outline-none" style={{ color: theme.textGhost }}>
-            <ChevronDown size={11} className="transition-transform group-open/footprint:rotate-180" />
-            <span>[● L2: {l2Label} · L1: {l1Label} · Trust: {trustLabel}]</span>
-          </summary>
-          <div className="mt-2 border-l pl-4 mono text-[11px] leading-5" style={{ borderColor: `${theme.primary}22`, color: theme.textGhost }}>
-            <div>contexto: {l2Label === 'no reportado' ? 'metadata no reportada por el proveedor' : 'contexto ensamblado'}</div>
-            <div>task_context: {l1Label}</div>
-            {references.length > 0 ? references.map((reference) => <div key={reference}>ref: {reference}</div>) : <div>refs: no reportadas</div>}
+        <div>
+          <div className="mb-2 flex items-center gap-2 font-mono text-[10.5px] tracking-[0.28em] text-sky-core/80 uppercase">
+            <span aria-hidden>◇</span> KIVA
+            <span className="h-px w-6 bg-gradient-to-r from-sky-core/40 to-transparent" />
           </div>
-        </details>
-      ) : null}
-
-      <div className={isAi ? 'text-[15px] leading-relaxed text-zinc-100' : 'text-[14px] leading-relaxed text-zinc-400'}>
-        {isAi ? <MarkdownContent content={message.content} primary={theme.primary} /> : <p className="whitespace-pre-wrap break-words">{message.content}</p>}
-      </div>
-
-      <div className="mt-4 flex min-h-5 items-center justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-        {isAi ? (
-          <button
-            type="button"
-            onClick={() => (speaking ? onStopSpeak() : onSpeak(message.id, message.content))}
-            className="flex h-6 items-center gap-1 rounded border px-2 mono text-[9px]"
-            style={{ borderColor: `${theme.primary}22`, color: speaking ? theme.warning : theme.textGhost }}
-            aria-label={speaking ? 'Detener voz' : 'Reproducir voz'}
-          >
-            {speaking ? <Square size={10} /> : <Volume2 size={10} />}
-            {speaking ? 'STOP' : 'VOICE'}
-          </button>
-        ) : null}
-        <button
-          type="button"
-          onClick={() => onCopy(message.id, message.content)}
-          className="flex h-6 items-center gap-1 rounded border px-2 mono text-[9px]"
-          style={{ borderColor: 'rgba(255,255,255,0.08)', color: copied ? theme.success : theme.textGhost }}
-          aria-label="Copiar mensaje"
-        >
-          {copied ? <Check size={10} /> : <Copy size={10} />}
-          {copied ? 'COPIED' : 'COPY'}
-        </button>
-      </div>
-    </motion.article>
+          {message.focus ? <FocusSeal focus={message.focus} /> : null}
+          {message.footprint ? (
+            <CognitiveInspector
+              l2Count={message.footprint.l2Count}
+              l1Active={message.footprint.l1Active}
+              trustScore={message.footprint.trustScore}
+              references={message.footprint.references}
+              latencySeconds={message.footprint.latencySeconds}
+            />
+          ) : null}
+          <Body content={message.content} primary={theme.primary} />
+        </div>
+      ) : (
+        <div>
+          <div className="mb-1.5 font-mono text-[10.5px] tracking-[0.18em] text-ink-600 uppercase">
+            ❯ [{displayOperator}]
+          </div>
+          <div className="text-[14.5px] leading-[1.65] tracking-[-0.004em] text-pretty text-ink-400">
+            <p className="whitespace-pre-wrap break-words">{message.content}</p>
+          </div>
+        </div>
+      )}
+    </article>
   )
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
-import { Eye, Layers, ZoomIn, ZoomOut } from 'lucide-react'
+
 import { AnimatePresence, motion } from 'motion/react'
 import { ThemeProvider, useTheme } from './ThemeContext'
 import MainWindow from './components/MainWindow'
@@ -17,6 +17,10 @@ const getInitialScaleIndex = () => {
 
   try {
     const raw = window.localStorage.getItem(ZOOM_STORAGE_KEY)
+    if (raw === null) {
+      return DEFAULT_SCALE_INDEX
+    }
+
     const parsed = Number(raw)
     if (!Number.isInteger(parsed)) {
       return DEFAULT_SCALE_INDEX
@@ -29,9 +33,6 @@ const getInitialScaleIndex = () => {
 }
 
 type ViewMode = 'panel' | 'overlay'
-
-const DESKTOP_BG =
-  'https://images.unsplash.com/photo-1498050108023-c5249f4df085?auto=format&fit=crop&w=1900&q=80'
 
 const getInitialViewMode = (): ViewMode => {
   if (typeof window === 'undefined') {
@@ -56,20 +57,7 @@ function AppChrome() {
   const isDesktopRuntime =
     typeof window !== 'undefined' &&
     (typeof window.ariaDesktop !== 'undefined' || isElectronHost)
-  const [compactChrome, setCompactChrome] = useState(() => {
-    if (typeof window === 'undefined') {
-      return false
-    }
 
-    return window.innerWidth < 980
-  })
-  const [ultraCompactChrome, setUltraCompactChrome] = useState(() => {
-    if (typeof window === 'undefined') {
-      return false
-    }
-
-    return window.innerWidth < 760
-  })
 
   const scale = SCALE_STEPS[scaleIdx]
   const scalePct = Math.round(scale * 100)
@@ -169,17 +157,6 @@ function AppChrome() {
     }
   }, [isDesktopRuntime, view])
 
-  useEffect(() => {
-    const onResize = () => {
-      const width = window.innerWidth
-      setCompactChrome(width < 980)
-      setUltraCompactChrome(width < 760)
-    }
-
-    onResize()
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
 
   useEffect(() => {
     if (typeof window === 'undefined') {
@@ -201,115 +178,6 @@ function AppChrome() {
           view === 'overlay' && isDesktopRuntime ? 'transparent' : theme.bgDeep,
       }}
     >
-      {view === 'panel' ? (
-        <header
-          className="relative z-30 flex items-center justify-between border-b px-3 py-1.5"
-          style={{ backgroundColor: theme.bgDeep, borderColor: theme.borderDim }}
-        >
-        <motion.span
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-px"
-          style={{ background: `linear-gradient(to right, transparent 5%, ${theme.primary}60 40%, ${theme.primary}60 60%, transparent 95%)` }}
-          animate={{ opacity: [0.35, 1, 0.35] }}
-          transition={{ duration: 4, repeat: Number.POSITIVE_INFINITY, ease: 'easeInOut' }}
-        />
-
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-0.5 rounded-lg p-1" style={{ backgroundColor: `${theme.primary}06` }}>
-            <button
-              type="button"
-              onClick={() => setView('panel')}
-              className={`flex items-center gap-1.5 rounded-md py-1.5 text-[10px] ${compactChrome ? 'px-2' : 'px-2.5'}`}
-              style={{
-                color: theme.primary,
-                backgroundColor: `${theme.primary}12`,
-                border: `1px solid ${theme.primary}26`,
-              }}
-            >
-              <Layers size={11} />
-              {!compactChrome ? 'Panel Principal' : null}
-            </button>
-
-            <button
-              type="button"
-              onClick={openOverlayView}
-              className={`flex items-center gap-1.5 rounded-md py-1.5 text-[10px] ${compactChrome ? 'px-2' : 'px-2.5'}`}
-              style={{
-                color: theme.textMuted,
-                backgroundColor: 'transparent',
-                border: '1px solid transparent',
-              }}
-            >
-              <Eye size={11} />
-              {!compactChrome ? 'Vista Overlay' : null}
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <motion.span
-              className="h-1 w-1 rounded-full"
-              style={{ backgroundColor: theme.primary }}
-              animate={{ opacity: [0.4, 1, 0.4] }}
-              transition={{ duration: 1.1, repeat: Number.POSITIVE_INFINITY }}
-            />
-            {!compactChrome ? (
-              <span className="orbitron text-[10px] tracking-[0.2em]" style={{ color: theme.textVGhost }}>
-                KIVA v2.1
-              </span>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {!compactChrome ? (
-            <span className="orbitron text-[8px] tracking-[0.2em]" style={{ color: theme.textVGhost }}>
-              ZOOM
-            </span>
-          ) : null}
-
-          <button
-            type="button"
-            onClick={onGlobalZoomOut}
-            disabled={scaleIdx === 0}
-            className="flex h-6 w-6 items-center justify-center rounded-md border"
-            style={{
-              borderColor: theme.borderDim,
-              color: scaleIdx === 0 ? theme.textVGhost : theme.textGhost,
-              backgroundColor: `${theme.primary}05`,
-            }}
-          >
-            <ZoomOut size={12} />
-          </button>
-
-          <button
-            type="button"
-            onClick={onGlobalZoomReset}
-            className={`mono flex items-center rounded-md border text-[10px] ${compactChrome ? 'h-7 px-1.5' : 'h-6 px-2'}`}
-            style={{
-              borderColor: scaleIdx === DEFAULT_SCALE_INDEX ? `${theme.primary}22` : theme.borderDim,
-              color: scaleIdx === DEFAULT_SCALE_INDEX ? `${theme.primary}bb` : theme.textGhost,
-              backgroundColor: scaleIdx === DEFAULT_SCALE_INDEX ? `${theme.primary}10` : `${theme.primary}04`,
-            }}
-          >
-            {ultraCompactChrome ? scalePct : `${scalePct}%`}
-          </button>
-
-          <button
-            type="button"
-            onClick={onGlobalZoomIn}
-            disabled={scaleIdx === SCALE_STEPS.length - 1}
-            className="flex h-6 w-6 items-center justify-center rounded-md border"
-            style={{
-              borderColor: theme.borderDim,
-              color: scaleIdx === SCALE_STEPS.length - 1 ? theme.textVGhost : theme.textGhost,
-              backgroundColor: `${theme.primary}05`,
-            }}
-          >
-            <ZoomIn size={12} />
-          </button>
-        </div>
-        </header>
-      ) : null}
-
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <div className="h-full" style={scaledStyle}>
           <AnimatePresence mode="wait" initial={false}>
@@ -334,7 +202,6 @@ function AppChrome() {
                 className="h-full"
               >
                 <OverlayPanel
-                  desktopBg={DESKTOP_BG}
                   transparentDesktop={isDesktopRuntime}
                   overlayScalePct={scalePct}
                   onOverlayZoomOut={onGlobalZoomOut}

@@ -1,7 +1,6 @@
-import { useEffect, useRef, type KeyboardEvent } from 'react'
-import { AudioLines, Command, LoaderCircle, Mic, Send, UserRound } from 'lucide-react'
-import { motion } from 'motion/react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useTheme } from '../ThemeContext'
+import ListenControl from './ListenControl'
 
 interface TacticalOmnibarProps {
   value: string
@@ -11,19 +10,38 @@ interface TacticalOmnibarProps {
   disabled?: boolean
   processing?: boolean
   listening?: boolean
+  speaking?: boolean
+  /** timestamp (ms) en que empezó la escucha — habilita el timer de sesión */
+  listeningSince?: number | null
   amplitude?: number
+  sysAudio?: boolean
+  micOn?: boolean
+  onToggleSystemAudio?: () => void
+  onToggleMic?: () => void
+  onToggleListening?: () => void
+  onSetSource?: (sysAudio: boolean, micOn: boolean) => void
+  onOpenPalette?: () => void
   operatorLabel?: string
   onOperatorChange?: (operator: string) => void
+  focusLabel?: string
+  focusAccent?: string
+  isAuto?: boolean
   placeholder?: string
 }
 
-const OPERATORS = [
-  { value: 'owner', label: 'owner' },
-  { value: 'mateo', label: 'family: Mateo' },
-  { value: 'stranger', label: 'stranger' },
-]
+const STATE_COLOR = {
+  idle: 'var(--color-sky-core)',
+  listening: 'var(--color-emerald-ok)',
+  thinking: 'var(--color-amber-tac)',
+  speaking: 'var(--color-sky-core)',
+} as const
 
-const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
+const fmtElapsed = (totalSeconds: number) => {
+  const m = Math.floor(totalSeconds / 60)
+  const r = totalSeconds % 60
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+}
+
 
 export default function TacticalOmnibar({
   value,
@@ -33,67 +51,109 @@ export default function TacticalOmnibar({
   disabled = false,
   processing = false,
   listening = false,
+  speaking = false,
+  listeningSince = null,
   amplitude = 0,
-  operatorLabel = 'owner',
-  onOperatorChange,
-  placeholder = 'Escribe una directriz para KIVA...',
+  sysAudio = false,
+  micOn = false,
+  onToggleSystemAudio,
+  onToggleMic,
+  onToggleListening,
+  onSetSource,
+  onOpenPalette,
+  focusLabel = 'Libre',
+  focusAccent,
+  isAuto = true,
+  placeholder = 'Consulta al gemelo cognitivo…',
 }: TacticalOmnibarProps) {
   const { theme } = useTheme()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
-  const level = clamp(amplitude, 0, 1)
-  const canSubmit = value.trim().length > 0 && !disabled && !processing
-  const operatorOptions = OPERATORS.some((operator) => operator.value === operatorLabel)
-    ? OPERATORS
-    : [...OPERATORS, { value: operatorLabel, label: operatorLabel }]
+  const busy = processing
+  // El scan superior se tiñe con el ESTADO del core (mock), no con el lente.
+  const stateColor = listening
+    ? STATE_COLOR.listening
+    : busy
+      ? STATE_COLOR.thinking
+      : speaking
+        ? STATE_COLOR.speaking
+        : STATE_COLOR.idle
+  const accent = focusAccent ?? theme.primary
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+  void amplitude
+
+  // Timer de sesión de escucha — tick local solo mientras escucha; el valor
+  // residual tras detener no se renderiza (el timer solo se pinta escuchando).
+  const [elapsedSeconds, setElapsedSeconds] = useState(0)
+  useEffect(() => {
+    if (!listening || !listeningSince) return
+    const tick = () => setElapsedSeconds(Math.max(0, Math.floor((Date.now() - listeningSince) / 1000)))
+    tick()
+    const id = window.setInterval(tick, 1000)
+    return () => window.clearInterval(id)
+  }, [listening, listeningSince])
 
   useEffect(() => {
     const handleGlobalShortcut = (event: globalThis.KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
-        textareaRef.current?.focus()
+        if (onOpenPalette) onOpenPalette()
+        else textareaRef.current?.focus()
       }
     }
-
     window.addEventListener('keydown', handleGlobalShortcut)
     return () => window.removeEventListener('keydown', handleGlobalShortcut)
-  }, [])
+  }, [onOpenPalette])
 
   useEffect(() => {
     const textarea = textareaRef.current
     if (!textarea) return
-    textarea.style.height = 'auto'
-    textarea.style.height = `${Math.min(136, Math.max(42, textarea.scrollHeight))}px`
+    textarea.style.height = '0px'
+    textarea.style.height = `${Math.min(160, Math.max(28, textarea.scrollHeight))}px`
   }, [value])
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (onKeyDown) {
-      onKeyDown(event)
-      return
+  // El autoresize corre en mount con la fuente de fallback; cuando terminan de
+  // cargar las webfonts el contenido puede quedar medio pixel más alto que la
+  // altura fijada y Chromium pinta el scrollbar clásico (con flechas ▲▼).
+  // Re-medir al estar listas las fuentes cierra esa carrera.
+  useEffect(() => {
+    let cancelled = false
+    void document.fonts?.ready.then(() => {
+      if (cancelled) return
+      const el = textareaRef.current
+      if (!el) return
+      el.style.height = '0px'
+      el.style.height = `${Math.min(160, Math.max(28, el.scrollHeight))}px`
+    })
+    return () => {
+      cancelled = true
     }
+  }, [])
 
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    onKeyDown?.(event)
+    if (event.defaultPrevented) return
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
-      if (canSubmit) onSubmit()
+      if (value.trim() && !disabled && !busy) onSubmit()
     }
   }
 
+
   return (
-    <div
-      className="mx-auto w-full max-w-3xl rounded-xl border px-3 py-2 shadow-2xl"
-      style={{
-        backgroundColor: 'rgba(9, 10, 12, 0.82)',
-        borderColor: 'rgba(255,255,255,0.08)',
-        boxShadow: `0 18px 50px rgba(0,0,0,0.32), 0 0 28px ${theme.primary}0d`,
-        backdropFilter: 'blur(24px) saturate(1.25)',
-      }}
-    >
-      <div className="flex items-start gap-2">
+    <div className="relative mx-auto w-full max-w-2xl overflow-hidden rounded-2xl border border-hairline bg-surface/80 shadow-e3 backdrop-blur-2xl transition-all duration-300 focus-within:border-sky-core/35 focus-within:shadow-[0_0_0_1px_rgba(56,189,248,0.22),var(--shadow-e3)]">
+      <span
+        className="pointer-events-none absolute inset-x-0 top-0 h-px"
+        style={{ background: `linear-gradient(90deg, transparent, ${stateColor}, transparent)`, width: '22%', animation: 'omni-scan 6s ease-in-out infinite', opacity: 0.7 }}
+      />
+      <div className="flex items-end gap-3 px-3 py-2.5">
         <div
-          className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border"
-          style={{ borderColor: `${theme.primary}2e`, backgroundColor: `${theme.primary}0d`, color: theme.primary }}
-          aria-hidden="true"
+          className="hidden shrink-0 items-center gap-1.5 self-center rounded-lg border px-2 py-1 sm:flex"
+          style={{ borderColor: `color-mix(in srgb, ${accent} 30%, transparent)` }}
+          title={isAuto ? `Enfoque adaptativo · ${focusLabel}` : `Lente fijado · ${focusLabel}`}
         >
-          {listening ? <AudioLines size={14} /> : <Command size={14} />}
+          <span className="size-1.5 rounded-full" style={{ backgroundColor: accent, boxShadow: `0 0 6px ${accent}` }} />
+          {isAuto ? <span className="font-mono text-[9px] tracking-[0.16em] text-ink-600">AUTO</span> : null}
+          <span className="font-mono text-[10px] tracking-[0.15em]" style={{ color: accent }}>{focusLabel}</span>
         </div>
 
         <textarea
@@ -102,82 +162,66 @@ export default function TacticalOmnibar({
           value={value}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={handleKeyDown}
-          disabled={disabled || processing}
+          placeholder={placeholder}
+          disabled={disabled}
           spellCheck={false}
           autoCorrect="off"
-          className="min-h-[42px] flex-1 resize-none overflow-y-auto border-0 bg-transparent py-1.5 text-[13px] leading-6 outline-none placeholder:text-zinc-600 focus:border-0 focus:outline-none focus:ring-0"
-          style={{ color: theme.textPrimary, caretColor: theme.primary }}
-          placeholder={placeholder}
+          className="max-h-40 min-h-[28px] flex-1 resize-none self-center bg-transparent py-1 text-[15px] leading-relaxed text-ink-100 placeholder:text-ink-600 focus:outline-none"
+          style={{ color: theme.textPrimary }}
           aria-label="Directriz para KIVA"
         />
 
-        <motion.button
-          type="button"
-          whileTap={{ scale: 0.94 }}
-          onClick={onSubmit}
-          disabled={!canSubmit}
-          className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-opacity disabled:cursor-not-allowed disabled:opacity-35"
-          style={{
-            borderColor: canSubmit ? `${theme.primary}55` : 'rgba(255,255,255,0.07)',
-            backgroundColor: canSubmit ? `${theme.primary}18` : 'rgba(255,255,255,0.03)',
-            color: canSubmit ? theme.primary : theme.textGhost,
-          }}
-          aria-label={processing ? 'Procesando mensaje' : 'Enviar mensaje'}
-        >
-          {processing ? <LoaderCircle size={14} className="animate-spin" /> : <Send size={14} />}
-        </motion.button>
-      </div>
-
-      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t pt-2" style={{ borderColor: 'rgba(255,255,255,0.05)' }}>
-        <label className="flex items-center gap-1.5" style={{ color: theme.textMuted }}>
-          <UserRound size={11} style={{ color: theme.primary }} />
-          <span className="mono text-[10px] uppercase tracking-[0.08em]">operator</span>
-          <select
-            value={operatorLabel}
-            onChange={(event) => onOperatorChange?.(event.target.value)}
-            className="mono max-w-[130px] bg-transparent text-[10px] outline-none"
-            style={{ color: theme.textSec }}
-            aria-label="Operador activo"
-          >
-            {operatorOptions.map((operator) => (
-              <option key={operator.value} value={operator.value} style={{ backgroundColor: theme.bgDeep, color: theme.textPrimary }}>
-                {operator.label}
-              </option>
-            ))}
-          </select>
-        </label>
-
+        {/* timer de sesión / hint de paleta */}
         {listening ? (
-          <span className="flex items-center gap-1.5" style={{ color: theme.success }} aria-label="Amplitud del micrófono">
-            <Mic size={11} />
-            <span className="flex h-3 items-end gap-[2px]" aria-hidden="true">
-              {Array.from({ length: 12 }, (_, index) => {
-                const wave = 0.25 + Math.abs(Math.sin(index * 1.7 + level * 8)) * 0.75
-                const height = Math.max(2, Math.round(3 + wave * (4 + level * 8)))
-                return (
-                  <motion.span
-                    key={`meter-${index}`}
-                    className="w-[2px] rounded-full"
-                    style={{ height, backgroundColor: theme.success }}
-                    animate={{ opacity: [0.35, 1, 0.35] }}
-                    transition={{ duration: 0.55 + index * 0.03, repeat: Number.POSITIVE_INFINITY, delay: index * 0.025 }}
-                  />
-                )
-              })}
-            </span>
-            <span className="mono text-[9px]">LISTENING</span>
+          <span className="shrink-0 self-center font-mono text-[11px] tracking-widest text-emerald-ok tabular-nums">
+            {fmtElapsed(elapsedSeconds)}
           </span>
         ) : (
-          <span className="mono text-[9px]" style={{ color: theme.textGhost }}>
-            ENTER enviar · SHIFT+ENTER nueva línea
-          </span>
+          !value && onOpenPalette ? (
+            <button
+              type="button"
+              onClick={onOpenPalette}
+              title="Paleta de comandos"
+              aria-label="Abrir paleta de comandos"
+              className="hidden shrink-0 self-center rounded border border-hairline px-1.5 py-0.5 font-mono text-[10px] tracking-widest text-ink-600 transition-colors hover:border-sky-core/35 hover:text-sky-core sm:block"
+            >
+              {isMac ? '⌘K' : 'Ctrl+K'}
+            </button>
+          ) : null
         )}
 
-        <span className="ml-auto hidden items-center gap-1 sm:flex" style={{ color: theme.textGhost }}>
-          <Command size={10} />
-          <span className="mono text-[9px]">K</span>
-          <span className="text-[9px]">enfocar</span>
-        </span>
+        <ListenControl
+          listening={listening}
+          onToggle={() => onToggleListening?.()}
+          sys={sysAudio}
+          mic={micOn}
+          onSetSource={onSetSource ?? ((nextSysAudio, nextMicOn) => {
+            if (nextSysAudio !== sysAudio) onToggleSystemAudio?.()
+            if (nextMicOn !== micOn) onToggleMic?.()
+          })}
+          variant="compact"
+        />
+
+        {/* send / stop — mientras piensa, el botón es STOP (ámbar) y funciona */}
+        <button
+          type="button"
+          onClick={onSubmit}
+          disabled={!value.trim() && !busy}
+          className="flex size-8 shrink-0 items-center justify-center self-center rounded-lg text-obsidian transition-all duration-200 hover:brightness-110 active:scale-95 focus-visible:ring-2 focus-visible:ring-sky-core/50 focus-visible:outline-none disabled:opacity-30 disabled:hover:brightness-100"
+          style={{
+            backgroundColor: busy ? 'var(--color-amber-tac)' : 'var(--color-sky-core)',
+            boxShadow: value.trim() || busy ? `0 0 14px ${busy ? 'rgba(245,158,11,0.45)' : 'rgba(56,189,248,0.45)'}` : 'none',
+          }}
+          aria-label={busy ? 'Stop' : 'Send'}
+        >
+          {busy ? (
+            <span className="size-2.5 rounded-[2px] bg-obsidian" />
+          ) : (
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M5 12h14M13 6l6 6-6 6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          )}
+        </button>
       </div>
     </div>
   )
