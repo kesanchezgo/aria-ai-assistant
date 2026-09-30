@@ -74,6 +74,9 @@ docs/perfil/
 # Voz biometrica de Kiva (nunca commitear)
 voz_kiva/
 
+# Node dependencies
+node_modules/
+
 # Python
 __pycache__/
 *.pyc
@@ -82,3 +85,6 @@ __pycache__/
 .venv-voice/
 .venv/
 venv/
+
+# Artefactos de verificación visual (pipeline local)
+.visual-compare/

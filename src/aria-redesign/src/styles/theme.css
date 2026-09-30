@@ -1,28 +1,76 @@
 @import 'tailwindcss';
 
+/* Visual vocabulary shared with the reference console. The renderer keeps its
+   live ARIA/HOCMA theme tokens, while the mock components can be reused without
+   bringing over mock state or data. */
+@theme {
+  --font-sans: 'Geist', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --color-obsidian: var(--aria-bg-deep);
+  --color-surface: var(--aria-bg-card);
+  --color-surface-deep: var(--aria-surface-deep);
+  --color-hairline: var(--aria-border-dim);
+  --color-hairline-strong: var(--aria-border);
+  --color-sky-core: var(--aria-primary);
+  --color-amber-tac: var(--aria-warning);
+  --color-emerald-ok: var(--aria-success);
+  --color-rose-warn: var(--aria-danger);
+  --color-violet-mind: var(--aria-secondary);
+  --color-pink-link: var(--aria-secondary-dim);
+  /* Rampa de tinta de 8 pasos reales (mock): 100 la más clara → 800 la más tenue. */
+  --color-ink-100: var(--aria-text-primary);
+  --color-ink-200: var(--aria-text-sec-hi);
+  --color-ink-300: var(--aria-text-sec);
+  --color-ink-400: var(--aria-text-muted-hi);
+  --color-ink-500: var(--aria-text-muted);
+  --color-ink-600: var(--aria-text-ghost);
+  --color-ink-700: var(--aria-text-vghost);
+  --color-ink-800: var(--aria-text-vghost-lo);
+  /* Escala de elevación con canto superior iluminado (inset highlight): el
+     cristal oscuro se lee como superficie que atrapa la luz. */
+  --shadow-e1: 0 1px 2px rgba(0, 0, 0, 0.5), 0 4px 10px -4px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --shadow-e2: 0 2px 6px -1px rgba(0, 0, 0, 0.5), 0 18px 50px -14px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --shadow-e3: 0 6px 18px -4px rgba(0, 0, 0, 0.55), 0 28px 70px -18px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.055), inset 0 26px 42px -30px rgba(255, 255, 255, 0.06);
+  --shadow-e4: 0 10px 30px -6px rgba(0, 0, 0, 0.6), 0 50px 120px -24px rgba(0, 0, 0, 0.92), inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 32px 52px -34px rgba(255, 255, 255, 0.075);
+}
+
+/* Tema claro: sombras frías de baja alpha + canto blanco para que el cristal
+   blanco también se lea levantado. Los demás tokens claros llegan inline desde
+   ThemeContext (tema porcelain). */
+[data-theme='light'] {
+  --shadow-e1: 0 1px 2px rgba(9, 12, 20, 0.05), 0 4px 10px -4px rgba(9, 12, 20, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  --shadow-e2: 0 2px 6px -1px rgba(9, 12, 20, 0.06), 0 18px 44px -16px rgba(9, 12, 20, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --shadow-e3: 0 6px 18px -4px rgba(9, 12, 20, 0.08), 0 28px 64px -20px rgba(9, 12, 20, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 26px 42px -32px rgba(255, 255, 255, 0.6);
+  --shadow-e4: 0 10px 30px -8px rgba(9, 12, 20, 0.1), 0 50px 110px -28px rgba(9, 12, 20, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 32px 52px -36px rgba(255, 255, 255, 0.7);
+}
+
 :root {
   --aria-bg: #08090A;
   --aria-bg-deep: #08090A;
+  --aria-surface-deep: #0b0d11;
   --aria-bg-card: #0F1115;
   --aria-bg-hover: rgba(255, 255, 255, 0.04);
-  --aria-border: rgba(255, 255, 255, 0.08);
+  --aria-border: rgba(255, 255, 255, 0.1);
   --aria-border-dim: rgba(255, 255, 255, 0.06);
   --aria-border-hov: rgba(56, 189, 248, 0.35);
   --aria-primary: #38BDF8;
   --aria-primary-dim: #0EA5E9;
   --aria-primary-deep: #0369A1;
   --aria-primary-glow: rgba(56, 189, 248, 0.30);
-  --aria-secondary: #94A3B8;
-  --aria-secondary-dim: #64748B;
-  --aria-success: #34D399;
+  --aria-secondary: #a78bfa;
+  --aria-secondary-dim: #f472b6;
+  --aria-success: #10b981;
   --aria-warning: #F59E0B;
   --aria-danger: #F87171;
-  --aria-text-primary: #F8FAFC;
-  --aria-text-sec: #CBD5E1;
-  --aria-text-audio: #A5B4FC;
-  --aria-text-muted: #94A3B8;
-  --aria-text-ghost: #64748B;
-  --aria-text-vghost: #475569;
+  --aria-text-primary: #f4f4f5;
+  --aria-text-sec-hi: #dcdce1;
+  --aria-text-sec: #c6c6cd;
+  --aria-text-audio: #a78bfa;
+  --aria-text-muted-hi: #b4b4bd;
+  --aria-text-muted: #9d9da7;
+  --aria-text-ghost: #8b8b95;
+  --aria-text-vghost: #6a6a73;
+  --aria-text-vghost-lo: #4a4a52;
   --aria-scanline: rgba(56, 189, 248, 0.006);
   --aria-gridline: rgba(255, 255, 255, 0.035);
 }
@@ -40,7 +88,7 @@ body,
   overflow: hidden;
   background: var(--aria-bg);
   color: var(--aria-text-primary);
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-family: 'Geist', ui-sans-serif, system-ui, sans-serif;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -64,13 +112,9 @@ button:disabled {
   cursor: not-allowed;
 }
 
-button:not(:disabled):hover {
-  filter: brightness(1.06);
-}
-
-button:not(:disabled):active {
-  filter: brightness(0.97);
-}
+/* Sin filtro global de hover: los scrims/backdrops son <button> a pantalla
+   completa y un brightness(1.06) sobre ellos vela todo el frame (y hace
+   flakes las capturas). Cada control define su propio feedback de hover. */
 
 input,
 textarea,
@@ -98,10 +142,12 @@ select option {
 }
 [data-theme-light='true'] select option {
   background-color: #ffffff;
-  color: #0f172a;
+  color: #0b0d11;
 }
 
-:where(button, input, textarea, select):focus-visible {
+/* Text inputs/areas keep their own focus styling (border shift like the mock);
+   the ring stays on controls that have no visible focus of their own. */
+:where(button, select):focus-visible {
   outline: none;
   box-shadow:
     0 0 0 1px var(--aria-bg-deep),
@@ -109,113 +155,566 @@ select option {
     0 0 14px var(--aria-primary-glow);
 }
 
+/* Alto contraste: contorno sólido siempre visible para teclado, en lugar del
+   halo suave. */
+[data-contrast='high'] :where(button, select):focus-visible {
+  box-shadow: none;
+  outline: 2px solid var(--aria-primary);
+  outline-offset: 2px;
+}
+
 textarea {
   resize: none;
 }
 
-.orbitron {
-  font-family: 'Orbitron', ui-sans-serif, sans-serif;
-}
-
-.mono {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-variant-numeric: tabular-nums;
-}
-
-.aria-scrollbar-none {
-  scrollbar-width: none;
-}
-
-.aria-scrollbar-none::-webkit-scrollbar {
-  width: 0;
-  height: 0;
-}
-
-.aria-soft-scrollbar {
+/* Scrollbars del mock: ocultos hasta hover, 6px, thumb neutro. */
+* {
   scrollbar-width: thin;
-  scrollbar-color: var(--aria-primary-dim) rgba(0, 0, 0, 0.04);
+  scrollbar-color: transparent transparent;
 }
-
-.aria-soft-scrollbar::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+*:hover::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.08);
 }
-
-.aria-soft-scrollbar::-webkit-scrollbar-track {
-  background: linear-gradient(180deg, transparent, #0000000f, transparent);
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
 }
-
-.aria-soft-scrollbar::-webkit-scrollbar-thumb {
+::-webkit-scrollbar-thumb {
+  background: transparent;
   border-radius: 999px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
-  background: linear-gradient(180deg, var(--aria-primary-dim), var(--aria-secondary-dim));
 }
-
-.aria-soft-scrollbar::-webkit-scrollbar-button {
-  width: 0;
-  height: 0;
-  display: none;
-}
-
-.aria-soft-scrollbar::-webkit-scrollbar-corner {
+::-webkit-scrollbar-track {
   background: transparent;
 }
 
-.aria-scanlines {
-  background: repeating-linear-gradient(
-    0deg,
-    transparent 0,
-    transparent 2px,
-    var(--aria-scanline) 2px,
-    var(--aria-scanline) 4px
-  );
-}
-
-.aria-grid-28 {
-  background-image:
-    linear-gradient(var(--aria-gridline) 1px, transparent 1px),
-    linear-gradient(90deg, var(--aria-gridline) 1px, transparent 1px);
-  background-size: 28px 28px;
-}
-
-.aria-ambient-gradient {
+/* Ambient ground from the reference console. Bitone field (sky above, violet
+   memory below) plus a soft vignette; the whole app sits inside this instrument
+   field instead of a flat background. */
+.app-ground {
   background:
-    radial-gradient(120% 80% at -10% -20%, var(--aria-gridline), transparent 65%),
-    radial-gradient(100% 75% at 110% 120%, var(--aria-gridline), transparent 70%),
-    linear-gradient(180deg, #ffffff03 0%, #0000001c 100%);
+    radial-gradient(120% 70% at 50% -12%, color-mix(in srgb, var(--color-sky-core) 7%, transparent), transparent 55%),
+    radial-gradient(95% 60% at 50% 118%, color-mix(in srgb, var(--color-violet-mind) 5%, transparent), transparent 60%);
 }
 
-.aria-vignette {
-  box-shadow: inset 0 0 180px #00000066;
+.app-ground::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(130% 110% at 50% 45%, transparent 55%, rgba(0, 0, 0, 0.42));
 }
 
-@keyframes aria-ticker-scroll {
+[data-theme='light'] .app-ground::after {
+  background: radial-gradient(130% 110% at 50% 45%, transparent 62%, rgba(9, 12, 20, 0.06));
+}
+
+@keyframes settle-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-settle {
+  animation: settle-in 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-scrim {
+  animation: scrim-in 0.3s ease both;
+}
+
+@keyframes sweep {
+  from {
+    transform: scaleX(0);
+    opacity: 0;
+  }
+  to {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+.animate-rise {
+  animation: rise-in 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes omni-scan {
   0% {
+    transform: translateX(-30%);
+    opacity: 0;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(430%);
+    opacity: 0;
+  }
+}
+
+/* Keyframes shared with the reference mock. The app components already use these
+   animation names; without registering them here, the avatar/HUD kinetics are
+   silently static. */
+@property --kiva-c {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #38bdf8;
+}
+
+@keyframes core-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.015);
+  }
+}
+
+@keyframes orbit-cw {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes orbit-ccw {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+@keyframes eq-bounce {
+  0%,
+  100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.035);
+  }
+}
+
+@keyframes listen-ripple {
+  0% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+  35% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+}
+
+@keyframes voice-wave {
+  0% {
+    transform: scale(0.55);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(2.3);
+    opacity: 0;
+  }
+}
+
+@keyframes think-wobble {
+  0%,
+  100% {
+    transform: rotate(-3deg);
+  }
+  50% {
+    transform: rotate(3deg);
+  }
+}
+
+
+@keyframes murmur-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+@keyframes boot-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes boot-ignite {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+    filter: blur(8px);
+  }
+  60% {
+    opacity: 1;
+    filter: blur(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes boot-ring {
+  0% {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+  40% {
+    opacity: 0.8;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.6);
+  }
+}
+
+@keyframes boot-line {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+    filter: blur(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+    filter: blur(0);
+  }
+}
+
+
+@keyframes cue-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes cue-sheen {
+  0% {
+    transform: translateX(-120%);
+  }
+  60%,
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+@keyframes cue-dot {
+  0%,
+  80%,
+  100% {
+    opacity: 0.2;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-1.5px);
+  }
+}
+
+@keyframes beam-flow {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+@keyframes slide-in-right {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes seal-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+    filter: blur(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+.animate-seal {
+  animation: seal-reveal 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes seal-spark {
+  0% {
+    opacity: 0;
+    transform: rotate(-90deg) scale(0.4);
+  }
+  55% {
+    opacity: 1;
+    transform: rotate(8deg) scale(1.18);
+  }
+  100% {
+    opacity: 1;
+    transform: rotate(0deg) scale(1);
+  }
+}
+
+.animate-slide-in-right {
+  animation: slide-in-right 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-cue {
+  animation: cue-in 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-spark {
+  animation: seal-spark 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  transform-origin: center;
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes hud-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-3.5px);
+  }
+}
+
+@keyframes halo-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.7;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes caption-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+    filter: blur(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+@keyframes reticle-breathe {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+@keyframes twinkle {
+  0%,
+  100% {
+    opacity: 0.12;
+    transform: scale(0.7);
+  }
+  50% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+}
+
+@keyframes ring-glint {
+  0% {
+    stroke-dashoffset: 240;
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.9;
+  }
+  70% {
+    opacity: 0.9;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes holo-scan {
+  0% {
+    transform: translateY(-27px);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.85;
+  }
+  88% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translateY(27px);
+    opacity: 0;
+  }
+}
+
+@keyframes holo-flicker {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  48% {
+    opacity: 0.9;
+  }
+  50% {
+    opacity: 0.8;
+  }
+  52% {
+    opacity: 0.94;
+  }
+  90% {
+    opacity: 0.87;
+  }
+}
+
+@keyframes ambient-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.5;
+  }
+  100% {
+    transform: scale(2.9);
+    opacity: 0;
+  }
+}
+
+@keyframes ring-flow {
+  to {
+    stroke-dashoffset: -64;
+  }
+}
+
+@keyframes globe-spin {
+  0% {
+    transform: scaleX(1);
+  }
+  50% {
+    transform: scaleX(-1);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes holo-glitch {
+  0%,
+  46%,
+  51%,
+  81%,
+  85%,
+  100% {
     transform: translateX(0);
   }
-
-  100% {
-    transform: translateX(-50%);
+  47% {
+    transform: translateX(-2px);
   }
-}
-
-.aria-ticker-track {
-  display: inline-flex;
-  min-width: max-content;
-  animation-name: aria-ticker-scroll;
-  animation-timing-function: linear;
-  animation-iteration-count: infinite;
-  animation-duration: var(--ticker-duration, 48s);
+  49% {
+    transform: translateX(2.5px);
+  }
+  50% {
+    transform: translateX(-1px);
+  }
+  83% {
+    transform: translateX(1.8px);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
+    animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0ms !important;
-    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
   }
+}
+
+::selection {
+  background: rgba(56, 189, 248, 0.25);
+  color: #fff;
+}
+
+/* Selección en claro: tinta oscura sobre lavado sky suave. */
+[data-theme='light'] ::selection {
+  background: rgba(3, 105, 161, 0.2);
+  color: #0b0d11;
 }
