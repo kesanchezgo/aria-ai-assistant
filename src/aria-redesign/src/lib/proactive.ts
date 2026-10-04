@@ -12,14 +12,7 @@ import { useSyncExternalStore } from 'react'
 export type Murmur = { id: string; text: string; seed?: string }
 
 /** The pool KIVA draws from when the console sits idle. */
-export const MURMURS: Murmur[] = [
-  { id: 'threads', text: 'Tienes 3 hilos sin cerrar de esta semana. ¿Te preparo un resumen?', seed: 'Resume los hilos que dejé abiertos esta semana.' },
-  { id: 'decision', text: 'Detecté una decisión sin sellar en el grafo causal.', seed: '¿Qué decisión quedó sin sellar y por qué importa?' },
-  { id: 'interview', text: 'Podría repasar contigo la entrevista antes de que llegue.', seed: 'Prepárame para la entrevista: hazme preguntas difíciles.' },
-  { id: 'pattern', text: 'Hay un patrón nuevo en tus notas de reunión. ¿Lo exploramos?', seed: '¿Qué patrón viste en mis últimas reuniones?' },
-  { id: 'english', text: 'Tu inglés mejoró esta semana. ¿Practicamos un registro formal?', seed: 'Practiquemos inglés formal — corrígeme sobre la marcha.' },
-  { id: 'resume', text: 'Guardo contexto de nuestra última sesión, listo cuando quieras.', seed: 'Retoma el hilo de nuestra última sesión.' },
-]
+// MURMURS pool eliminado — la UI usa composeMurmurs(realState) exclusivamente.
 
 export type LogEntry = {
   key: string // unique per surfacing (id + timestamp)

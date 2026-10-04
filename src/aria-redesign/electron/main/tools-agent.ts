@@ -3,7 +3,7 @@
  * Cada herramienta que KIVA ejecuta queda registrada en tool_audit_log.
  */
 import { readdir, readFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { resolve, sep } from 'node:path'
 
 export interface AgentToolDef {
   type: 'function'
@@ -23,17 +23,10 @@ export interface ToolAuditEntry {
 }
 
 /** Directorios permitidos para operaciones de archivos. */
-function allowedDirs(): string[] {
-  const dirs = [
-    resolve(process.cwd()),
-    resolve(process.cwd(), '..'),
-  ]
-  return dirs
-}
-
 function isPathAllowed(path: string): boolean {
   const resolved = resolve(path)
-  return allowedDirs().some((dir) => resolved.startsWith(dir))
+  const root = resolve(process.cwd())
+  return resolved.startsWith(root + sep) || resolved === root
 }
 
 /** Definiciones OpenAI function-calling de las herramientas del agente. */
@@ -89,8 +82,12 @@ export async function executeAgentTool(
   name: string,
   args: Record<string, unknown>,
   memorySearch: (query: string) => Promise<string>,
+  activeOperator = 'owner',
 ): Promise<ToolAuditEntry> {
   const timestamp = new Date().toISOString()
+  if (activeOperator !== 'owner') {
+    return { tool: name, args, result: 'Solo el owner puede ejecutar herramientas.', ok: false, timestamp }
+  }
   let result = ''
   let ok = true
 

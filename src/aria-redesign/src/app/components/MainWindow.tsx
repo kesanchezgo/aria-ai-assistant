@@ -1887,19 +1887,31 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     try {
       const runtime = await loadRuntimeConfig()
       if (runtime.chat.provider === 'OpenAiCompatible') {
-        // Streaming: primer token ~1-2s, sentenceTTS suena mientras llega el resto
+        // Streaming: primer token ~1-2s, sentenceTTS suena mientras llega el resto.
+        // El scheduler ES la voz: speakWithKivaVoice NO se llama (evita doble audio).
         const createdId = addMessage({ role: 'ai', content: '', time: nowClock(), focus: turnFocusRef.current ?? undefined })
         sentenceTTSRef.current?.stop()
-        sentenceTTSRef.current = new SentenceTTSScheduler(voiceSynth, 1.0, () => {})
-        let streamedText = ''
-        const finalText = await sendWithOpenAiProviderStreaming(activeMode, prompt, (delta) => {
-          streamedText += delta
-          appendMessageDelta(createdId, delta)
-          sentenceTTSRef.current?.feed(delta)
-        })
-        sentenceTTSRef.current?.flush(finalText.slice(streamedText.length))
+        const voiceRuntime = (await loadRuntimeConfig()).voice
+        let finalText = ''
+        if (voiceRuntime.enabled) {
+          sentenceTTSRef.current = new SentenceTTSScheduler(
+            voiceSynth,
+            Math.min(1, Math.max(0.1, voiceRuntime.volume || 1.0)),
+            () => {},
+          )
+          let streamedText = ''
+          finalText = await sendWithOpenAiProviderStreaming(activeMode, prompt, (delta) => {
+            streamedText += delta
+            appendMessageDelta(createdId, delta)
+            sentenceTTSRef.current?.feed(delta)
+          })
+          sentenceTTSRef.current?.flush(finalText.slice(streamedText.length))
+        } else {
+          finalText = await sendWithOpenAiProviderStreaming(activeMode, prompt, (delta) => {
+            appendMessageDelta(createdId, delta)
+          })
+        }
         play('seal')
-        void speakWithKivaVoice(finalText, createdId)
         const apiMs = Math.max(1, Math.round(performance.now() - startedAt))
         setLastLatencyMs(apiMs)
         attachReplyMeta(createdId, apiMs)

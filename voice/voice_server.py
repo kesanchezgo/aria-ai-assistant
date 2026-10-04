@@ -33,7 +33,6 @@ ALLOWED_ORIGINS = {
     'http://localhost:5173', 'http://127.0.0.1:5173',
     'http://localhost:4193', 'http://127.0.0.1:4193',
     'http://localhost:4194', 'http://127.0.0.1:4194',
-    'null',  # renderer empaquetado (file://)
 }
 
 @app.after_request

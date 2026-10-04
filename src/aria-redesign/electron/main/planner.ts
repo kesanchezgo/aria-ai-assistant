@@ -6,6 +6,7 @@
 import { getMemoryService } from '../memory/service'
 
 let plannerInterval: ReturnType<typeof setInterval> | null = null
+const notifiedIds = new Set<string>()
 
 interface CommitmentRow {
   id: string
@@ -16,24 +17,37 @@ interface CommitmentRow {
 const DAY_MS = 86_400_000
 
 /** Extrae fechas naturales del summary: "el viernes", "mañana", "el 15". */
-function extractDueDate(summary: string, from: Date): { dueIn: number; label: string } | null {
+function extractDueDate(summary: string, saidAt: Date): { dueIn: number; label: string } | null {
   const lower = summary.toLowerCase()
   const days = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado']
   for (let i = 0; i < days.length; i++) {
-    if (lower.includes(`el ${days[i]}`)) {
-      const target = new Date(from)
+    if (new RegExp(`\bel ${days[i]}\b`).test(lower)) {
+      const target = new Date(saidAt)
       const diff = (i - target.getDay() + 7) % 7 || 7
       target.setDate(target.getDate() + diff)
-      return { dueIn: target.getTime() - from.getTime(), label: `el ${days[i]}` }
+      const dueIn = target.getTime() - Date.now()
+      if (dueIn < -DAY_MS * 2) return null // vencido hace más de 2 días: no avisar
+      return { dueIn, label: `el ${days[i]}` }
     }
   }
-  if (lower.includes('mañana')) return { dueIn: DAY_MS, label: 'mañana' }
-  if (lower.includes('hoy') || lower.includes('antes de que termine el día')) return { dueIn: 0, label: 'hoy' }
+  if (lower.includes('mañana')) {
+    const dueIn = saidAt.getTime() + DAY_MS - Date.now()
+    if (dueIn < -DAY_MS) return null
+    return { dueIn, label: 'mañana' }
+  }
+  //  (word boundary) evita matchear "hoyo"
+  if (new RegExp('\bhoy\b').test(lower)) {
+    const dueIn = saidAt.getTime() - Date.now()
+    if (dueIn < 0) return null // "hoy" ya pasó
+    return { dueIn: 0, label: 'hoy' }
+  }
   const dateMatch = lower.match(/el (\d{1,2}) de (enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)/)
   if (dateMatch) {
     const months = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
-    const target = new Date(from.getFullYear(), months.indexOf(dateMatch[2]), Number(dateMatch[1]))
-    if (target > from) return { dueIn: target.getTime() - from.getTime(), label: `el ${dateMatch[1]} de ${dateMatch[2]}` }
+    const target = new Date(saidAt.getFullYear(), months.indexOf(dateMatch[2]), Number(dateMatch[1]))
+    const dueIn = target.getTime() - Date.now()
+    if (dueIn < -DAY_MS) return null
+    return { dueIn, label: `el ${dateMatch[1]} de ${dateMatch[2]}` }
   }
   return null
 }
@@ -48,19 +62,20 @@ async function runPlannerCheck(mainWindow: () => import('electron').BrowserWindo
     ).all() as unknown as CommitmentRow[]
     if (rows.length === 0) return
 
-    const now = new Date()
     const win = mainWindow()
     if (!win || win.isDestroyed()) return
 
     for (const row of rows) {
-      const due = extractDueDate(row.summary, now)
+      if (notifiedIds.has(row.id)) continue
+      const saidAt = new Date(row.timestamp)
+      const due = extractDueDate(row.summary, saidAt)
       if (!due) continue
-      const dueDays = Math.ceil(due.dueIn / DAY_MS)
-      if (dueDays <= 2) {
+      if (due.dueIn <= DAY_MS * 2) {
+        notifiedIds.add(row.id)
         win.webContents.send('aria:planner-reminder', {
           text: `Compromiso ${due.label}: ${row.summary.slice(0, 120)}`,
           seed: `Dame un plan concreto para cumplir: ${row.summary.slice(0, 100)}`,
-          dueIn: dueDays,
+          dueIn: Math.ceil(due.dueIn / DAY_MS),
         })
       }
     }

@@ -2145,12 +2145,17 @@ app.whenReady().then(async () => {
       responseHeaders: {
         ...details.responseHeaders,
         'Content-Security-Policy': [
-          "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://localhost:* ws://127.0.0.1:* https://fonts.googleapis.com; object-src 'none'; frame-src 'none'; base-uri 'self'",
+          "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://localhost:* ws://127.0.0.1:* https://fonts.googleapis.com; object-src 'none'; frame-src 'none'; base-uri 'self'",
         ],
       },
     })
   })
 
+  const chatStreamAbortControllers = new Map<string, AbortController>()
+  ipcMain.handle('aria:chat-stream-abort', (_event, requestId: string) => {
+    chatStreamAbortControllers.get(requestId)?.abort()
+    chatStreamAbortControllers.delete(requestId)
+  })
   ipcMain.handle('aria:arm-display-capture', () => {
     displayCaptureArmedUntil = Date.now() + 15_000
     return { ok: true, ttlMs: 15_000 }
@@ -2204,6 +2209,9 @@ app.whenReady().then(async () => {
 
   // Visión: captura la pantalla activa y la envía al modelo de visión.
   ipcMain.handle('aria:vision-capture', async () => {
+    if (Date.now() > displayCaptureArmedUntil) {
+      return { ok: false, error: 'Captura de pantalla sin consentimiento armado.' }
+    }
     try {
       const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1280, height: 720 } })
       if (!sources[0]?.thumbnail) {
@@ -2398,6 +2406,8 @@ app.whenReady().then(async () => {
     'aria:chat-response-stream',
     async (event, payload: { input?: unknown[]; instructions?: string; requestId: string }) => {
       const requestId = payload.requestId
+      const abortController = new AbortController()
+      chatStreamAbortControllers.set(requestId, abortController)
       const pushDelta = (delta: string) => {
         if (!event.sender.isDestroyed()) {
           event.sender.send('aria:chat-stream-event', { requestId, type: 'chunk', chunk: delta })
@@ -2423,15 +2433,15 @@ app.whenReady().then(async () => {
         )
         const tools = getAgentTools()
         const streamBody = { ...body, stream: true, tools: tools.map((t) => ({ type: 'function', function: t.function })) }
-        const response = await withTimeout(
-          async (signal) => fetch(new URL(chat.endpoint, chat.baseUrl), {
-            method: 'POST',
-            headers: await chatHeaders(),
-            body: JSON.stringify(streamBody),
-            signal,
-          }),
-          chat.timeoutSeconds * 1000,
-        )
+        const timeoutMs = chat.timeoutSeconds * 1000
+        const timeoutId = setTimeout(() => abortController.abort(), timeoutMs)
+        const response = await fetch(new URL(chat.endpoint, chat.baseUrl), {
+          method: 'POST',
+          headers: await chatHeaders(),
+          body: JSON.stringify(streamBody),
+          signal: abortController.signal,
+        })
+        clearTimeout(timeoutId)
         if (!response.ok) {
           await readChatError(response)
           pushDone('Chat API error')
@@ -2515,8 +2525,16 @@ app.whenReady().then(async () => {
               // ejecutar cada tool_call y construir el mensaje de resultado
               const toolMessages: Array<{ role: string; content: string; tool_call_id: string }> = []
               for (const tc of toolCalls) {
-                const args = JSON.parse(tc.function.arguments || '{}') as Record<string, unknown>
-                const entry = await executeAgentTool(tc.function.name, args, memSearch)
+                let args: Record<string, unknown> = {}
+                try { args = JSON.parse(tc.function.arguments || '{}') as Record<string, unknown> } catch { args = {} }
+                const entry = await executeAgentTool(tc.function.name, args, memSearch, 'owner')
+                try {
+                  const svc = await getMemoryService()
+                  const db = (svc as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db
+                  db.prepare('CREATE TABLE IF NOT EXISTS tool_audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, tool TEXT, args_json TEXT, result TEXT, ok INTEGER, timestamp TEXT)').run()
+                  db.prepare('INSERT INTO tool_audit_log (tool, args_json, result, ok, timestamp) VALUES (?, ?, ?, ?, ?)').run(
+                    entry.tool, JSON.stringify(entry.args), entry.result.slice(0, 2000), entry.ok ? 1 : 0, entry.timestamp)
+                } catch { /* auditoría nunca rompe */ }
                 toolMessages.push({ role: 'tool', content: entry.result.slice(0, 2000), tool_call_id: tc.id || '' })
               }
               // segunda llamada con los resultados de las herramientas
@@ -2567,6 +2585,8 @@ app.whenReady().then(async () => {
         pushDone()
       } catch (error) {
         pushDone(error instanceof Error ? error.message : String(error))
+      } finally {
+        chatStreamAbortControllers.delete(requestId)
       }
     },
   )
