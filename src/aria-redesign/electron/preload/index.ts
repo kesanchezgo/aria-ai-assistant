@@ -34,6 +34,12 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
     ipcRenderer.invoke('aria:set-overlay-mouse-passthrough', enabled),
   openProactiveCenter: () => ipcRenderer.invoke('aria:open-proactive-center'),
   armDisplayCapture: () => ipcRenderer.invoke('aria:arm-display-capture'),
+  visionCapture: () => ipcRenderer.invoke('aria:vision-capture'),
+  onPlannerReminder: (listener: (ev: { text: string; seed: string; dueIn: number }) => void) => {
+    const wrapped = (_event: unknown, ev: { text: string; seed: string; dueIn: number }) => listener(ev)
+    ipcRenderer.on('aria:planner-reminder', wrapped)
+    return () => { ipcRenderer.removeListener('aria:planner-reminder', wrapped) }
+  },
   chatResponseStream: (payload: { input: unknown[]; instructions?: string; requestId: string }) =>
     ipcRenderer.invoke('aria:chat-response-stream', payload),
   onChatStreamEvent: (listener: (ev: { requestId: string; type: 'chunk' | 'done'; chunk?: string; error?: string }) => void) => {

@@ -72,7 +72,7 @@ import {
   conversationVisibleToOperator,
   setStoredModeConversation,
 } from '../../lib/modeConversations'
-import { composeMurmurs } from '../../lib/proactive'
+import { composeMurmurs, recordMurmur } from '../../lib/proactive'
 import { StreamingSTT } from '../../lib/streamingSTT'
 import { SentenceTTSScheduler } from '../../lib/sentenceTTS'
 import { useProactiveLog } from '../../lib/proactive'
@@ -1094,6 +1094,14 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     const unsubscribe = window.ariaDesktop?.onOpenProactiveRequest?.(() => setProactiveOpen(true))
     return () => unsubscribe?.()
   }, [])
+
+  // Planificador: recordatorios de compromisos de L2 → log proactivo.
+  useEffect(() => {
+    const unsub = window.ariaDesktop?.onPlannerReminder?.((ev) => {
+      recordMurmur({ id: `planner-${Date.now()}`, text: ev.text, seed: ev.seed })
+    })
+    return () => unsub?.()
+  }, [])
   const [styleGuideOpen, setStyleGuideOpen] = useState(false)
   const [soundOn, setSoundOn] = useState(areSoundCuesEnabled())
   const [lastEffectiveMode, setLastEffectiveMode] = useState<string>('general')
@@ -1115,6 +1123,45 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   const omniLens = LENS_META[omniLensKey] ?? LENS_META.general
 
   // El botón del composer es send/stop: mientras piensa, aborta el stream.
+  // Visión: captura pantalla → envía al modelo de visión → respuesta en chat.
+  const runVisionCapture = async () => {
+    const capture = await window.ariaDesktop?.visionCapture?.()
+    if (!capture?.ok || !capture.imageBase64) {
+      toast(capture?.error || 'No se pudo capturar la pantalla.', { accent: '#f59e0b' })
+      return
+    }
+    addMessage({ role: 'audio', content: '📹 Ver mi pantalla', time: nowClock() })
+    play('send')
+    setThinking(true)
+    const createdId = addMessage({ role: 'ai', content: '', time: nowClock(), focus: turnFocusRef.current ?? undefined })
+    const requestId = `vision-${Date.now()}`
+    let fullText = ''
+    let done = false
+    const unsub = window.ariaDesktop?.onChatStreamEvent?.((ev) => {
+      if (ev.requestId !== requestId) return
+      if (ev.type === 'chunk' && ev.chunk) { fullText += ev.chunk; appendMessageDelta(createdId, ev.chunk) }
+      else if (ev.type === 'done') done = true
+    })
+    try {
+      await window.ariaDesktop?.chatResponseStream?.({
+        requestId,
+        input: [{ role: 'user', content: [
+          { type: 'input_text', text: 'Describe lo que ves en esta pantalla y señala algo relevante.' },
+          { type: 'input_image', image_url: `data:image/png;base64,${capture.imageBase64}` },
+        ] as unknown as string }],
+      })
+      const t0 = Date.now()
+      while (!done && Date.now() - t0 < 90_000) { await new Promise((r) => setTimeout(r, 100)) }
+      if (fullText.trim()) {
+        play('seal')
+        void consolidateTurn('Describe la pantalla', fullText).then(() => attachMemoryFootprint(createdId))
+        setTurnStats((prev) => ({ ok: prev.ok + 1, total: prev.total + 1 }))
+      }
+    } catch (error) {
+      addMessage({ role: 'ai', content: `Error de visión: ${error instanceof Error ? error.message : String(error)}`, time: nowClock() })
+    } finally { unsub?.(); setThinking(false) }
+  }
+
   const handleOmniSubmit = () => {
     if (thinking) {
       abortRef.current?.abort()
@@ -3004,6 +3051,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       { id: 'operator-owner', label: 'Operador: owner', group: 'Interlocutor', keywords: 'creator tenant', active: operatorLabel === 'owner', run: () => handleOperatorChange('owner') },
       { id: 'operator-mateo', label: 'Operador: family: Mateo', group: 'Interlocutor', keywords: 'familia tenant', active: operatorLabel === 'mateo', run: () => handleOperatorChange('mateo') },
       { id: 'operator-stranger', label: 'Operador: stranger', group: 'Interlocutor', keywords: 'externo tenant', active: operatorLabel === 'stranger', run: () => handleOperatorChange('stranger') },
+      { id: 'vision-capture', label: 'Ver mi pantalla (visión)', group: 'Diagnóstico', keywords: 'pantalla vision screenshot ver capture', accent: '#38bdf8', run: () => void runVisionCapture() },
       { id: 'diag-recover', label: 'Restablecer subsistema en fallo', group: 'Diagnóstico', keywords: 'recuperar reconectar reintentar recover enlace', accent: '#10b981', run: recoverFault },
       { id: 'overlay', label: 'Abrir vista overlay', group: 'Sistema', keywords: 'hud flotante', run: onSwitchToOverlay },
     ]

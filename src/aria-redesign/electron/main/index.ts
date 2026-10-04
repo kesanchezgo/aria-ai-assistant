@@ -12,6 +12,7 @@ import { getMemoryService } from '../memory/service'
 import { buildChatRequestBody, normalizeChatResponseData } from './chatCompat'
 import type { ChatInputItem } from './chatCompat'
 import { registerVoiceEnvIpc } from './voice-env'
+import { startPlanner } from './planner'
 import { DEFAULT_VOICE_ENGINE, isKnownVoiceEngine } from '../../src/shared/voiceDefaults'
 
 interface AppSettings {
@@ -2180,8 +2181,23 @@ app.whenReady().then(async () => {
   }
 
   registerMemoryIpc(ipcMain)
+
+  // Visión: captura la pantalla activa y la envía al modelo de visión.
+  ipcMain.handle('aria:vision-capture', async () => {
+    try {
+      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1280, height: 720 } })
+      if (!sources[0]?.thumbnail) {
+        return { ok: false, error: 'No se pudo capturar la pantalla.' }
+      }
+      const base64 = sources[0].thumbnail.toPNG().toString('base64')
+      return { ok: true, imageBase64: base64 }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  })
   // Provisioning de engines de voz (venv + pip): estado e instalacion on-demand.
   registerVoiceEnvIpc(() => mainWindowRef)
+  startPlanner(() => mainWindowRef)
 
   // Prewarm: DB + modelo ONNX en background para latencia cero en el primer turno.
   void getMemoryService()
