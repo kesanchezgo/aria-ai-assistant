@@ -2086,6 +2086,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
     if (sysAudio) {
       try {
+        await window.ariaDesktop?.armDisplayCapture?.()
         const systemStream = await navigator.mediaDevices.getDisplayMedia({
           audio: true,
           video: true,

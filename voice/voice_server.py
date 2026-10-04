@@ -28,11 +28,22 @@ except ImportError:
 
 app = Flask(__name__)
 
+# CORS restringido: solo los orígenes de la app KIVA (dev + build file://).
+ALLOWED_ORIGINS = {
+    'http://localhost:5173', 'http://127.0.0.1:5173',
+    'http://localhost:4193', 'http://127.0.0.1:4193',
+    'http://localhost:4194', 'http://127.0.0.1:4194',
+    'null',  # renderer empaquetado (file://)
+}
+
 @app.after_request
 def add_cors_headers(response):
-    response.headers['Access-Control-Allow-Origin'] = '*'
-    response.headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'
-    response.headers['Access-Control-Allow-Headers'] = 'Content-Type'
+    origin = request.headers.get('Origin', '')
+    if origin in ALLOWED_ORIGINS:
+        response.headers['Access-Control-Allow-Origin'] = origin
+        response.headers['Vary'] = 'Origin'
+        response.headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'
+        response.headers['Access-Control-Allow-Headers'] = 'Content-Type'
     return response
 
 @app.route('/tts', methods=['OPTIONS'])

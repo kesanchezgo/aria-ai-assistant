@@ -1,3 +1,4 @@
+import { DEFAULT_VOICE_ENGINE, DEFAULT_TRANSCRIPTION_ENGINE, isKnownVoiceEngine } from '../shared/voiceDefaults'
 import { DEFAULT_API_RUNTIME_CONFIG, normalizeApiRuntimeConfig, type ApiRuntimeConfig } from './ariaApi'
 
 export type ChatProvider = 'BridgeSession' | 'OpenAiCompatible'
@@ -51,6 +52,7 @@ export interface TranscriptionRuntimeOptions {
   language: string
   prompt: string
   timeoutSeconds: number
+  hasApiKey?: boolean
 }
 
 export interface SessionHealthRuntimeOptions {
@@ -157,7 +159,7 @@ export type TranscriptionEngine =
 
 export const DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS: TranscriptionRuntimeOptions = {
   enabled: true,
-  engine: 'BridgeSession',
+  engine: DEFAULT_TRANSCRIPTION_ENGINE,
   whisperExecutablePath: '',
   whisperModelPath: '',
   whisperThreads: 8,
@@ -189,7 +191,7 @@ export const DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS: SessionHealthRuntimeOptions
 
 export const DEFAULT_VOICE_RUNTIME_OPTIONS: VoiceRuntimeOptions = {
   enabled: false,
-  engine: 'Chatterbox',
+  engine: DEFAULT_VOICE_ENGINE,
   device: 'auto',
   serviceBaseUrl: 'http://127.0.0.1:8020',
   refAudio: 'voz_kiva/ref/ref_neutral.WAV',
@@ -341,6 +343,7 @@ interface AriaDesktopBridge {
     enabled: boolean,
   ) => Promise<OverlayMousePassthroughResult>
   openProactiveCenter?: () => Promise<{ ok: boolean; error?: string }>
+  armDisplayCapture?: () => Promise<{ ok: boolean; ttlMs?: number }>
   onOpenProactiveRequest?: (listener: () => void) => () => void
   loadSessionBundle: (bundlePath?: string) => Promise<unknown | null>
   transcribeAudioWithBridge?: (
@@ -491,7 +494,7 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfigResult> => {
 
 const normalizeVoiceRuntimeOptions = (value?: Partial<VoiceRuntimeOptions>): VoiceRuntimeOptions => ({
   enabled: value?.enabled === true,
-  engine: (['F5', 'Chatterbox', 'Kokoro', 'System'] as string[]).includes(value?.engine as string) ? value!.engine as VoiceEngine : 'F5',
+  engine: isKnownVoiceEngine(value?.engine) ? value.engine : DEFAULT_VOICE_ENGINE,
   device: value?.device === 'cpu' ? 'cpu' : value?.device === 'cuda' ? 'cuda' : 'auto',
   serviceBaseUrl: value?.serviceBaseUrl?.trim().replace(/\/$/, '') || DEFAULT_VOICE_RUNTIME_OPTIONS.serviceBaseUrl,
   refAudio: value?.refAudio?.trim() || DEFAULT_VOICE_RUNTIME_OPTIONS.refAudio,

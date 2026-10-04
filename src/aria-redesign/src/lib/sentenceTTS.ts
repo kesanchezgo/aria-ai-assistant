@@ -15,6 +15,10 @@ type QueuedClip = {
   audioUrl: string | null
   audio: HTMLAudioElement | null
   generating: boolean
+  /** ya reproducido — nunca se vuelve a seleccionar */
+  played?: boolean
+  /** síntesis falló — se omite para no trabar la cola */
+  failed?: boolean
 }
 
 /** Split streaming text into complete sentences. Returns [sentences, remainder]. */
@@ -94,19 +98,26 @@ export class SentenceTTSScheduler {
         const blob = new Blob([bytes.buffer], { type: 'audio/wav' })
         clip.audioUrl = URL.createObjectURL(blob)
         if (!this.playing) void this.playNext()
+      } else if (!this.stopped) {
+        // síntesis sin audio: marcar fallido para no trabar la cola ni el estado
+        clip.generating = false
+        clip.failed = true
+        if (!this.playing) void this.playNext()
       }
     } catch {
       clip.generating = false
+      clip.failed = true
+      if (!this.playing) void this.playNext()
     }
   }
 
   /** Play queued clips in order. Waits for each clip's audio to be ready. */
   private async playNext(): Promise<void> {
     if (this.playing || this.stopped) return
-    const clip = this.queue.find((c) => c.audioUrl && !c.audio)
+    const clip = this.queue.find((c) => c.audioUrl && !c.audio && !c.played && !c.failed)
     if (!clip) {
       // All clips played or still generating — check if done
-      if (this.queue.every((c) => c.audio || (!c.generating && !c.audioUrl))) {
+      if (this.queue.every((c) => c.audio || c.played || c.failed || (!c.generating && !c.audioUrl))) {
         this.onStateChange('done', '')
       }
       return
@@ -115,7 +126,8 @@ export class SentenceTTSScheduler {
     this.onStateChange('speaking', clip.text)
     try {
       const audio = new Audio(clip.audioUrl!)
-      audio.volume = Math.min(2, Math.max(0.1, this.volume))
+      // HTMLAudioElement lanza IndexSizeError con volumen > 1: clamp duro.
+      audio.volume = Math.min(1, Math.max(0.1, this.volume))
       clip.audio = audio
       await new Promise<void>((resolve) => {
         audio.onended = () => resolve()
@@ -124,6 +136,7 @@ export class SentenceTTSScheduler {
       })
       URL.revokeObjectURL(clip.audioUrl!)
       clip.audio = null
+      clip.played = true
     } catch {
       /* continue to next clip */
     }

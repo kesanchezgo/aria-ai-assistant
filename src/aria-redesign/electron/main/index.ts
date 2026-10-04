@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, desktopCapturer, ipcMain, safeStorage, screen, session } from 'electron'
 import { normalizeTranscript } from '../../src/lib/transcriptNormalizer'
@@ -11,6 +12,7 @@ import { getMemoryService } from '../memory/service'
 import { buildChatRequestBody, normalizeChatResponseData } from './chatCompat'
 import type { ChatInputItem } from './chatCompat'
 import { registerVoiceEnvIpc } from './voice-env'
+import { DEFAULT_VOICE_ENGINE, isKnownVoiceEngine } from '../../src/shared/voiceDefaults'
 
 interface AppSettings {
   Api?: {
@@ -237,6 +239,7 @@ interface OverlayMousePassthroughResult {
 }
 
 interface TranscriptionRuntimeOptions {
+  hasApiKey?: boolean
   enabled: boolean
   engine: 'BridgeSession' | 'WhisperLocal' | 'OpenAiCompatible'
   whisperExecutablePath: string
@@ -436,7 +439,43 @@ const loadSettings = async () => {
 
 const ensureTrailingSlash = (value: string) => (value.endsWith('/') ? value : `${value}/`)
 
+// SSRF guard: el renderer solo puede pedir rutas bajo el origen configurado.
+// Una ruta absoluta (http://otro-host) o de otro esquema se rechaza.
+const resolveConfiguredOriginUrl = (route: string, baseUrl: string): URL => {
+  const base = new URL(ensureTrailingSlash(baseUrl))
+  const url = new URL(route, base)
+  if (url.origin !== base.origin) {
+    throw new Error('La ruta solicitada está fuera del origen configurado.')
+  }
+  return url
+}
+
 const chatSecretPath = () => join(app.getPath('userData'), CHAT_SECRET_FILE)
+const TRANSCRIBE_SECRET_FILE = 'transcription.secret'
+const transcribeSecretPath = () => join(app.getPath('userData'), TRANSCRIBE_SECRET_FILE)
+const hasTranscribeApiKeySync = () => {
+  try {
+    return readFileSync(transcribeSecretPath()).length > 0
+  } catch {
+    return false
+  }
+}
+const readTranscribeApiKey = async () => {
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('El almacenamiento seguro del sistema no está disponible.')
+  }
+  try {
+    return safeStorage.decryptString(readFileSync(transcribeSecretPath())).trim()
+  } catch {
+    return ''
+  }
+}
+const updateTranscribeApiKey = async (apiKey: string) => {
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('El almacenamiento seguro del sistema no está disponible.')
+  }
+  await writeFile(transcribeSecretPath(), safeStorage.encryptString(apiKey))
+}
 
 const hasChatApiKey = async () => {
   try {
@@ -490,12 +529,14 @@ const getChatRuntime = (settings: AppSettings | null, override?: ChatRuntimeUpda
   }
 }
 
-const chatHeaders = async () => {
-  let apiKey = ''
-  try {
-    apiKey = await readChatApiKey()
-  } catch {
-    apiKey = ''
+const chatHeaders = async (explicitApiKey?: string) => {
+  let apiKey = explicitApiKey ?? ''
+  if (!explicitApiKey) {
+    try {
+      apiKey = await readChatApiKey()
+    } catch {
+      apiKey = ''
+    }
   }
   // Los proxies locales (127.0.0.1 / opencode serve) no exigen Authorization.
   // No lanzar aqui: si el remoto exige key, el 401 real del server es mejor diagnostico.
@@ -504,6 +545,21 @@ const chatHeaders = async () => {
     headers.Authorization = `Bearer ${apiKey}`
   }
   return headers
+}
+
+// Política de key para probes con override (Settings prueba config sin guardar):
+// si el baseUrl cambió respecto al guardado, la key almacenada NO viaja — solo se
+// envía una key explícita tecleada en el formulario. Evita exfiltrar la key
+// almacenada a un host arbitrario desde un renderer comprometido.
+const probeHeaders = async (
+  settings: AppSettings | null,
+  override?: ChatRuntimeUpdatePayload,
+): Promise<Record<string, string>> => {
+  const savedBase = ensureTrailingSlash((settings?.Chat?.BaseUrl || DEFAULT_CHAT_BASE_URL).trim()).toLowerCase()
+  const overrideBase = override?.baseUrl ? ensureTrailingSlash(override.baseUrl.trim()).toLowerCase() : null
+  const baseChanged = overrideBase !== null && overrideBase !== savedBase
+  const explicitKey = baseChanged && override?.apiKeyAction === 'replace' ? override?.apiKey?.trim() : undefined
+  return chatHeaders(explicitKey || undefined)
 }
 
 const readChatError = async (response: Response) => {
@@ -873,7 +929,8 @@ const normalizeTranscriptionOptions = (
     whisperThreads: Math.max(1, Number(section?.WhisperThreads) || 8),
     baseUrl: ensureTrailingSlash((section?.BaseUrl || 'https://api.openai.com/v1/').trim()),
     endpoint: (section?.Endpoint || 'audio/transcriptions').trim(),
-    apiKey: (section?.ApiKey || '').trim(),
+    apiKey: '', // la key vive cifrada en userData; nunca en el settings
+    hasApiKey: hasTranscribeApiKeySync(),
     model: (section?.Model || 'gpt-4o-mini-transcribe').trim(),
     language: (section?.Language || 'es').trim(),
     prompt: (section?.Prompt || 'Transcribe de forma clara y breve.').trim(),
@@ -1080,7 +1137,7 @@ const applyRuntimeUpdateToSettings = (
     nextSettings.Voice = {
       ...currentVoice,
       Enabled: readBoolean(payload.voice.enabled, readBoolean(currentVoice.Enabled, false)),
-      Engine: ['F5', 'Chatterbox', 'Kokoro', 'System'].includes(payload.voice.engine ?? '') ? (payload.voice.engine ?? 'F5') : 'F5',
+      Engine: isKnownVoiceEngine(payload.voice.engine) ? payload.voice.engine : DEFAULT_VOICE_ENGINE,
       ServiceBaseUrl: normalizeVoiceServiceBaseUrl(
         payload.voice.serviceBaseUrl,
         normalizeVoiceServiceBaseUrl(currentVoice.ServiceBaseUrl, DEFAULT_VOICE_BASE_URL),
@@ -1492,8 +1549,9 @@ const transcribeWithOpenAiCompatible = async (
   }
 
   const headers: Record<string, string> = {}
-  if (options.apiKey) {
-    headers.Authorization = `Bearer ${options.apiKey}`
+  const secretKey = await readTranscribeApiKey()
+  if (secretKey) {
+    headers.Authorization = `Bearer ${secretKey}`
   }
 
   const payload = await withTimeout(async (signal) => {
@@ -1703,8 +1761,9 @@ const normalizeWaveBytes = (payload: unknown) => {
 
 const resolvePreloadEntryPath = async () => {
   const candidates = [
-    join(currentDir, '../preload/index.mjs'),
     join(currentDir, '../preload/index.js'),
+    join(currentDir, '../preload/index.cjs'),
+    join(currentDir, '../preload/index.mjs'),
   ]
 
   for (const candidate of candidates) {
@@ -1828,14 +1887,15 @@ const createOverlayWindow = async (preloadEntry: string) => {
       alwaysOnTop: true,
       webPreferences: {
         preload: preloadEntry,
+        sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
-        sandbox: false,
       },
     })
 
     overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
 
+    hardenWebContents(overlayWindow.webContents)
     overlayWindowRef = overlayWindow
     overlayWindow.on('closed', () => {
       if (overlayWindowRef === overlayWindow) {
@@ -2008,10 +2068,11 @@ const createWindow = async () => {
       preload: preloadEntry,
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   })
 
+  hardenWebContents(mainWindow.webContents)
   mainWindowRef = mainWindow
   mainWindow.on('closed', () => {
     if (mainWindowRef === mainWindow) {
@@ -2052,10 +2113,54 @@ const createWindow = async () => {
   }, OVERLAY_PREWARM_DELAY_MS)
 }
 
+// Blindaje de webContents: sin navegación cross-origin ni popups. El app es
+// de una sola página; recargas same-origin siguen permitidas.
+const hardenWebContents = (contents: Electron.WebContents) => {
+  contents.on('will-navigate', (event, url) => {
+    try {
+      const target = new URL(url)
+      const current = new URL(contents.getURL())
+      const sameOrigin = target.origin === current.origin
+      const bothLocalFile = current.protocol === 'file:' && target.protocol === 'file:'
+      if (!sameOrigin && !bothLocalFile) {
+        event.preventDefault()
+      }
+    } catch {
+      event.preventDefault()
+    }
+  })
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+}
+
+// Consentimiento para captura de pantalla/audio: el renderer arma la ventana
+// (TTL 15s) justo antes de pedir el stream; sin armado, se deniega.
+let displayCaptureArmedUntil = 0
+
 app.whenReady().then(async () => {
+  // CSP base: sin object/frame remotos, connect solo a orígenes locales + fonts.
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        'Content-Security-Policy': [
+          "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://localhost:* ws://127.0.0.1:* https://fonts.googleapis.com; object-src 'none'; frame-src 'none'; base-uri 'self'",
+        ],
+      },
+    })
+  })
+
+  ipcMain.handle('aria:arm-display-capture', () => {
+    displayCaptureArmedUntil = Date.now() + 15_000
+    return { ok: true, ttlMs: 15_000 }
+  })
+
   try {
     session.defaultSession.setDisplayMediaRequestHandler(
       async (_request, callback) => {
+        if (Date.now() > displayCaptureArmedUntil) {
+          callback(null as never)
+          return
+        }
         const sources = await desktopCapturer.getSources({
           types: ['screen'],
           thumbnailSize: { width: 0, height: 0 },
@@ -2195,7 +2300,13 @@ app.whenReady().then(async () => {
 
         const safePayload = asObject(payload) as RuntimeConfigUpdatePayload
         const current = writable.raw || {}
-        const next = applyRuntimeUpdateToSettings(current, safePayload)
+        // La key de transcripción nunca toca el appsettings: se guarda cifrada
+      // en userData. Un valor no vacío en el payload = reemplazo.
+      if (typeof payload.transcription?.apiKey === 'string' && payload.transcription.apiKey.trim()) {
+        await updateTranscribeApiKey(payload.transcription.apiKey.trim())
+        payload.transcription.apiKey = ''
+      }
+      const next = applyRuntimeUpdateToSettings(current, safePayload)
         await updateChatApiKey(safePayload.chat)
 
         await writeFile(
@@ -2225,7 +2336,7 @@ app.whenReady().then(async () => {
       const { settings } = await loadSettings()
       const chat = getChatRuntime(settings, override)
       const response = await withTimeout(
-        async (signal) => fetch(new URL('models', chat.baseUrl), { headers: await chatHeaders(), signal }),
+        async (signal) => fetch(new URL('models', chat.baseUrl), { headers: await probeHeaders(settings, override), signal }),
         chat.timeoutSeconds * 1000,
       )
       if (!response.ok) {
@@ -2253,7 +2364,7 @@ app.whenReady().then(async () => {
         return { ok: true, provider: chat.provider }
       }
       const response = await withTimeout(
-        async (signal) => fetch(new URL('models', chat.baseUrl), { headers: await chatHeaders(), signal }),
+        async (signal) => fetch(new URL('models', chat.baseUrl), { headers: await probeHeaders(settings, override), signal }),
         chat.timeoutSeconds * 1000,
       )
       if (!response.ok) {
@@ -2463,6 +2574,7 @@ app.whenReady().then(async () => {
         }
 
         if (!options.apiKey) {
+          options.apiKey = await readTranscribeApiKey()
           return {
             ok: false,
             engine: options.engine,
@@ -2514,7 +2626,7 @@ app.whenReady().then(async () => {
       const timeoutSeconds = Math.max(5, Number(api?.TimeoutSeconds) || 20)
       const route = String(payload.route || '').trim()
       const method = String(payload.method || 'GET').toUpperCase()
-      const url = new URL(route, baseUrl).toString()
+      const url = resolveConfiguredOriginUrl(route, baseUrl).toString()
 
       const headers = new Headers(payload.headers || {})
       const body = payload.body ?? ''
@@ -2572,7 +2684,7 @@ app.whenReady().then(async () => {
           const timeoutSeconds = Math.max(5, Number(api?.TimeoutSeconds) || 20)
           const route = String(payload.route || '').trim()
           const method = String(payload.method || 'GET').toUpperCase()
-          const url = new URL(route, baseUrl).toString()
+          const url = resolveConfiguredOriginUrl(route, baseUrl).toString()
 
           const headers = new Headers(payload.headers || {})
           const body = payload.body ?? ''
@@ -2797,11 +2909,31 @@ app.whenReady().then(async () => {
       return null
     }
 
+    // Solo se permiten bundles dentro de los directorios configurados
+    // (SessionBundlePath / BootstrapCaptureFile): lectura arbitraria de JSON
+    // desde el renderer queda bloqueada.
+    const { settings } = await loadSettings()
+    const configuredCandidates = [
+      settings?.Api?.SessionBundlePath?.trim(),
+      settings?.Api?.BootstrapCaptureFile?.trim(),
+    ].filter((value): value is string => Boolean(value))
+    const allowedDirs = new Set(configuredCandidates.map((candidate) => dirname(resolve(candidate))))
+    if (allowedDirs.size === 0) {
+      return null
+    }
+
+    const requested = resolve(normalized)
+    const isAllowed = [...allowedDirs].some((dir) => {
+      const rel = relative(dir, requested)
+      return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+    })
+    if (!isAllowed) {
+      return null
+    }
+
     const candidates = [
-      normalized,
+      requested,
       resolve(process.cwd(), normalized),
-      resolve(process.cwd(), '..', normalized),
-      resolve(process.cwd(), '../..', normalized),
     ]
 
     for (const candidate of candidates) {

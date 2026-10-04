@@ -89,6 +89,7 @@ interface SettingsState {
   sttApiBaseUrl: string
   sttApiEndpoint: string
   sttApiKey: string
+  sttHasApiKey: boolean
   sttModel: string
   sttLanguage: string
   sttPrompt: string
@@ -155,6 +156,7 @@ const DEFAULTS: SettingsState = {
   sttApiBaseUrl: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.baseUrl,
   sttApiEndpoint: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.endpoint,
   sttApiKey: '',
+  sttHasApiKey: false,
   sttModel: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.model,
   sttLanguage: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.language,
   sttPrompt: DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.prompt,
@@ -1524,8 +1526,8 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
                       <TextField wide value={form.sttApiEndpoint} onChange={(value) => updateField('sttApiEndpoint', value)} />
                     </Field>
 
-                    <Field label="API KEY" help="Credencial para el servicio de transcripción por API. Se guarda cifrada en el almacén seguro del sistema." stacked>
-                      <TextField wide type="password" placeholder="sk-…" value={form.sttApiKey} onChange={(value) => updateField('sttApiKey', value)} />
+                    <Field label="API KEY" help={form.sttHasApiKey ? 'Ya hay una credencial cifrada almacenada. Escribe una nueva solo si quieres reemplazarla; deja el campo vacío para conservarla.' : 'Credencial para el servicio de transcripción por API. Se guarda cifrada en el almacén seguro del sistema.'} stacked>
+                      <TextField wide type="password" placeholder={form.sttHasApiKey ? '•••••••• (almacenada) — escribe para reemplazar' : 'sk-…'} value={form.sttApiKey} onChange={(value) => updateField('sttApiKey', value)} />
                     </Field>
 
                     <Field label="MODEL" stacked>
@@ -2142,6 +2144,7 @@ const runtimeToForm = (runtime: RuntimeConfigResult): SettingsState => {
     sttApiBaseUrl: runtime.transcription.baseUrl,
     sttApiEndpoint: runtime.transcription.endpoint,
     sttApiKey: runtime.transcription.apiKey,
+    sttHasApiKey: runtime.transcription.hasApiKey === true,
     sttModel: runtime.transcription.model,
     sttLanguage: runtime.transcription.language,
     sttPrompt: runtime.transcription.prompt,

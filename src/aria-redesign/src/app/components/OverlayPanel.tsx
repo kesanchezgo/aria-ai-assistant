@@ -1262,7 +1262,23 @@ export default function OverlayPanel({
       const url = URL.createObjectURL(blob)
       const player = new Audio(url)
       // Volumen configurable desde Settings, igual que en el panel principal.
-      player.volume = Math.min(2, Math.max(0.1, runtime.voice.volume || 1.0))
+      // HTMLAudioElement.volume solo admite 0..1: clamp + GainNode para el
+      // rango extendido (mismo patrón que la consola), fallback a 1.
+      const requestedVolume = Math.min(2, Math.max(0.1, runtime.voice.volume || 1.0))
+      player.volume = Math.min(1, requestedVolume)
+      if (requestedVolume > 1 && typeof AudioContext !== 'undefined') {
+        try {
+          const audioContext = new AudioContext()
+          const source = audioContext.createMediaElementSource(player)
+          const gain = audioContext.createGain()
+          gain.gain.value = requestedVolume
+          source.connect(gain)
+          gain.connect(audioContext.destination)
+          void audioContext.resume()
+        } catch {
+          player.volume = 1
+        }
+      }
       overlayVoicePlayerRef.current = player
       overlayVoiceMessageIdRef.current = messageId ?? null
       setOverlaySpeakingMessageId(messageId ?? null)
@@ -1826,6 +1842,7 @@ export default function OverlayPanel({
 
     if (sysAudio) {
       try {
+        await window.ariaDesktop?.armDisplayCapture?.()
         const systemStream = await navigator.mediaDevices.getDisplayMedia({
           audio: true,
           video: true,

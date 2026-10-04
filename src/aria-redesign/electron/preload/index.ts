@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
   setOverlayMousePassthrough: (enabled: boolean) =>
     ipcRenderer.invoke('aria:set-overlay-mouse-passthrough', enabled),
   openProactiveCenter: () => ipcRenderer.invoke('aria:open-proactive-center'),
+  armDisplayCapture: () => ipcRenderer.invoke('aria:arm-display-capture'),
   onOpenProactiveRequest: (listener: () => void) => {
     const wrapped = () => listener()
     ipcRenderer.on('aria:proactive-open-request', wrapped)

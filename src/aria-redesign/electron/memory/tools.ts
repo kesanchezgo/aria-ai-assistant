@@ -498,6 +498,12 @@ export class MemoryTools {
     const input = SearchForensicStoreSchema.parse(raw)
     const conditions: string[] = []
     const params: unknown[] = []
+    // Gate tenant: los artefactos personales (scope='personal') del archivo
+    // frio solo son alcanzables por el owner. El resto de operadores reciben
+    // exclusivamente scope workspace/research.
+    if (this.tenant.active_operator !== 'owner') {
+      conditions.push("c.scope <> 'personal'")
+    }
     const match = buildFtsQuery(input.query)
     if (match) {
       conditions.push('c.id IN (SELECT m.artifact_id FROM forensic_fts f JOIN forensic_fts_map m ON m.fts_rowid = f.rowid WHERE forensic_fts MATCH ?)')

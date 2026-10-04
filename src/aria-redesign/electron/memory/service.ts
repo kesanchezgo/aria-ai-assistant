@@ -761,7 +761,16 @@ export class MemoryService {
 let singleton: Promise<MemoryService> | null = null
 
 export function getMemoryService(): Promise<MemoryService> {
-  if (!singleton) singleton = MemoryService.create()
+  if (!singleton) {
+    // Un arranque fallido no queda pegado para siempre: el siguiente caller
+    // reintenta. Solo el primer error se propaga a quien lo originó.
+    const pending = MemoryService.create()
+    const wrapped = pending.catch((error: unknown) => {
+      if (singleton === wrapped) singleton = null
+      throw error
+    })
+    singleton = wrapped
+  }
   return singleton
 }
 

@@ -41,6 +41,12 @@ export default defineConfig({
       lib: {
         entry: 'electron/preload/index.ts',
       },
+      rollupOptions: {
+        output: {
+          format: 'cjs',
+          entryFileNames: '[name].js',
+        },
+      },
     },
   },
   renderer: {
