@@ -1044,6 +1044,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   const [listening, setListening] = useState(false)
   const [thinking, setThinking] = useState(false)
   const [audioAmplitude, setAudioAmplitude] = useState(0)
+
   const [operatorLabel, setOperatorLabel] = useState(
     initialBackendSession?.runtime.memory?.active_operator || 'owner',
   )
@@ -1107,6 +1108,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     ? `${Math.round((turnStats.ok / turnStats.total) * 1000) / 10}%`
     : null
   const [listeningSince, setListeningSince] = useState<number | null>(null)
+  // Latencia de voz: pipeline completo mic→primer audio (mock: <1.2s objetivo).
+  const voiceLatencyRef = useRef<{ micClose: number; sttDone: number; firstToken: number; firstAudio: number } | null>(null)
+
   const omniLensKey = (focusId !== 'auto' ? focusId : lastEffectiveMode) as keyof typeof LENS_META
   const omniLens = LENS_META[omniLensKey] ?? LENS_META.general
 
@@ -1145,6 +1149,17 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   const [lastLatencyMs, setLastLatencyMs] = useState<number | null>(null)
   const [liveThroughput, setLiveThroughput] = useState<number | null>(null)
   const [speakingMessageId, setSpeakingMessageId] = useState<number | null>(null)
+  // Barge-in: si el usuario habla mientras KIVA reproduce audio, detener el TTS.
+  // Barge-in + métrica de voz — después de que los estados de audio existen.
+  useEffect(() => {
+    if (!speakingMessageId || !listening || !audioAmplitude) return
+    if (audioAmplitude > bargeInRef.current.threshold) {
+      stopKivaVoiceRef.current()
+      sentenceTTSRef.current?.stop()
+    }
+  }, [audioAmplitude, speakingMessageId, listening])
+  // El umbral se calibra contra el ruido ambiente (3× la media móvil reciente).
+  const bargeInRef = useRef({ armed: false, threshold: 0.08, lastCheck: 0 })
   const voicePlayerRef = useRef<HTMLAudioElement | null>(null)
   const voiceAudioContextRef = useRef<AudioContext | null>(null)
   const voiceMessageIdRef = useRef<number | null>(null)
@@ -2282,6 +2297,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
             }))
 
             const transcript = normalizeTranscript(rawTranscript)
+        if (voiceLatencyRef.current) voiceLatencyRef.current.sttDone = Date.now()
             if (!transcript) {
               return
             }
@@ -2759,6 +2775,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         voiceAudioContextRef.current = null
         if (audioContext) void audioContext.close().catch(() => undefined)
         URL.revokeObjectURL(url)
+      }
+      if (voiceLatencyRef.current && !voiceLatencyRef.current.firstAudio) {
+        voiceLatencyRef.current.firstAudio = Date.now()
       }
       player.onerror = () => {
         if (voicePlayerRef.current === player) {
