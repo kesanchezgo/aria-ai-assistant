@@ -78,7 +78,7 @@ import { SentenceTTSScheduler } from '../../lib/sentenceTTS'
 import { useProactiveLog } from '../../lib/proactive'
 import { LiveAssist } from './LiveAssist'
 import { normalizeTranscript } from '../../lib/transcriptNormalizer'
-import { sendWithOpenAiProvider } from '../../lib/chatProvider'
+import { sendWithOpenAiProviderStreaming } from '../../lib/chatProvider'
 import { consolidateTurn } from '../../lib/memoryBridge'
 import ModePresetManagerModal from './ModePresetManagerModal'
 import { Toaster } from './Toaster'
@@ -1818,14 +1818,24 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     allowRecovery = true,
   ) => {
     const startedAt = performance.now()
+    const voiceSynth = async (text: string) => synthesizeVoiceReply({ text })
     setThinking(true)
     setLiveThroughput(null)
 
     try {
       const runtime = await loadRuntimeConfig()
       if (runtime.chat.provider === 'OpenAiCompatible') {
-        const finalText = await sendWithOpenAiProvider(activeMode, prompt)
-        const createdId = addMessage({ role: 'ai', content: finalText, time: nowClock(), focus: turnFocusRef.current ?? undefined })
+        // Streaming: primer token ~1-2s, sentenceTTS suena mientras llega el resto
+        const createdId = addMessage({ role: 'ai', content: '', time: nowClock(), focus: turnFocusRef.current ?? undefined })
+        sentenceTTSRef.current?.stop()
+        sentenceTTSRef.current = new SentenceTTSScheduler(voiceSynth, 1.0, () => {})
+        let streamedText = ''
+        const finalText = await sendWithOpenAiProviderStreaming(activeMode, prompt, (delta) => {
+          streamedText += delta
+          appendMessageDelta(createdId, delta)
+          sentenceTTSRef.current?.feed(delta)
+        })
+        sentenceTTSRef.current?.flush(finalText.slice(streamedText.length))
         play('seal')
         void speakWithKivaVoice(finalText, createdId)
         const apiMs = Math.max(1, Math.round(performance.now() - startedAt))
@@ -1891,7 +1901,6 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
       // Sentence-level TTS — genera audio por oración durante el streaming.
       // La primera oración suena mientras el resto del texto sigue llegando.
-      const voiceSynth = async (text: string) => synthesizeVoiceReply({ text })
       sentenceTTSRef.current?.stop()
       sentenceTTSRef.current = new SentenceTTSScheduler(voiceSynth, 1.0, () => {})
       const sentenceTTS = sentenceTTSRef.current

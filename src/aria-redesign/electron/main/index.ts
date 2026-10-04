@@ -2356,6 +2356,98 @@ app.whenReady().then(async () => {
     }
   })
 
+  // Streaming chat — mismo body que chat-response pero con stream:true.
+  // Los deltas viajan por el canal aria:chat-stream-event como el proxy API.
+  ipcMain.handle(
+    'aria:chat-response-stream',
+    async (event, payload: { input?: unknown[]; instructions?: string; requestId: string }) => {
+      const requestId = payload.requestId
+      const pushDelta = (delta: string) => {
+        if (!event.sender.isDestroyed()) {
+          event.sender.send('aria:chat-stream-event', { requestId, type: 'chunk', chunk: delta })
+        }
+      }
+      const pushDone = (error?: string) => {
+        if (!event.sender.isDestroyed()) {
+          event.sender.send('aria:chat-stream-event', { requestId, type: 'done', error })
+        }
+      }
+
+      try {
+        const { settings } = await loadSettings()
+        const chat = getChatRuntime(settings)
+        if (chat.provider !== 'OpenAiCompatible') {
+          throw new Error('El proveedor de chat activo no es OpenAiCompatible.')
+        }
+        const { body } = buildChatRequestBody(
+          chat.model,
+          chat.endpoint,
+          payload.instructions,
+          (Array.isArray(payload.input) ? payload.input : []) as ChatInputItem[],
+        )
+        const streamBody = { ...body, stream: true }
+        const response = await withTimeout(
+          async (signal) => fetch(new URL(chat.endpoint, chat.baseUrl), {
+            method: 'POST',
+            headers: await chatHeaders(),
+            body: JSON.stringify(streamBody),
+            signal,
+          }),
+          chat.timeoutSeconds * 1000,
+        )
+        if (!response.ok) {
+          await readChatError(response)
+          pushDone('Chat API error')
+          return
+        }
+        if (!response.body) {
+          pushDone('Sin body de streaming')
+          return
+        }
+
+        const reader = response.body.getReader()
+        const decoder = new TextDecoder()
+        let sse = ''
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          sse += decoder.decode(value, { stream: true })
+          // extraer líneas data: completas
+          let idx: number
+          while ((idx = sse.indexOf(String.fromCharCode(10))) >= 0) {
+            const line = sse.slice(0, idx).trim()
+            sse = sse.slice(idx + 1)
+            if (!line.startsWith('data:')) continue
+            const data = line.slice(5).trim()
+            if (data === '[DONE]') continue
+            try {
+              const parsed = JSON.parse(data) as Record<string, unknown>
+              // Responses API delta
+              if (typeof parsed.delta === 'string' && parsed.delta) {
+                pushDelta(parsed.delta)
+              }
+              // Chat Completions delta
+              const choices = parsed.choices as Array<{ delta?: { content?: string } }> | undefined
+              const choiceDelta = choices?.[0]?.delta?.content
+              if (choiceDelta) {
+                pushDelta(choiceDelta)
+              }
+              // Responses API: output_text done
+              if (parsed.type === 'response.completed') {
+                break
+              }
+            } catch {
+              // no es JSON válido — línea de keepalive o padding, ignorar
+            }
+          }
+        }
+        pushDone()
+      } catch (error) {
+        pushDone(error instanceof Error ? error.message : String(error))
+      }
+    },
+  )
+
   ipcMain.handle('aria:chat-probe', async (_event, override?: ChatRuntimeUpdatePayload) => {
     try {
       const { settings } = await loadSettings()

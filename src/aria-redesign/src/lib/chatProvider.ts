@@ -150,6 +150,64 @@ export const sendWithOpenAiProvider = async (mode: PromptMode, prompt: string) =
   return text
 }
 
+/** Streaming: llama al LLM con stream:true y emite deltas en vivo. */
+export const sendWithOpenAiProviderStreaming = async (
+  mode: PromptMode,
+  prompt: string,
+  onDelta: (delta: string) => void,
+): Promise<string> => {
+  const provider: ChatProvider = 'OpenAiCompatible'
+  const histories = readHistories()
+  const previous = trimHistory(histories[historyKey(provider, mode)] || [])
+  const pending = trimHistory([...previous, { role: 'user', content: prompt }])
+  const input = pending.map((turn) => ({
+    role: turn.role,
+    content: [{ type: turn.role === 'assistant' ? 'output_text' : 'input_text', text: turn.content }],
+  }))
+  const instructions = await buildMemoryInstructions(prompt, modeInstructions(mode), mode)
+  const bridge = window.ariaDesktop
+  if (!bridge?.chatResponseStream || !bridge?.onChatStreamEvent) {
+    // fallback: sin streaming disponible, usar la ruta no-streaming
+    return sendWithOpenAiProvider(mode, prompt)
+  }
+
+  const requestId = `stream-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  let fullText = ''
+  let done = false
+  let streamError: string | null = null
+
+  const unsubscribe = bridge.onChatStreamEvent((ev) => {
+    if (ev.requestId !== requestId) return
+    if (ev.type === 'chunk' && ev.chunk) {
+      fullText += ev.chunk
+      onDelta(ev.chunk)
+    } else if (ev.type === 'done') {
+      done = true
+      if (ev.error) streamError = ev.error
+    }
+  })
+
+  try {
+    bridge.chatResponseStream({ input, instructions, requestId })
+    // esperar a que done llegue (polling porque el IPC no devuelve el texto completo)
+    const startTime = Date.now()
+    while (!done && Date.now() - startTime < 120_000) {
+      await new Promise((r) => setTimeout(r, 80))
+    }
+    if (streamError) throw new Error(streamError)
+    if (!done) throw new Error('Streaming timeout (120s).')
+  } finally {
+    unsubscribe()
+  }
+
+  if (!fullText.trim()) throw new Error('Streaming devolvió texto vacío.')
+  const stored = trimHistory([...pending, { role: 'assistant', content: fullText }])
+  writeHistory(provider, mode, stored)
+  void saveTaskState(mode, stored, prompt, fullText)
+  void consolidateTurn(prompt, fullText)
+  return fullText
+}
+
 /** Guarda el estado vivo del modo (L1): ultima intencion + resumen breve. */
 const saveTaskState = async (mode: PromptMode, stored: StoredTurn[], prompt: string, reply: string) => {
   try {
