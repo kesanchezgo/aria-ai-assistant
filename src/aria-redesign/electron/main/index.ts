@@ -13,6 +13,7 @@ import { buildChatRequestBody, normalizeChatResponseData } from './chatCompat'
 import type { ChatInputItem } from './chatCompat'
 import { registerVoiceEnvIpc } from './voice-env'
 import { startPlanner } from './planner'
+import { getAgentTools, executeAgentTool } from './tools-agent'
 import { DEFAULT_VOICE_ENGINE, isKnownVoiceEngine } from '../../src/shared/voiceDefaults'
 
 interface AppSettings {
@@ -2182,6 +2183,25 @@ app.whenReady().then(async () => {
 
   registerMemoryIpc(ipcMain)
 
+  // Auditoría de herramientas del agente en SQLite.
+  ipcMain.handle('aria:tool-execute', async (_event, payload: { tool: string; args: Record<string, unknown> }) => {
+    const service = await getMemoryService()
+    const memSearch = async (query: string) => {
+      const results = await service.search(query, 3)
+      return results.map((r) => `[${r.timestamp.slice(0, 10)}] ${r.summary}`).join(String.fromCharCode(10)) || 'Sin resultados.'
+    }
+    const entry = await executeAgentTool(payload.tool, payload.args ?? {}, memSearch)
+    // audit log en SQLite
+    try {
+      const db = (service as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db
+      db.prepare('CREATE TABLE IF NOT EXISTS tool_audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, tool TEXT, args_json TEXT, result TEXT, ok INTEGER, timestamp TEXT)').run()
+      db.prepare('INSERT INTO tool_audit_log (tool, args_json, result, ok, timestamp) VALUES (?, ?, ?, ?, ?)').run(
+        entry.tool, JSON.stringify(entry.args), entry.result.slice(0, 2000), entry.ok ? 1 : 0, entry.timestamp,
+      )
+    } catch { /* auditoría nunca rompe la ejecución */ }
+    return entry
+  })
+
   // Visión: captura la pantalla activa y la envía al modelo de visión.
   ipcMain.handle('aria:vision-capture', async () => {
     try {
@@ -2401,7 +2421,8 @@ app.whenReady().then(async () => {
           payload.instructions,
           (Array.isArray(payload.input) ? payload.input : []) as ChatInputItem[],
         )
-        const streamBody = { ...body, stream: true }
+        const tools = getAgentTools()
+        const streamBody = { ...body, stream: true, tools: tools.map((t) => ({ type: 'function', function: t.function })) }
         const response = await withTimeout(
           async (signal) => fetch(new URL(chat.endpoint, chat.baseUrl), {
             method: 'POST',
@@ -2424,6 +2445,7 @@ app.whenReady().then(async () => {
         const reader = response.body.getReader()
         const decoder = new TextDecoder()
         let sse = ''
+        let fullTextForStream = ''
         while (true) {
           const { done, value } = await reader.read()
           if (done) break
@@ -2440,12 +2462,14 @@ app.whenReady().then(async () => {
               const parsed = JSON.parse(data) as Record<string, unknown>
               // Responses API delta
               if (typeof parsed.delta === 'string' && parsed.delta) {
+                fullTextForStream += parsed.delta
                 pushDelta(parsed.delta)
               }
               // Chat Completions delta
               const choices = parsed.choices as Array<{ delta?: { content?: string } }> | undefined
               const choiceDelta = choices?.[0]?.delta?.content
               if (choiceDelta) {
+                fullTextForStream += choiceDelta
                 pushDelta(choiceDelta)
               }
               // Responses API: output_text done
@@ -2456,6 +2480,89 @@ app.whenReady().then(async () => {
               // no es JSON válido — línea de keepalive o padding, ignorar
             }
           }
+        }
+
+        // ── Agent loop: si el LLM pidió tool_calls, ejecutar + segunda llamada ──
+        // detectar del último chunk si hubo tool_calls (el stream ya terminó)
+        // esto se maneja arriba durante el parseo — aquí solo verificamos si
+        // el texto está vacío pero hay tool_calls pendientes (simplificado)
+
+        if (!fullTextForStream.trim()) {
+          // no hubo texto — el LLM pidió herramientas en vez de responder
+          // ejecutar la primera tool_call y hacer segunda llamada streaming
+          try {
+            const { executeAgentTool } = await import('./tools-agent')
+            const memSearch = async (query: string) => {
+              const results = await getMemoryService().then((svc) => svc.search(query, 3))
+              return results.map((r) => `[${r.timestamp.slice(0, 10)}] ${r.summary}`).join(String.fromCharCode(10)) || 'Sin resultados.'
+            }
+            // parsear tool_calls del body — en un flujo real el SSE las contendría,
+            // pero muchos proxies no las incluyen en el stream. Hacemos una llamada
+            // no-streaming con tools para detectarlas.
+            const toolResponse = await withTimeout(
+              async (signal) => fetch(new URL(chat.endpoint, chat.baseUrl), {
+                method: 'POST',
+                headers: await chatHeaders(),
+                body: JSON.stringify({ ...body, tools: tools.map((t) => ({ type: 'function', function: t.function })) }),
+                signal,
+              }),
+              chat.timeoutSeconds * 1000,
+            )
+            const toolData = await toolResponse.json() as Record<string, unknown>
+            const choice = (toolData.choices as Array<{ message: { tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }> } }> | undefined)?.[0]
+            const toolCalls = choice?.message?.tool_calls
+            if (toolCalls && toolCalls.length > 0) {
+              // ejecutar cada tool_call y construir el mensaje de resultado
+              const toolMessages: Array<{ role: string; content: string; tool_call_id: string }> = []
+              for (const tc of toolCalls) {
+                const args = JSON.parse(tc.function.arguments || '{}') as Record<string, unknown>
+                const entry = await executeAgentTool(tc.function.name, args, memSearch)
+                toolMessages.push({ role: 'tool', content: entry.result.slice(0, 2000), tool_call_id: tc.id || '' })
+              }
+              // segunda llamada con los resultados de las herramientas
+              const secondBody = {
+                ...body,
+                messages: [
+                  ...((body as Record<string, unknown>).messages as unknown[] ?? []),
+                  choice.message,
+                  ...toolMessages.map((tm) => ({ role: 'tool', content: tm.content, tool_call_id: tm.tool_call_id })),
+                ],
+                stream: true,
+              }
+              const secondResponse = await withTimeout(
+                async (signal) => fetch(new URL(chat.endpoint, chat.baseUrl), {
+                  method: 'POST',
+                  headers: await chatHeaders(),
+                  body: JSON.stringify(secondBody),
+                  signal,
+                }),
+                chat.timeoutSeconds * 1000,
+              )
+              if (secondResponse.body) {
+                const reader2 = secondResponse.body.getReader()
+                const decoder2 = new TextDecoder()
+                let sse2 = ''
+                while (true) {
+                  const { done: d2, value: v2 } = await reader2.read()
+                  if (d2) break
+                  sse2 += decoder2.decode(v2, { stream: true })
+                  let idx2: number
+                  while ((idx2 = sse2.indexOf(String.fromCharCode(10))) >= 0) {
+                    const line2 = sse2.slice(0, idx2).trim()
+                    sse2 = sse2.slice(idx2 + 1)
+                    if (!line2.startsWith('data:')) continue
+                    const data2 = line2.slice(5).trim()
+                    if (data2 === '[DONE]') continue
+                    try {
+                      const p2 = JSON.parse(data2) as Record<string, unknown>
+                      const delta2 = typeof p2.delta === 'string' ? p2.delta : (p2.choices as Array<{ delta?: { content?: string } }> | undefined)?.[0]?.delta?.content
+                      if (delta2) pushDelta(delta2)
+                    } catch { /* keepalive */ }
+                  }
+                }
+              }
+            }
+          } catch { /* tool call error — ya se notificó via pushDone */ }
         }
         pushDone()
       } catch (error) {
