@@ -1,8 +1,26 @@
-# AI Assistant Cloud-First (WPF + API REST)
+# KIVA — AI Assistant (cognitive twin console)
 
-Cliente de escritorio para Windows orientado a asistencia conversacional en tiempo real.
+KIVA es un gemelo cognitivo de escritorio para Windows: consola conversacional en
+tiempo real con memoria persistente (HOCMA), voz local y aislamiento dual-tenant.
+
+**La interfaz principal es la consola KIVA (Electron)** en
+`src/aria-redesign` — reconstruida 1:1 sobre el mock de diseño (ver
+[src/aria-redesign/README.md](src/aria-redesign/README.md)). El cliente WPF
+(`src/AIAssistant.ClientApp`) actúa como puente de sesión capturada en el
+puerto 8010 y conserva su propio overlay y hotkeys.
 
 Estado actual de implementacion:
+- Consola KIVA (Electron) completa: chat con enfoque adaptativo (AUTO + lentes),
+  sello de enfoque por turno e inspector cognitivo con datos reales del gate.
+- HUD overlay funcional sobre el escritorio: campo holografico con tarjetas
+  reales (memoria/perfil/tareas/bitacora/grafos), radar cruzando ventanas,
+  modo fantasma, anclas y telemetria honesta (STANDBY hasta haber medicion).
+- Memoria HOCMA en Electron: episodicos L2, perfil, tarea por modo, ledger de
+  decisiones sellado, aislamiento dual-tenant y 121 pruebas de regresion.
+- Voz local con provisioning on-demand: Kokoro-82M (8021), F5/Chatterbox (8020)
+  o voz del sistema; instalacion de engines desde Settings.
+- Sonido de consola WebAudio: cues tonales, reactor de fondo y sello de
+  respuesta; silenciable desde la UI.
 - Solucion .NET 8 creada con arquitectura por capas.
 - Cliente WPF funcional para probar conexion con API, inicializar sesion y enviar turnos de texto.
 - Cliente REST tipado para endpoints de sesion/conversacion.
@@ -35,16 +53,22 @@ Proyectos principales:
 - src/aria-redesign (React + Tailwind v4 + Motion + Electron-Vite)
 - tests/AIAssistant.Tests
 
-## Rediseño ARIA v2.1 (React + Electron)
+## Consola KIVA (Electron) — interfaz principal
 
-Se agrego un modulo de rediseño visual en:
-- src/aria-redesign
+El modulo `src/aria-redesign` es hoy la UI completa del asistente (no un
+rediseño en curso): consola 1:1 con el mock de diseño, HUD overlay funcional
+sobre el escritorio, memoria HOCMA integrada y voz local. Detalles de
+arquitectura, contrato entre ventanas y provisioning de voz en su propio README.
 
 Incluye:
-- Panel Principal y Vista Overlay con estetica futurista HUD.
-- Integracion con API real (`/health`, `/sessions`, `/message`).
+- Panel Principal y Vista Overlay (HUD) 1:1 con el mock de diseño.
+- Integracion con API real (`/health`, `/sessions`, `/message`) y proveedor
+  OpenAI-compatible configurable.
 - Runtime desktop via Electron-Vite con lectura de configuracion desde `src/AIAssistant.ClientApp/appsettings.json`.
-- Captura de audio real SYS/MIC en Electron con deteccion de turnos y transcripcion (`WhisperLocal` u `OpenAiCompatible`).
+- Captura de audio real SYS/MIC en Electron con deteccion de turnos, streaming
+  STT (`WhisperLocal`/`OpenAiCompatible`/puente) y voz por oracion.
+- Memoria HOCMA en el proceso Electron (`electron/memory/*`) con IPC propio y
+  suite de regresion (`npm run test:memory`, 121 pruebas).
 
 Comandos (desde raiz del repo):
 
