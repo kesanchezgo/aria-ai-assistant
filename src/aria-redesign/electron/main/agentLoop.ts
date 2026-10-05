@@ -55,8 +55,18 @@ const TOOL_DATA_BOUNDARY_NOTE =
 
 export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void> {
   const { deps, timeoutMs, requestBody, tools, activeOperator, executeAgentTool, memorySearch, controller } = params
-  const toolDefs = tools.map((t) => ({ type: 'function', function: t.function }))
+  // Compatibilidad de wire shapes: el bucle de herramientas asume Chat
+  // Completions (messages/tool_calls). Con un endpoint Responses API
+  // (instructions/input, function_call items) las herramientas NO se
+  // envían: una ronda única de streaming, sin body híbrido roto.
+  const isChatCompletionsShape = Array.isArray(requestBody.messages)
+  const toolDefs = isChatCompletionsShape
+    ? tools.map((t) => ({ type: 'function', function: t.function }))
+    : []
   const conversationMessages: unknown[] = ((requestBody.messages as unknown[] | undefined) ?? []).slice()
+  if (!isChatCompletionsShape && tools.length > 0) {
+    deps.pushDelta('\n\n[AGENTE] El endpoint activo usa Responses API: las herramientas del agente requieren chat/completions y están desactivadas para este turno.')
+  }
   // el presupuesto es configurable por env para poder testear el deadline
   const loopBudgetMs = Number(process.env.KIVA_AGENT_BUDGET_MS) || AGENT_LOOP_BUDGET_MS
   const loopDeadline = Date.now() + loopBudgetMs
@@ -70,7 +80,9 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
   )
 
   const runStreamRound = async (): Promise<{ toolCalls: StreamToolCall[]; assistantText: string }> => {
-    const streamBody = { ...requestBody, messages: conversationMessages, stream: true, tools: toolDefs }
+    const streamBody = isChatCompletionsShape
+      ? { ...requestBody, messages: conversationMessages, stream: true, tools: toolDefs }
+      : { ...requestBody, stream: true }
     // El timer de fetch cubre el menor entre el timeout configurado y el
     // presupuesto RESTANTE del loop: al agotarse aborta a mitad de stream
     // (el catch del handler lo reporta como error, no como done normal).
@@ -177,7 +189,7 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
 
     // El stream no produjo texto ni tool_calls: discovery sin stream (muchos
     // proxies no streaman tool_calls, o no streaman contenido multimodal).
-    if (tools.length === 0) break
+    if (tools.length === 0 || !isChatCompletionsShape) break
     if (round === MAX_TOOL_ROUNDS) break
 
     const toolTimeoutId = deps.armTimer(Math.min(timeoutMs, Math.max(1_000, loopDeadline - Date.now())))

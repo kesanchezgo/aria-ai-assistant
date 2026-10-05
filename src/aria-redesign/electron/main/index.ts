@@ -1087,7 +1087,7 @@ ipcMain.handle('aria:select-whisper-file', async (event, kind: unknown) => {
   }
   // escribirlo en appsettings desde el main (ruta confiable, no del renderer),
   // serializado con el mutex de settings
-  return withSettingsLock(async () => {
+  return await withSettingsLock(async () => {
     const writable = await loadSettingsForWrite()
     if (!writable.settingsPath || !writable.raw) {
       return { ok: false, error: 'No se encontró appsettings.json.' }
@@ -2609,7 +2609,9 @@ app.whenReady().then(async () => {
         // TODO el read-modify-write dentro del mutex de settings: sin esto,
         // un save concurrente con el selector de whisper o la migración pisa
         // cambios y colisiona el .tmp compartido.
-        return withSettingsLock(async () => {
+        // await: un rechazo del lock/flujo debe caer al catch exterior y
+        // llegar como { ok: false } estructurado, no como rejection de IPC
+        return await withSettingsLock(async () => {
           const writable = await loadSettingsForWrite()
           if (!writable.settingsPath) {
             return {

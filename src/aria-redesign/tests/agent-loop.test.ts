@@ -148,6 +148,28 @@ test('error del loop: el deadline se cancela (sin timer huérfano ni abort tard�
   process.env.KIVA_AGENT_BUDGET_MS = ''
 })
 
+test('Responses API: una ronda de streaming, sin tools ni body híbrido', async () => {
+  const deltas: string[] = []
+  const audits: Array<{ tool: string; ok: boolean }> = []
+  const seenBodies: Array<Record<string, unknown>> = []
+  await runAgentStreamLoop({
+    deps: makeDeps(async (body) => {
+      seenBodies.push(body)
+      return makeResponse(textBody('respuesta responses'))
+    }, deltas, audits),
+    ...baseParams,
+    requestBody: { model: 'test', instructions: 'sys', input: [{ role: 'user', content: 'x' }] },
+    tools: [{ type: 'function', function: { name: 'list_files', description: '', parameters: {} } }],
+    executeAgentTool: async () => {
+      throw new Error('las herramientas NO debían ejecutarse con Responses API')
+    },
+  })
+  assert.ok(seenBodies.every((b) => !('messages' in b)), `el body no debe llevar messages en shape Responses: ${JSON.stringify(seenBodies[0]).slice(0, 160)}`)
+  assert.ok(seenBodies.every((b) => !('tools' in b)), 'sin tools en shape Responses')
+  assert.ok(deltas.some((d) => d.includes('chat/completions')), 'aviso visible de tools desactivadas')
+  assert.ok(deltas.join('').includes('respuesta responses'), 'la respuesta final llega al usuario')
+})
+
 test('presupuesto agotado: abort en vuelo con motivo visible en el chat', async () => {
   process.env.KIVA_AGENT_BUDGET_MS = String(2_500)
   const deltas: string[] = []
