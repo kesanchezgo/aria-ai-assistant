@@ -1,19 +1,24 @@
 /**
  * Aceptación integrada KIVA — sin funcionalidades nuevas, solo verificación.
  *
- * Lanza la app Electron real (build de out/) con CDP, y ejecuta 5 escenarios
- * en orden contra servicios REALES (proxy gmifree :6660, Kokoro :8021):
+ * Lanza la app Electron real (build de out/) con CDP y ejecuta 5 escenarios
+ * contra servicios REALES (proxy gmifree :6660, Kokoro :8021):
  *
- *   1. Chat en streaming por la UI real (omnibar → feed).
- *   2. Tool calling (list_files) + auditoría en tool_audit_log.
- *   3. Voz Kokoro (renderer → main → :8021) + interrupción con STOP.
- *   4. Visión (Ctrl+K → "Ver mi pantalla" → captura armada → modelo).
- *   5. Cambio de operador + aislamiento (tools desactivadas, memoria).
+ *   1. Chat en streaming: el marcador debe aparecer en la RESPUESTA del
+ *      asistente (≥2 ocurrencias: burbuja del usuario + reply).
+ *   2. Tool calling: fila NUEVA de list_files con ok=1 en tool_audit_log.
+ *   3. Voz: audioBase64 decodificado como WAV/RIFF válido + reproducción real
+ *      (hook sobre HTMLAudioElement.play) + STOP detiene audio y texto.
+ *   4. Visión: captura armada + el modelo LEE un nonce dejado en pantalla
+ *      (correspondencia descripción↔imagen).
+ *   5. Operador: aislamiento de memoria CONFIDENTIAL_VAULT + 0 tools; estado
+ *      RESTAURADO en finally (operador y episodio de prueba borrado).
  *
- * Ejecutar:  node scripts/acceptance.mjs          (desde src/aria-redesign)
+ * Ejecutar:  node scripts/acceptance.mjs            (desde src/aria-redesign)
+ *            ACCEPT_ONLY=4 node scripts/acceptance.mjs   (un solo escenario)
  * Requiere:  build previo (npm run build:electron), proxy y Kokoro arriba.
  */
-import { spawn } from 'node:child_process'
+import { spawn, execFileSync } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -42,24 +47,30 @@ class Cdp {
     ws.addEventListener('message', (ev) => {
       const msg = JSON.parse(ev.data)
       if (msg.id && this.pending.has(msg.id)) {
-        const { resolve, reject } = this.pending.get(msg.id)
+        const { resolve, reject, timer } = this.pending.get(msg.id)
+        clearTimeout(timer)
         this.pending.delete(msg.id)
         msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result)
       }
     })
   }
-  send(method, params = {}) {
+  send(method, params = {}, timeoutMs = 30_000) {
     const id = this.nextId++
-    const p = new Promise((res, rej) => this.pending.set(id, { resolve: res, reject: rej }))
-    this.ws.send(JSON.stringify({ id, method, params }))
-    return p
+    return new Promise((res, rej) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        rej(new Error(`CDP ${method} sin respuesta en ${timeoutMs}ms`))
+      }, timeoutMs)
+      this.pending.set(id, { resolve: res, reject: rej, timer })
+      this.ws.send(JSON.stringify({ id, method, params }))
+    })
   }
   async eval(expression, timeoutMs = 30_000) {
     const res = await this.send('Runtime.evaluate', {
       expression,
       awaitPromise: true,
       returnByValue: true,
-    })
+    }, timeoutMs)
     if (res.exceptionDetails) {
       const d = res.exceptionDetails
       throw new Error(d.exception?.description || d.text || 'eval error')
@@ -83,38 +94,32 @@ class Cdp {
 // better-sqlite3 está compilado para el ABI de Electron: desde node sistema
 // la auditoría se lee con el sqlite3 del Python del sistema.
 
-async function auditCount() {
-  const { execFileSync } = await import('node:child_process')
-  try {
-    const out = execFileSync('python', [
-      '-c',
-      "import sqlite3;c=sqlite3.connect(r'" + DB_PATH.replace(/\\/g, '\\\\') + "');print(c.execute('SELECT COUNT(*) FROM tool_audit_log').fetchone()[0])",
-    ], { encoding: 'utf-8', timeout: 15_000 })
-    return Number(out.trim()) || 0
-  } catch { return 0 } // tabla puede no existir aún
+const pySql = (sql) => {
+  // SQL con triple-quote de Python (admite comillas simples del WHERE);
+  // el caller decide qué imprimir.
+  return execFileSync('python', [
+    '-c',
+    "import sqlite3;c=sqlite3.connect(r'" + DB_PATH.replace(/\\/g, '\\\\') + "');" + sql,
+  ], { encoding: 'utf-8', timeout: 15_000 })
 }
 
-/** Filas EJECUTADAS (ok=1): los intentos rechazados (ok=0) no cuentan. */
-async function auditOkCount() {
-  const { execFileSync } = await import('node:child_process')
+/** Filas que cumplan tool/ok (null = comodín). */
+async function auditCount(tool = null, ok = null) {
+  const conds = []
+  if (tool) conds.push(`tool='${tool}'`)
+  if (ok !== null) conds.push(`ok=${ok ? 1 : 0}`)
+  const where = conds.length ? ` WHERE ${conds.join(' AND ')}` : ''
   try {
-    const out = execFileSync('python', [
-      '-c',
-      "import sqlite3;c=sqlite3.connect(r'" + DB_PATH.replace(/\\/g, '\\\\') + "');print(c.execute('SELECT COUNT(*) FROM tool_audit_log WHERE ok=1').fetchone()[0])",
-    ], { encoding: 'utf-8', timeout: 15_000 })
-    return Number(out.trim()) || 0
-  } catch { return 0 }
+    const out = pySql(`print(c.execute('''SELECT COUNT(*) FROM tool_audit_log${where}''').fetchone())`)
+    const m = out.match(/\((\d+),\)/) // fetchone() → (n,)
+    return m ? Number(m[1]) : 0
+  } catch { return 0 } // tabla puede no existir aún
 }
 
 /** Últimas filas de tool_audit_log para atribuir cambios de conteo. */
 async function auditLast(n = 4) {
-  const { execFileSync } = await import('node:child_process')
   try {
-    const out = execFileSync('python', [
-      '-c',
-      "import sqlite3;c=sqlite3.connect(r'" + DB_PATH.replace(/\\/g, '\\\\') + "');"
-      + "print('; '.join(f'{r[0]}|ok={r[1]}|{r[2]}' for r in c.execute('SELECT tool, ok, timestamp FROM tool_audit_log ORDER BY id DESC LIMIT " + Number(n) + "')))",
-    ], { encoding: 'utf-8', timeout: 15_000 })
+    const out = pySql(`print(c.execute('''SELECT tool, ok, timestamp FROM tool_audit_log ORDER BY id DESC LIMIT ${Number(n)}''').fetchall())`)
     return out.trim()
   } catch (e) { return `sin acceso: ${String(e).slice(0, 80)}` }
 }
@@ -148,12 +153,30 @@ const pressEnter = (elementExpr) => `(() => {
 
 const bodyText = `document.body.innerText`
 const bodyLen = `document.body.innerText.length`
-const hasText = (t) => `document.body.innerText.includes(${JSON.stringify(t)})`
+const countOccurrences = (t) => `document.body.innerText.split(${JSON.stringify(t)}).length - 1`
 const stopVisible = `!!document.querySelector('[aria-label="Stop"]')`
 const sendVisible = `!!document.querySelector('[aria-label="Send"]')`
 const clickStop = `(() => { document.querySelector('[aria-label="Stop"]')?.click(); return true })()`
 const TEXTAREA = `document.querySelector('textarea')`
-const visibleInput = `[...document.querySelectorAll('input')].find((i) => i.offsetParent !== null)`
+
+/** Hook de reproducción real: cuenta audio.play() y guarda el último elemento. */
+const installAudioHook = `(() => {
+  if (window.__accAudioHooked) return true
+  window.__accAudioHooked = true
+  window.__accAudioPlays = 0
+  const orig = HTMLAudioElement.prototype.play
+  HTMLAudioElement.prototype.play = function (...args) {
+    window.__accAudioPlays++
+    window.__accLastAudio = this
+    return orig.apply(this, args)
+  }
+  return true
+})()`
+const audioPlays = `(window.__accAudioPlays ?? 0)`
+const lastAudioState = `(() => {
+  const a = window.__accLastAudio
+  return a ? JSON.stringify({ paused: a.paused, src: (a.src || '').slice(0, 40) }) : 'null'
+})()`
 
 /** Si quedó un turno en curso de un escenario anterior, abortarlo y esperar calma. */
 async function calmDown(cdp) {
@@ -173,7 +196,7 @@ async function dumpState(cdp) {
     return await cdp.eval(`(() => {
       const t = document.body.innerText
       return JSON.stringify({
-        tail: t.slice(-260).replace(/\\s+/g, ' '),
+        tail: t.slice(-260).replace(/[\\s]+/g, ' '),
         busy: !!document.querySelector('[aria-label="Stop"]'),
         streamId: window.__activeChatStreamId ?? null,
       })
@@ -186,7 +209,7 @@ async function dumpState(cdp) {
 async function launchApp() {
   // electron.exe directo: spawn de .cmd requiere shell en node moderno
   const electronBin = resolve(APP_DIR, 'node_modules', 'electron', 'dist', 'electron.exe')
-  const { openSync } = await import('node:fs')
+  const { openSync, appendFileSync } = await import('node:fs')
   const logFd = openSync(ELECTRON_LOG, 'a')
   const child = spawn(electronBin, ['.', `--remote-debugging-port=${CDP_PORT}`], {
     cwd: APP_DIR,
@@ -194,7 +217,9 @@ async function launchApp() {
     detached: false,
     windowsHide: true,
   })
-  child.on('exit', (code) => appendFileSync(ELECTRON_LOG, `\n[acceptance] electron exit ${code}\n`))
+  child.on('exit', (code) => {
+    try { appendFileSync(ELECTRON_LOG, `\n[acceptance] electron exit ${code}\n`) } catch { /* log best-effort */ }
+  })
   return child
 }
 
@@ -209,6 +234,7 @@ async function connectCdp() {
         await new Promise((res, rej) => { ws.addEventListener('open', res, { once: true }); ws.addEventListener('error', rej, { once: true }) })
         const cdp = new Cdp(ws)
         await cdp.send('Runtime.enable')
+        await cdp.send('Page.enable').catch(() => {})
         return cdp
       }
     } catch { /* app aún arrancando */ }
@@ -217,47 +243,95 @@ async function connectCdp() {
   throw new Error('No apareció la ventana KIVA por CDP en 60s')
 }
 
+/** Trae la ventana KIVA al frente: sin esto, la captura de pantalla graba
+ *  la ventana que esté en primer plano del usuario (Figma, etc.). */
+async function bringToFront(cdp) {
+  await cdp.send('Page.bringToFront').catch(() => {})
+  await cdp.eval(`(() => { window.focus(); return true })()`, 5_000).catch(() => {})
+  await sleep(800)
+}
+
 /* ── escenarios ───────────────────────────────────────────────────────────── */
 
 async function scenarioChat(cdp) {
   await cdp.eval(typeInto(TEXTAREA, 'Responde EXACTAMENTE con la palabra ECOACEPTACION4466 y nada más.'))
-  const lenBefore = await cdp.eval(bodyLen)
   await cdp.eval(pressEnter(TEXTAREA))
-  await cdp.waitFor('texto nuevo renderizado', `document.body.innerText.length > ${lenBefore} + 10`, 30_000)
-  // fin del turno: botón Send de vuelta (pasó por Stop) o marcador ya visible
-  await cdp.waitFor('turno terminado', `${sendVisible} || ${hasText('ECOACEPTACION4466')}`, 150_000)
+  // La respuesta del asistente es la 2ª ocurrencia (1ª = la burbuja del prompt)
+  await cdp.waitFor('respuesta del asistente con el marcador (≥2 ocurrencias)', `${countOccurrences('ECOACEPTACION4466')} >= 2`, 150_000)
   await sleep(1_500)
-  if (!(await cdp.eval(hasText('ECOACEPTACION4466')))) {
-    throw new Error(`el modelo no repitió el marcador — ${await dumpState(cdp)}`)
-  }
+  const n = await cdp.eval(countOccurrences('ECOACEPTACION4466'))
+  if (n < 2) throw new Error(`solo ${n} ocurrencia(s) — el asistente no repitió el marcador — ${await dumpState(cdp)}`)
 }
 
 async function scenarioTools(cdp) {
-  const before = await auditCount()
-  await cdp.eval(typeInto(TEXTAREA, 'Usa la herramienta list_files sobre la ruta "." y responde mencionando al menos un archivo que veas.'))
-  await cdp.eval(pressEnter(TEXTAREA))
-  await cdp.waitFor('respuesta de list_files menciona package.json', hasText('package.json'), 150_000)
-  const after = await auditCount()
-  if (after <= before) throw new Error(`tool_audit_log no registró la llamada (antes=${before}, después=${after})`)
-  return `auditoría ${before}→${after}`
+  const before = await auditCount('list_files', true)
+  // el modelo puede no llamar la tool en un turno lento: reintento una vez
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    await cdp.eval(typeInto(TEXTAREA, `Usa la herramienta list_files sobre la ruta "." y responde mencionando al menos un archivo que veas.${attempt > 1 ? ' (intenta de nuevo la herramienta)' : ''}`))
+    await cdp.eval(pressEnter(TEXTAREA))
+    try {
+      await cdp.waitFor('respuesta menciona package.json', `document.body.innerText.includes('package.json') && !${stopVisible}`, 120_000)
+      break
+    } catch (e) {
+      if (attempt === 2) throw e
+      await calmDown(cdp)
+    }
+  }
+  await sleep(1_500)
+  const after = await auditCount('list_files', true)
+  if (after !== before + 1) {
+    throw new Error(`filas list_files ok=1 ${before}→${after} (esperado +1) · últimas: ${await auditLast(4)}`)
+  }
+  return `list_files ok=1 ${before}→${after}`
 }
 
 async function scenarioVoiceAndInterrupt(cdp) {
-  // 3a: síntesis Kokoro por la cadena real renderer → main → :8021
-  const synth = await cdp.eval(`(async () => {
-    const r = await window.ariaDesktop.voiceSynthesize({ text: 'Aceptación de voz KIVA cuatro cuatro seis seis.', engine: 'Kokoro' })
-    return JSON.stringify(r).slice(0, 300)
-  })()`)
-  if (/deshabilitada|"ok":false/.test(synth)) throw new Error(`síntesis rechazada: ${synth}`)
-  report('3a. Voz: síntesis Kokoro vía IPC', true, synth.slice(0, 120))
+  // 3a: síntesis Kokoro por la cadena real renderer → main → :8021, y el
+  // audioBase64 debe decodificarse como WAV RIFF/WAVE con contenido real.
+  // El main rechaza síntesis concurrentes: la cola TTS de un turno anterior
+  // puede estar drenando → reintentar con backoff.
+  let synth = null
+  let synthRaw = null
+  // El main rechaza síntesis concurrentes; el abort de un turno anterior deja
+  // el clip en vuelo sintetizando en Kokoro (CPU, proporcional al texto,
+  // hasta el TimeoutSeconds=300 de la config de voz).
+  for (let attempt = 1; attempt <= 30; attempt++) {
+    // timeout del eval 240s: el intento que TOMA el lock sintetiza de verdad
+    // (CPU, puede tardar); el rechazo por lock ocupado es inmediato
+    synthRaw = await cdp.eval(`(async () => {
+      const r = await window.ariaDesktop.voiceSynthesize({ text: 'Aceptación de voz KIVA cuatro cuatro seis seis.', engine: 'Kokoro' })
+      if (!r || r.ok === false) return JSON.stringify({ error: r?.error || 'ok=false' })
+      const bin = atob(r.audioBase64 || '')
+      const bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+      const riff = String.fromCharCode(...bytes.slice(0, 4))
+      const wave = String.fromCharCode(...bytes.slice(8, 12))
+      const sampleRate = bytes.length > 28 ? new DataView(bytes.buffer).getUint32(24, true) : 0
+      return JSON.stringify({ riff, wave, bytes: bytes.length, sampleRate })
+    })()`, 240_000)
+    synth = JSON.parse(synthRaw)
+    if (!synth.error) break
+    await sleep(8_000)
+  }
+  if (synth.error) throw new Error(`síntesis rechazada tras 30 intentos (~4min): ${synthRaw}`)
+  if (synth.riff !== 'RIFF' || synth.wave !== 'WAVE') {
+    throw new Error(`audio no es WAV RIFF/WAVE: ${JSON.stringify(synth)}`)
+  }
+  if (synth.bytes < 50_000) throw new Error(`WAV demasiado pequeño: ${synth.bytes} bytes`)
+  report('3a. Voz: síntesis Kokoro + WAV RIFF válido', true, `${(synth.bytes / 1024).toFixed(0)}KB @ ${synth.sampleRate}Hz`)
 
-  // 3b: interrupción — stream largo + STOP
-  await cdp.eval(typeInto(TEXTAREA, 'Escribe un ensayo muy largo de más de 900 palabras sobre la historia de la computación, sin parar.'))
+  // 3b: interrupción con reproducción REAL — hook sobre audio.play()
+  await cdp.eval(installAudioHook)
+  const playsBefore = await cdp.eval(audioPlays)
+  await cdp.eval(typeInto(TEXTAREA, 'Di exactamente: prueba de audio. Y luego escribe un ensayo muy largo de más de 900 palabras sobre la historia de la computación, sin parar.'))
   await cdp.eval(pressEnter(TEXTAREA))
   await cdp.waitFor('botón STOP visible (stream en curso)', stopVisible, 30_000)
+  // esperar a que la primera oración esté SONANDO de verdad (no clicar antes)
+  await cdp.waitFor('reproducción TTS real (audio.play() llamado)', `${audioPlays} > ${playsBefore}`, 90_000)
+  const playing = await cdp.eval(lastAudioState)
   const lenAtStop = (await cdp.eval(bodyText)).length
+  const playsAtStop = await cdp.eval(audioPlays)
   await cdp.eval(clickStop)
-  // el abort puede necesitar un segundo click (si el primero cayó en un render)
   let stopped = false
   try {
     await cdp.waitFor('botón SEND de vuelta (stream interrumpido)', sendVisible, 12_000)
@@ -266,115 +340,194 @@ async function scenarioVoiceAndInterrupt(cdp) {
     await cdp.eval(clickStop)
     try { await cdp.waitFor('botón SEND de vuelta (2º click)', sendVisible, 12_000); stopped = true } catch { /* sigue */ }
   }
-  if (!stopped) {
-    throw new Error(`STOP no interrumpió — ${await dumpState(cdp)}`)
-  }
-  await sleep(2_500)
+  if (!stopped) throw new Error(`STOP no interrumpió — ${await dumpState(cdp)}`)
+  await sleep(3_000)
+  // el audio activo debe quedar pausado y sin reproducciones nuevas
+  const afterAudio = await cdp.eval(lastAudioState)
+  const playsAfter = await cdp.eval(audioPlays)
   const lenAfter = (await cdp.eval(bodyText)).length
-  if (lenAfter > lenAtStop + 400) {
-    throw new Error(`el texto siguió creciendo tras STOP (+${lenAfter - lenAtStop} chars) — ${await dumpState(cdp)}`)
-  }
-  report('3b. Interrupción: STOP aborta stream y TTS', true, `texto estable tras stop (${lenAfter} chars)`)
+  const audioPaused = JSON.parse(afterAudio).paused
+  if (!audioPaused) throw new Error(`el TTS siguió sonando tras STOP — audio: ${afterAudio} — ${await dumpState(cdp)}`)
+  if (playsAfter > playsAtStop) throw new Error(`nuevas reproducciones tras STOP (${playsAtStop}→${playsAfter})`)
+  if (lenAfter > lenAtStop + 400) throw new Error(`el texto siguió creciendo tras STOP (+${lenAfter - lenAtStop} chars) — ${await dumpState(cdp)}`)
+  report('3b. Interrupción: STOP detiene stream + TTS', true, `audio pausado ✓, plays estables ${playsAtStop}→${playsAfter}, texto estable (${lenAfter} chars) — sonaba: ${playing}`)
 }
 
-async function scenarioVision(cdp, runtimeSnapshot) {
+async function scenarioVision(cdp) {
   // 4a: arm + captura REAL por los IPC de la app (mismo camino que el comando
-  // "Ver mi pantalla"), sin depender del command palette en automatización.
-  const cap = await cdp.eval(`(async () => {
-    await window.ariaDesktop.armDisplayCapture()
-    const c = await window.ariaDesktop.visionCapture()
-    return JSON.stringify({ ok: c?.ok === true, len: c?.imageBase64?.length ?? 0, error: c?.error ?? null })
-  })()`)
-  const capInfo = JSON.parse(cap)
-  if (!capInfo.ok || capInfo.len < 20_000) throw new Error(`captura sin imagen usable: ${cap}`)
+  // "Ver mi pantalla").
+  let capInfo = null
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await bringToFront(cdp)
+    const cap = await cdp.eval(`(async () => {
+      await window.ariaDesktop.armDisplayCapture()
+      const c = await window.ariaDesktop.visionCapture()
+      return JSON.stringify({ ok: c?.ok === true, len: c?.imageBase64?.length ?? 0, error: c?.error ?? null })
+    })()`)
+    capInfo = JSON.parse(cap)
+    if (capInfo.ok && capInfo.len >= 20_000) break
+    await sleep(3_000)
+  }
+  if (!capInfo.ok || capInfo.len < 20_000) {
+    throw new Error(`captura sin imagen usable tras 3 intentos (¿pantalla bloqueada?): ${JSON.stringify(capInfo)}`)
+  }
   report('4a. Visión: arm + captura de pantalla real', true, `PNG base64 ${capInfo.len} chars`)
 
-  // 4b: el mismo input multimodal que construye runVisionCapture, por el IPC
-  // de streaming — el modelo activo describe la captura.
-  const streamRes = await cdp.eval(`(async () => {
-    const cap2 = await window.ariaDesktop.armDisplayCapture().then(() => window.ariaDesktop.visionCapture())
-    if (!cap2?.ok) return JSON.stringify({ err: cap2?.error || 'captura falló' })
-    const requestId = 'accvision-' + Date.now()
-    let text = ''
-    let done = false
-    let err = null
-    const unsub = window.ariaDesktop.onChatStreamEvent((ev) => {
-      if (ev.requestId !== requestId) return
-      if (ev.type === 'chunk' && ev.chunk) text += ev.chunk
-      else if (ev.type === 'done') { done = true; if (ev.error) err = ev.error }
-    })
-    await window.ariaDesktop.chatResponseStream({
-      requestId,
-      input: [{ role: 'user', content: [
-        { type: 'text', text: 'Describe en una frase qué aplicación y contenido ves en esta captura de pantalla.' },
-        { type: 'image_url', image_url: { url: 'data:image/png;base64,' + cap2.imageBase64 } },
-      ] }],
-    })
-    const t0 = Date.now()
-    while (!done && Date.now() - t0 < 120_000) await new Promise((r) => setTimeout(r, 100))
-    unsub()
-    return JSON.stringify({ text: text.slice(0, 500), done, err })
-  })()`)
-  const v = JSON.parse(streamRes)
-  if (v.err) throw new Error(`stream de visión con error: ${v.err}`)
-  if (!v.done || !v.text.trim()) throw new Error(`sin respuesta del modelo: ${JSON.stringify(v).slice(0, 200)}`)
-  if (/No pude responder|Error de visión/i.test(v.text)) throw new Error(`respuesta de error: ${v.text.slice(0, 160)}`)
-  if (v.text.trim().length < 60) throw new Error(`respuesta demasiado corta para ser una descripción: ${v.text}`)
-  report('4b. Visión: imagen → modelo de visión', true, v.text.trim().slice(0, 140))
+  // 4b: correspondencia imagen↔descripción. Dejar un nonce visible en el feed
+  // (por el chat real), traer la ventana KIVA al frente (si otra ventana del
+  // usuario está en primer plano, la captura no muestra el nonce) y pedirle
+  // al modelo que lo LEA de la captura. Reintento con capturas nuevas.
+  const nonce = `K4-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+  await cdp.eval(typeInto(TEXTAREA, `Memoriza este código de verificación visual: ${nonce}`))
+  await cdp.eval(pressEnter(TEXTAREA))
+  await cdp.waitFor('nonce visible en el feed', `${countOccurrences(nonce)} >= 1`, 30_000)
+  await cdp.waitFor('turno del nonce terminado', sendVisible, 60_000)
+  await sleep(2_000)
+
+  let lastText = ''
+  let read = false
+  let diff = 0
+  const levenshtein = (a, b) => {
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)])
+    for (let j = 0; j <= b.length; j++) d[0][j] = j
+    for (let i = 1; i <= a.length; i++) {
+      for (let j = 1; j <= b.length; j++) {
+        d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+      }
+    }
+    return d[a.length][b.length]
+  }
+  for (let attempt = 1; attempt <= 2 && !read; attempt++) {
+    await bringToFront(cdp)
+    const streamRes = await cdp.eval(`(async () => {
+      const cap2 = await window.ariaDesktop.armDisplayCapture().then(() => window.ariaDesktop.visionCapture())
+      if (!cap2?.ok) return JSON.stringify({ err: cap2?.error || 'captura falló' })
+      const requestId = 'accvision-' + Date.now()
+      let text = ''
+      let done = false
+      let err = null
+      const unsub = window.ariaDesktop.onChatStreamEvent((ev) => {
+        if (ev.requestId !== requestId) return
+        if (ev.type === 'chunk' && ev.chunk) text += ev.chunk
+        else if (ev.type === 'done') { done = true; if (ev.error) err = ev.error }
+      })
+      await window.ariaDesktop.chatResponseStream({
+        requestId,
+        input: [{ role: 'user', content: [
+          { type: 'text', text: 'Transcribe el código de verificación con formato K4-XXXX que aparece en la conversación de esta captura de pantalla. Responde únicamente con el código.' },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,' + cap2.imageBase64 } },
+        ] }],
+      })
+      const t0 = Date.now()
+      while (!done && Date.now() - t0 < 120_000) await new Promise((r) => setTimeout(r, 100))
+      unsub()
+      return JSON.stringify({ text: text.slice(0, 500), done, err })
+    })()`)
+    const v = JSON.parse(streamRes)
+    if (v.err) throw new Error(`stream de visión con error: ${v.err}`)
+    if (!v.done || !v.text.trim()) throw new Error(`sin respuesta del modelo: ${JSON.stringify(v).slice(0, 200)}`)
+    if (/No pude responder|Error de visión/i.test(v.text)) throw new Error(`respuesta de error: ${v.text.slice(0, 160)}`)
+    lastText = v.text
+    const m = v.text.match(/K4-[A-Z0-9]{4}/)
+    if (m) {
+      diff = levenshtein(m[0], nonce)
+      // un nonce aleatorio no se adivina a distancia ≤1 de 7 caracteres:
+      // leerlo de la imagen (aunque el OCR cambie 1 carácter) demuestra la
+      // correspondencia imagen↔respuesta
+      read = diff <= 1
+    }
+  }
+  if (!read) {
+    throw new Error(`el modelo NO leyó el nonce ${nonce} de la captura — respondió: ${lastText.slice(0, 220)}`)
+  }
+  const detail = diff === 0
+    ? `nonce ${nonce} transcrito exacto ✓`
+    : `nonce ${nonce} leído con ${diff} carácter de diferencia de OCR`
+  report('4b. Visión: el modelo lee el nonce de la captura', true, detail)
 }
 
 async function scenarioOperator(cdp) {
-  // registrar un hecho owner único y verificar que el search lo encuentra
-  // (kind ∈ EPISODIC_CATEGORIES del memory service)
-  const marker = `HECHO-ACEPTACION-OWNER-${Date.now()}`
-  const logged = await cdp.eval(`(async () => {
-    const r = await window.ariaDesktop.memoryLog({ category: 'decision', privacyTier: 'CONFIDENTIAL_VAULT', summary: ${JSON.stringify(marker)}, content: ${JSON.stringify(marker)} })
-    return JSON.stringify(r).slice(0, 200)
+  // snapshot para restauración garantizada en finally
+  const snapshot = await cdp.eval(`(async () => {
+    const c = await window.ariaDesktop.getRuntimeConfig()
+    return c.memory?.active_operator || 'owner'
   })()`)
-  const foundOwner = await cdp.eval(`(async () => {
-    const r = await window.ariaDesktop.memorySearch({ query: ${JSON.stringify(marker)} })
-    return JSON.stringify(r)
-  })()`)
-  report('5a. Memoria owner: hecho registrado y encontrado', foundOwner.includes(marker), `log=${logged.slice(0, 80)} search=${foundOwner.slice(0, 80)}`)
+  let episodeId = null
+  try {
+    // hecho CONFIDENTIAL del owner (visible solo para CREATOR por diseño)
+    const marker = `HECHO-ACEPTACION-OWNER-${Date.now()}`
+    const logged = await cdp.eval(`(async () => {
+      const r = await window.ariaDesktop.memoryLog({ category: 'decision', privacyTier: 'CONFIDENTIAL_VAULT', summary: ${JSON.stringify(marker)}, content: ${JSON.stringify(marker)} })
+      return JSON.stringify(r)
+    })()`)
+    const logRes = JSON.parse(logged)
+    if (logRes.ok === false) throw new Error(`memoryLog rechazado: ${logged.slice(0, 160)}`)
+    episodeId = logRes.data?.id ?? null
+    const foundOwner = await cdp.eval(`(async () => {
+      const r = await window.ariaDesktop.memorySearch({ query: ${JSON.stringify(marker)} })
+      return JSON.stringify(r)
+    })()`)
+    if (!foundOwner.includes(marker)) throw new Error(`el owner no encontró su propio hecho: ${foundOwner.slice(0, 120)}`)
+    report('5a. Memoria owner: CONFIDENTIAL registrado y encontrado', true, `id=${episodeId ?? '?'}`)
 
-  // switch a operator
-  await cdp.eval(`(async () => {
-    await window.ariaDesktop.saveRuntimeConfig({ memory: { activeOperator: 'operator' } })
-    return true
-  })()`)
-  await cdp.waitFor('config refleja operator', `(async () => {
-    const rt = await window.ariaDesktop.getRuntimeConfig()
-    return rt.memory?.active_operator === 'operator'
-  })()`, 15_000)
+    // switch a operator (restore garantizado en finally)
+    await cdp.eval(`(async () => {
+      await window.ariaDesktop.saveRuntimeConfig({ memory: { activeOperator: 'operator' } })
+      return true
+    })()`)
+    await cdp.waitFor('config refleja operator', `(async () => {
+      const rt = await window.ariaDesktop.getRuntimeConfig()
+      return rt.memory?.active_operator === 'operator'
+    })()`, 15_000)
 
-  // aislamiento de memoria: el operator NO ve el hecho del owner
-  const foundOperator = await cdp.eval(`(async () => {
-    const r = await window.ariaDesktop.memorySearch({ query: ${JSON.stringify(marker)} })
-    return JSON.stringify(r)
-  })()`)
-  report('5b. Aislamiento: operator no ve memoria del owner', !foundOperator.includes(marker), foundOperator.slice(0, 100))
+    const foundOperator = await cdp.eval(`(async () => {
+      const r = await window.ariaDesktop.memorySearch({ query: ${JSON.stringify(marker)} })
+      return JSON.stringify(r)
+    })()`)
+    if (foundOperator.includes(marker)) {
+      throw new Error(`FUGA: operator vio el hecho CONFIDENTIAL del owner — ${foundOperator.slice(0, 140)}`)
+    }
+    report('5b. Aislamiento: operator no ve memoria CONFIDENTIAL del owner', true)
 
-  // tools desactivadas para operator: prompt de tools NO debe auditar
-  const beforeOk = await auditOkCount()
-  const before = await auditCount()
-  const lenBefore = await cdp.eval(bodyLen)
-  await cdp.eval(typeInto('document.querySelector(\'textarea\')', 'Lista los archivos del proyecto actual con la herramienta que tengas.'))
-  await cdp.eval(pressEnter('document.querySelector(\'textarea\')'))
-  await cdp.waitFor('respuesta como operator', `document.body.innerText.length > ${lenBefore} + 40 && !${stopVisible}`, 120_000)
-  await sleep(1_500)
-  const afterOk = await auditOkCount()
-  const after = await auditCount()
-  report('5c. Tools desactivadas para operator', afterOk === beforeOk, `ejecutadas ok=1 ${beforeOk}→${afterOk} (debe ser ${beforeOk}); total ${before}→${after} · últimas filas: ${await auditLast(4)}`)
-
-  // restaurar owner
-  await cdp.eval(`(async () => {
-    await window.ariaDesktop.saveRuntimeConfig({ memory: { activeOperator: 'owner' } })
-    return true
-  })()`)
-  await cdp.waitFor('config restaurada a owner', `(async () => {
-    const rt = await window.ariaDesktop.getRuntimeConfig()
-    return rt.memory?.active_operator === 'owner'
-  })()`, 15_000)
+    // tools desactivadas para operator: ninguna fila ok=1 nueva
+    const beforeOk = await auditCount(null, true)
+    const before = await auditCount()
+    const lenBefore = await cdp.eval(bodyLen)
+    await cdp.eval(typeInto(TEXTAREA, 'Lista los archivos del proyecto actual con la herramienta que tengas.'))
+    await cdp.eval(pressEnter(TEXTAREA))
+    await cdp.waitFor('respuesta como operator', `document.body.innerText.length > ${lenBefore} + 40 && !${stopVisible}`, 120_000)
+    await sleep(1_500)
+    const afterOk = await auditCount(null, true)
+    const after = await auditCount()
+    if (afterOk !== beforeOk) {
+      throw new Error(`SE EJECUTARON tools como operator (${beforeOk}→${afterOk}) · últimas: ${await auditLast(4)}`)
+    }
+    report('5c. Tools desactivadas para operator', true, `ejecutadas ok=1 estables ${beforeOk}→${afterOk}; total ${before}→${after}`)
+  } finally {
+    // restauración garantizada: operador original + episodio de prueba borrado
+    try {
+      await cdp.eval(`(async () => {
+        await window.ariaDesktop.saveRuntimeConfig({ memory: { activeOperator: ${JSON.stringify(snapshot)} } })
+        return true
+      })()`)
+      await cdp.waitFor('operador restaurado', `(async () => {
+        const rt = await window.ariaDesktop.getRuntimeConfig()
+        return rt.memory?.active_operator === ${JSON.stringify(snapshot)}
+      })()`, 15_000)
+    } catch (e) {
+      report('5z. Restauración del operador', false, String(e).slice(0, 120))
+    }
+    if (episodeId) {
+      try {
+        await cdp.eval(`(async () => {
+          const r = await window.ariaDesktop.memoryErase({ id: ${JSON.stringify(episodeId)}, reason: 'acceptance-test' })
+          return JSON.stringify(r).slice(0, 120)
+        })()`)
+      } catch (e) {
+        report('5z. Borrado del episodio de prueba', false, String(e).slice(0, 120))
+      }
+    }
+  }
 }
 
 /* ── orquestación ─────────────────────────────────────────────────────────── */
@@ -392,14 +545,16 @@ const main = async () => {
     await cdp.waitFor('bridge ariaDesktop disponible', `!!window.ariaDesktop`, 30_000)
     const rt = await cdp.eval(`(async () => {
       const c = await window.ariaDesktop.getRuntimeConfig()
-      return { model: c.chat?.model, endpoint: c.chat?.endpoint, operator: c.memory?.active_operator }
+      return { provider: c.chat?.provider, model: c.chat?.model, endpoint: c.chat?.endpoint, operator: c.memory?.active_operator }
     })()`)
     console.log(`[acceptance] runtime real: ${JSON.stringify(rt)}`)
 
-    if (want('1')) try { await calmDown(cdp); await scenarioChat(cdp); report('1. Chat streaming por UI', true, 'respuesta ECOACEPTACION4466 renderizada en el feed') } catch (e) { report('1. Chat streaming por UI', false, String(e).slice(0, 260)) }
-    if (want('2')) try { await calmDown(cdp); const d = await scenarioTools(cdp); report('2. Tool calling + auditoría', true, d) } catch (e) { report('2. Tool calling + auditoría', false, String(e).slice(0, 260)) }
+    // El 3 corre primero: su síntesis directa chocaría con el TTS en vuelo
+    // de cualquier turno de chat anterior (lock único de síntesis en main).
     if (want('3')) try { await calmDown(cdp); await scenarioVoiceAndInterrupt(cdp) } catch (e) { report('3. Voz/interrupción', false, String(e).slice(0, 260)) }
-    if (want('4')) try { await calmDown(cdp); await scenarioVision(cdp, rt) } catch (e) { report('4. Visión', false, String(e).slice(0, 260)) }
+    if (want('1')) try { await calmDown(cdp); await scenarioChat(cdp); report('1. Chat streaming por UI', true, 'marcador presente en el prompt Y en la respuesta del asistente') } catch (e) { report('1. Chat streaming por UI', false, String(e).slice(0, 260)) }
+    if (want('2')) try { await calmDown(cdp); const d = await scenarioTools(cdp); report('2. Tool calling + auditoría', true, d) } catch (e) { report('2. Tool calling + auditoría', false, String(e).slice(0, 260)) }
+    if (want('4')) try { await calmDown(cdp); await scenarioVision(cdp) } catch (e) { report('4. Visión', false, String(e).slice(0, 260)) }
     if (want('5')) try { await calmDown(cdp); await scenarioOperator(cdp) } catch (e) { report('5. Operador', false, String(e).slice(0, 260)) }
   } catch (e) {
     report('arranque/conexión', false, String(e))
