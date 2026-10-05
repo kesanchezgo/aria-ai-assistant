@@ -2491,6 +2491,7 @@ app.whenReady().then(async () => {
               // Responses API delta
               if (typeof parsed.delta === 'string' && parsed.delta) {
                 fullTextForStream += parsed.delta
+                lastDataTime = Date.now()
                 pushDelta(parsed.delta)
               }
               // Chat Completions delta
@@ -2498,6 +2499,7 @@ app.whenReady().then(async () => {
               const choiceDelta = choices?.[0]?.delta?.content
               if (choiceDelta) {
                 fullTextForStream += choiceDelta
+                lastDataTime = Date.now()
                 pushDelta(choiceDelta)
               }
               // Responses API: output_text done
@@ -2600,6 +2602,8 @@ app.whenReady().then(async () => {
           } catch { /* tool call error — ya se notificó via pushDone */ }
         }
         stopIdle()
+        stopIdle()
+        clearTimeout(timeoutId)
         pushDone()
       } catch (error) {
         pushDone(error instanceof Error ? error.message : String(error))
