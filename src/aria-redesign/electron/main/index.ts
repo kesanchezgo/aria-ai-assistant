@@ -1119,7 +1119,11 @@ const applyRuntimeUpdateToSettings = (
     const currentChat = asObject(rawSettings.Chat)
     nextSettings.Chat = {
       ...currentChat,
-      Provider: payload.chat.provider === 'OpenAiCompatible' ? 'OpenAiCompatible' : 'BridgeSession',
+      // merge parcial: sin provider en el payload se conserva el actual
+      // (un save de solo model no debe degradar el proveedor a BridgeSession)
+      Provider: readString(payload.chat.provider, readString(currentChat.Provider, 'BridgeSession')) === 'OpenAiCompatible'
+        ? 'OpenAiCompatible'
+        : 'BridgeSession',
       BaseUrl: ensureTrailingSlash(readString(payload.chat.baseUrl, readString(currentChat.BaseUrl, DEFAULT_CHAT_BASE_URL))),
       Endpoint: readString(payload.chat.endpoint, readString(currentChat.Endpoint, DEFAULT_CHAT_ENDPOINT)),
       Model: readString(payload.chat.model, readString(currentChat.Model, DEFAULT_CHAT_MODEL)),
@@ -2495,8 +2499,10 @@ app.whenReady().then(async () => {
 
         // ── Agent loop: si el LLM pidió tool_calls, ejecutar + segunda llamada ──
         // Muchos proxies no incluyen tool_calls en el stream: si el stream de
-        // texto vino vacío, reintentamos sin stream para detectarlas.
-        if (!fullTextForStream.trim()) {
+        // texto vino vacío, reintentamos sin stream para detectarlas. Sin tools
+        // activas (operator) no hay nada que descubrir: saltarlo evita que una
+        // tool_call alucinada del modelo dispare una segunda llamada en vano.
+        if (!fullTextForStream.trim() && tools.length > 0) {
           const memSearch = async (query: string) => {
             const results = await getMemoryService().then((svc) => svc.search(query, 3))
             return results.map((r) => `[${r.timestamp.slice(0, 10)}] ${r.summary}`).join(String.fromCharCode(10)) || 'Sin resultados.'
