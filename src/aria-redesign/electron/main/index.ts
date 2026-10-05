@@ -9,8 +9,9 @@ import { app, BrowserWindow, desktopCapturer, ipcMain, safeStorage, screen, sess
 import { normalizeTranscript } from '../../src/lib/transcriptNormalizer'
 import { registerMemoryIpc } from '../memory/ipc'
 import { getMemoryService } from '../memory/service'
-import { buildChatRequestBody, normalizeChatResponseData } from './chatCompat'
+import { buildChatRequestBody, normalizeChatResponseData, isResponsesEndpoint } from './chatCompat'
 import type { ChatInputItem } from './chatCompat'
+import { consumeSseStream } from './sseStream'
 import { registerVoiceEnvIpc } from './voice-env'
 import { startPlanner } from './planner'
 import { getAgentTools, executeAgentTool } from './tools-agent'
@@ -2221,6 +2222,16 @@ app.whenReady().then(async () => {
       return { ok: false, error: 'Captura de pantalla sin consentimiento armado.' }
     }
     try {
+      // La visión viaja como image_url en chat/completions: si el proveedor o
+      // endpoint activo no la soporta, fallar antes de capturar la pantalla.
+      const { settings } = await loadSettings()
+      const chat = getChatRuntime(settings)
+      if (chat.provider !== 'OpenAiCompatible') {
+        return { ok: false, error: 'La visión requiere el proveedor OpenAiCompatible.' }
+      }
+      if (isResponsesEndpoint(chat.endpoint)) {
+        return { ok: false, error: 'La visión requiere un endpoint de chat/completions (el endpoint activo no soporta image_url).' }
+      }
       const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1280, height: 720 } })
       if (!sources[0]?.thumbnail) {
         return { ok: false, error: 'No se pudo capturar la pantalla.' }
@@ -2426,6 +2437,15 @@ app.whenReady().then(async () => {
           event.sender.send('aria:chat-stream-event', { requestId, type: 'done', error })
         }
       }
+      // Timers armados a lo largo del flujo; la limpieza total vive en finally,
+      // así ningún camino de error deja un interval o timeout vivo.
+      const pendingTimers = new Set<ReturnType<typeof setTimeout>>()
+      const armTimer = (ms: number) => {
+        const id = setTimeout(() => abortController.abort(), ms)
+        pendingTimers.add(id)
+        return id
+      }
+      let fullTextForStream = ''
 
       try {
         const { settings } = await loadSettings()
@@ -2443,7 +2463,10 @@ app.whenReady().then(async () => {
         const tools = activeOperator === 'owner' ? getAgentTools() : []
         const streamBody = { ...body, stream: true, tools: tools.map((t) => ({ type: 'function', function: t.function })) }
         const timeoutMs = chat.timeoutSeconds * 1000
-        const timeoutId = setTimeout(() => abortController.abort(), timeoutMs)
+        // El timeout total solo cubre hasta headers: un stream activo y largo
+        // no debe morir a mitad de generación; el estancamiento lo cubre el
+        // idle check de consumeSseStream.
+        const timeoutId = armTimer(timeoutMs)
         const response = await fetch(new URL(chat.endpoint, chat.baseUrl), {
           method: 'POST',
           headers: await chatHeaders(),
@@ -2451,6 +2474,7 @@ app.whenReady().then(async () => {
           signal: abortController.signal,
         })
         clearTimeout(timeoutId)
+        pendingTimers.delete(timeoutId)
         if (!response.ok) {
           await readChatError(response)
           pushDone('Chat API error')
@@ -2461,153 +2485,87 @@ app.whenReady().then(async () => {
           return
         }
 
-        const reader = response.body.getReader()
-        const decoder = new TextDecoder()
-        let sse = ''
-        let fullTextForStream = ''
-        // idle timeout: si no llegan datos en 15s durante la lectura, abortar
-        let lastDataTime = Date.now()
-        const idleCheck = setInterval(() => {
-          if (Date.now() - lastDataTime > 15_000) {
-            abortController.abort()
-            clearInterval(idleCheck)
-          }
-        }, 5000)
-        const stopIdle = () => clearInterval(idleCheck)
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          sse += decoder.decode(value, { stream: true })
-          // extraer líneas data: completas
-          let idx: number
-          while ((idx = sse.indexOf(String.fromCharCode(10))) >= 0) {
-            const line = sse.slice(0, idx).trim()
-            sse = sse.slice(idx + 1)
-            if (!line.startsWith('data:')) continue
-            const data = line.slice(5).trim()
-            if (data === '[DONE]') continue
-            try {
-              const parsed = JSON.parse(data) as Record<string, unknown>
-              // Responses API delta
-              if (typeof parsed.delta === 'string' && parsed.delta) {
-                fullTextForStream += parsed.delta
-                lastDataTime = Date.now()
-                pushDelta(parsed.delta)
-              }
-              // Chat Completions delta
-              const choices = parsed.choices as Array<{ delta?: { content?: string } }> | undefined
-              const choiceDelta = choices?.[0]?.delta?.content
-              if (choiceDelta) {
-                fullTextForStream += choiceDelta
-                lastDataTime = Date.now()
-                pushDelta(choiceDelta)
-              }
-              // Responses API: output_text done
-              if (parsed.type === 'response.completed') {
-                break
-              }
-            } catch {
-              // no es JSON válido — línea de keepalive o padding, ignorar
-            }
-          }
-        }
+        await consumeSseStream(response.body, {
+          onDelta: (delta) => {
+            fullTextForStream += delta
+            pushDelta(delta)
+          },
+          controller: abortController,
+        })
 
         // ── Agent loop: si el LLM pidió tool_calls, ejecutar + segunda llamada ──
-        // detectar del último chunk si hubo tool_calls (el stream ya terminó)
-        // esto se maneja arriba durante el parseo — aquí solo verificamos si
-        // el texto está vacío pero hay tool_calls pendientes (simplificado)
-
+        // Muchos proxies no incluyen tool_calls en el stream: si el stream de
+        // texto vino vacío, reintentamos sin stream para detectarlas.
         if (!fullTextForStream.trim()) {
-          // no hubo texto — el LLM pidió herramientas en vez de responder
-          // ejecutar la primera tool_call y hacer segunda llamada streaming
-          try {
-            const { executeAgentTool } = await import('./tools-agent')
-            const memSearch = async (query: string) => {
-              const results = await getMemoryService().then((svc) => svc.search(query, 3))
-              return results.map((r) => `[${r.timestamp.slice(0, 10)}] ${r.summary}`).join(String.fromCharCode(10)) || 'Sin resultados.'
+          const memSearch = async (query: string) => {
+            const results = await getMemoryService().then((svc) => svc.search(query, 3))
+            return results.map((r) => `[${r.timestamp.slice(0, 10)}] ${r.summary}`).join(String.fromCharCode(10)) || 'Sin resultados.'
+          }
+          // El timer cubre también la lectura del body (json()): se libera
+          // hasta que la llamada completa termina.
+          const toolTimeoutId = armTimer(chat.timeoutSeconds * 1000)
+          const toolResponse = await fetch(new URL(chat.endpoint, chat.baseUrl), {
+            method: 'POST',
+            headers: await chatHeaders(),
+            body: JSON.stringify({ ...body, tools: tools.map((t) => ({ type: 'function', function: t.function })) }),
+            signal: abortController.signal,
+          })
+          if (!toolResponse.ok) await readChatError(toolResponse)
+          const toolData = await toolResponse.json() as Record<string, unknown>
+          clearTimeout(toolTimeoutId)
+          pendingTimers.delete(toolTimeoutId)
+          const choice = (toolData.choices as Array<{ message: { tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }> } }> | undefined)?.[0]
+          const toolCalls = choice?.message?.tool_calls
+          if (toolCalls && toolCalls.length > 0) {
+            // ejecutar cada tool_call y construir el mensaje de resultado
+            const toolMessages: Array<{ role: string; content: string; tool_call_id: string }> = []
+            for (const tc of toolCalls) {
+              let args: Record<string, unknown> = {}
+              try { args = JSON.parse(tc.function.arguments || '{}') as Record<string, unknown> } catch { args = {} }
+              const entry = await executeAgentTool(tc.function.name, args, memSearch, activeOperator)
+              try {
+                const svc = await getMemoryService()
+                const db = (svc as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db
+                db.prepare('CREATE TABLE IF NOT EXISTS tool_audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, tool TEXT, args_json TEXT, result TEXT, ok INTEGER, timestamp TEXT)').run()
+                db.prepare('INSERT INTO tool_audit_log (tool, args_json, result, ok, timestamp) VALUES (?, ?, ?, ?, ?)').run(
+                  entry.tool, JSON.stringify(entry.args), entry.result.slice(0, 2000), entry.ok ? 1 : 0, entry.timestamp)
+              } catch { /* auditoría nunca rompe */ }
+              toolMessages.push({ role: 'tool', content: entry.result.slice(0, 2000), tool_call_id: tc.id || '' })
             }
-            // parsear tool_calls del body — en un flujo real el SSE las contendría,
-            // pero muchos proxies no las incluyen en el stream. Hacemos una llamada
-            // no-streaming con tools para detectarlas.
-            const toolTimeoutId = setTimeout(() => abortController.abort(), chat.timeoutSeconds * 1000)
-            const toolResponse = await fetch(new URL(chat.endpoint, chat.baseUrl), {
+            // segunda llamada con los resultados de las herramientas
+            const secondBody = {
+              ...body,
+              messages: [
+                ...((body as Record<string, unknown>).messages as unknown[] ?? []),
+                choice.message,
+                ...toolMessages.map((tm) => ({ role: 'tool', content: tm.content, tool_call_id: tm.tool_call_id })),
+              ],
+              stream: true,
+            }
+            const secondTimeoutId = armTimer(chat.timeoutSeconds * 1000)
+            const secondResponse = await fetch(new URL(chat.endpoint, chat.baseUrl), {
               method: 'POST',
               headers: await chatHeaders(),
-              body: JSON.stringify({ ...body, tools: tools.map((t) => ({ type: 'function', function: t.function })) }),
+              body: JSON.stringify(secondBody),
               signal: abortController.signal,
             })
-            clearTimeout(toolTimeoutId)
-            const toolData = await toolResponse.json() as Record<string, unknown>
-            const choice = (toolData.choices as Array<{ message: { tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }> } }> | undefined)?.[0]
-            const toolCalls = choice?.message?.tool_calls
-            if (toolCalls && toolCalls.length > 0) {
-              // ejecutar cada tool_call y construir el mensaje de resultado
-              const toolMessages: Array<{ role: string; content: string; tool_call_id: string }> = []
-              for (const tc of toolCalls) {
-                let args: Record<string, unknown> = {}
-                try { args = JSON.parse(tc.function.arguments || '{}') as Record<string, unknown> } catch { args = {} }
-                const entry = await executeAgentTool(tc.function.name, args, memSearch, activeOperator)
-                try {
-                  const svc = await getMemoryService()
-                  const db = (svc as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db
-                  db.prepare('CREATE TABLE IF NOT EXISTS tool_audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, tool TEXT, args_json TEXT, result TEXT, ok INTEGER, timestamp TEXT)').run()
-                  db.prepare('INSERT INTO tool_audit_log (tool, args_json, result, ok, timestamp) VALUES (?, ?, ?, ?, ?)').run(
-                    entry.tool, JSON.stringify(entry.args), entry.result.slice(0, 2000), entry.ok ? 1 : 0, entry.timestamp)
-                } catch { /* auditoría nunca rompe */ }
-                toolMessages.push({ role: 'tool', content: entry.result.slice(0, 2000), tool_call_id: tc.id || '' })
-              }
-              // segunda llamada con los resultados de las herramientas
-              const secondBody = {
-                ...body,
-                messages: [
-                  ...((body as Record<string, unknown>).messages as unknown[] ?? []),
-                  choice.message,
-                  ...toolMessages.map((tm) => ({ role: 'tool', content: tm.content, tool_call_id: tm.tool_call_id })),
-                ],
-                stream: true,
-              }
-              const secondTimeoutMs = chat.timeoutSeconds * 1000
-              const secondTimeoutId = setTimeout(() => abortController.abort(), secondTimeoutMs)
-              const secondResponse = await fetch(new URL(chat.endpoint, chat.baseUrl), {
-                method: 'POST',
-                headers: await chatHeaders(),
-                body: JSON.stringify(secondBody),
-                signal: abortController.signal,
+            clearTimeout(secondTimeoutId)
+            pendingTimers.delete(secondTimeoutId)
+            if (!secondResponse.ok) await readChatError(secondResponse)
+            if (secondResponse.body) {
+              await consumeSseStream(secondResponse.body, {
+                onDelta: (delta) => pushDelta(delta),
+                controller: abortController,
               })
-              clearTimeout(secondTimeoutId)
-              if (secondResponse.body) {
-                const reader2 = secondResponse.body.getReader()
-                const decoder2 = new TextDecoder()
-                let sse2 = ''
-                while (true) {
-                  const { done: d2, value: v2 } = await reader2.read()
-                  if (d2) break
-                  sse2 += decoder2.decode(v2, { stream: true })
-                  let idx2: number
-                  while ((idx2 = sse2.indexOf(String.fromCharCode(10))) >= 0) {
-                    const line2 = sse2.slice(0, idx2).trim()
-                    sse2 = sse2.slice(idx2 + 1)
-                    if (!line2.startsWith('data:')) continue
-                    const data2 = line2.slice(5).trim()
-                    if (data2 === '[DONE]') continue
-                    try {
-                      const p2 = JSON.parse(data2) as Record<string, unknown>
-                      const delta2 = typeof p2.delta === 'string' ? p2.delta : (p2.choices as Array<{ delta?: { content?: string } }> | undefined)?.[0]?.delta?.content
-                      if (delta2) pushDelta(delta2)
-                    } catch { /* keepalive */ }
-                  }
-                }
-              }
             }
-          } catch { /* tool call error — ya se notificó via pushDone */ }
+          }
         }
-        stopIdle()
-        stopIdle()
-        clearTimeout(timeoutId)
         pushDone()
       } catch (error) {
         pushDone(error instanceof Error ? error.message : String(error))
       } finally {
+        for (const id of pendingTimers) clearTimeout(id)
+        pendingTimers.clear()
         chatStreamAbortControllers.delete(requestId)
       }
     },

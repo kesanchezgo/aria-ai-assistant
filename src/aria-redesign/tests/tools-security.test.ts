@@ -1,64 +1,114 @@
-// Tests focalizados para seguridad de archivos y tool calling.
-// Ejecutar: npx tsx tests/tools-security.test.ts
-import { readdir, readFile, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
+// Seguridad del agente: pruebas contra executeAgentTool REAL (tools-agent.ts),
+// no contra una copia del filtro. Cubre: gate de operador, bloqueo de secretos,
+// resolución de symlinks, path traversal, límite de tamaño y truncado.
+// Ejecutar: npx tsx tests/tools-security.test.ts  (desde src/aria-redesign)
+import { mkdir, writeFile, rm, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
+import { executeAgentTool } from '../electron/main/tools-agent'
 
-const PROJECT_ROOT = resolve(process.cwd())
-const TEST_DIR = resolve(PROJECT_ROOT, '.test-security-tmp')
+const CWD = resolve(process.cwd())
+const TEST_DIR = resolve(CWD, '.test-security-tmp')
+const OUTSIDE_DIR = resolve(tmpdir(), `.kiva-sec-out-${Date.now()}`)
 
 let pass = 0
 let fail = 0
+let skipped = 0
 const check = (n: string, ok: boolean, info = '') => {
   if (ok) pass++
   else { fail++; console.log(`FAIL ${n} — ${info}`) }
 }
+const skip = (n: string) => { skipped++; console.log(`SKIP ${n}`) }
 
-// setup
+const memSearch = async (q: string) => `MEM:${q}`
+
+// setup — sandbox DENTRO de cwd (isPathAllowed restringe a process.cwd())
+await rm(TEST_DIR, { recursive: true, force: true })
 await mkdir(TEST_DIR, { recursive: true })
 await writeFile(resolve(TEST_DIR, 'safe.txt'), 'contenido seguro')
 await writeFile(resolve(TEST_DIR, '.env'), 'SECRET_KEY=hola')
 await writeFile(resolve(TEST_DIR, '.env.local'), 'SECRET_KEY=local')
 await writeFile(resolve(TEST_DIR, 'appsettings.json'), '{"ApiKey":"test"}')
+await writeFile(resolve(TEST_DIR, 'credentials.json'), '{"user":"x"}')
+await writeFile(resolve(TEST_DIR, 'server.key'), '-----BEGIN')
+await writeFile(resolve(TEST_DIR, 'big.txt'), 'x'.repeat(150_000))
+await writeFile(resolve(TEST_DIR, 'long.txt'), 'a'.repeat(4_000))
+await rm(OUTSIDE_DIR, { recursive: true, force: true })
+await mkdir(OUTSIDE_DIR, { recursive: true })
+await writeFile(resolve(OUTSIDE_DIR, 'fuera.txt'), 'secreto externo')
 
-// helper que replica el bloqueo de secretos de tools-agent.ts
-function isSecretBlocked(path: string): boolean {
-  const base = path.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
-  return /\.(env|key|pem|secret|p12|pfx)$/.test(base)
-    || base.includes('appsettings')
-    || base.includes('credential')
-    || base.includes('.env.')
+// ── Gate de operador: solo owner ejecuta ──
+{
+  const r = await executeAgentTool('read_file', { path: 'package.json' }, memSearch, 'operator')
+  check('operador no-owner bloqueado', !r.ok && r.result.includes('owner'), r.result)
 }
 
-// TEST 1: secretos bloqueados por nombre
-for (const name of ['.env', '.env.local', 'appsettings.json', 'credentials.json', '.pem']) {
-  check(`bloqueo: ${name}`, isSecretBlocked(name))
+// ── read_file: archivos normales pasan; secretos bloqueados por nombre REAL ──
+{
+  const r = await executeAgentTool('read_file', { path: '.test-security-tmp/safe.txt' }, memSearch, 'owner')
+  check('read_file: contenido ok', r.ok && r.result.includes('contenido seguro'), r.result)
 }
-for (const name of ['safe.txt', 'main.ts', 'package.json']) {
-  check(`NO bloqueo: ${name}`, !isSecretBlocked(name))
+for (const name of ['.env', '.env.local', 'appsettings.json', 'credentials.json', 'server.key']) {
+  const r = await executeAgentTool('read_file', { path: `.test-security-tmp/${name}` }, memSearch, 'owner')
+  check(`secreto bloqueado: ${name}`, !r.ok && r.result.includes('bloqueado'), r.result)
 }
 
-// TEST 2: symlink con nombre inocuo hacia un secreto
+// ── path traversal fuera del proyecto ──
+{
+  const outside = await executeAgentTool('read_file', { path: resolve(OUTSIDE_DIR, 'fuera.txt') }, memSearch, 'owner')
+  check('absoluta fuera del proyecto bloqueada', !outside.ok && outside.result.includes('fuera del proyecto'), outside.result)
+  const escape = await executeAgentTool('read_file', { path: '.test-security-tmp/../../fuera-inexistente.txt' }, memSearch, 'owner')
+  check('traversal ../ fuera bloqueado', !escape.ok && escape.result.includes('fuera del proyecto'), escape.result)
+  // ruta relativa que escapa y regresa: normalize cae dentro del proyecto → permitida
+  const inner = await executeAgentTool('read_file', { path: '.test-security-tmp/../.test-security-tmp/safe.txt' }, memSearch, 'owner')
+  check('traversal que regresa al proyecto permitido', inner.ok, inner.result)
+}
+
+// ── symlinks ──
 try {
+  // link con nombre inocuo → apunta a .env (dentro del proyecto): el nombre
+  // REAL resuelto (".env") debe bloquear la lectura
   await symlink(resolve(TEST_DIR, '.env'), resolve(TEST_DIR, 'data.txt'))
-  // el symlink se llama data.txt (no bloqueado por nombre)
-  check('symlink: nombre NO bloqueado', !isSecretBlocked('data.txt'))
-  // pero si leemos con realpath, el destino SÍ es un secreto
-  const real = resolve(TEST_DIR, 'data.txt')
-  // en el código real se usa realpath antes del filtro — verificar concepto
-  const target = resolve(TEST_DIR, '.env')
-  check('symlink: destino SÍ bloqueado con realpath', isSecretBlocked(target))
-} catch {
-  check('symlink: setup (Windows puede requerir permisos)', true)
+  const r = await executeAgentTool('read_file', { path: '.test-security-tmp/data.txt' }, memSearch, 'owner')
+  check('symlink a secreto bloqueado (realpath)', !r.ok && r.result.includes('bloqueado'), r.result)
+
+  // link hacia FUERA del proyecto: isPathAllowed lo rechaza por realpath
+  await symlink(resolve(OUTSIDE_DIR, 'fuera.txt'), resolve(TEST_DIR, 'door.txt'))
+  const r2 = await executeAgentTool('read_file', { path: '.test-security-tmp/door.txt' }, memSearch, 'owner')
+  check('symlink a fuera del proyecto bloqueado', !r2.ok && r2.result.includes('fuera del proyecto'), r2.result)
+} catch (e) {
+  // Windows sin modo desarrollador: crear symlinks requiere privilegio
+  skip(`symlinks (${e instanceof Error ? e.message.slice(0, 60) : e})`)
 }
 
-// TEST 3: límite de tamaño
-const bigContent = 'x'.repeat(150_000)
-await writeFile(resolve(TEST_DIR, 'big.txt'), bigContent)
-check('límite: 150KB bloqueado', 150_000 > 100_000)
-await rm(resolve(TEST_DIR, 'big.txt'))
+// ── límites ──
+{
+  const big = await executeAgentTool('read_file', { path: '.test-security-tmp/big.txt' }, memSearch, 'owner')
+  check('150KB bloqueado', !big.ok && big.result.includes('demasiado grande'), big.result)
+  const long = await executeAgentTool('read_file', { path: '.test-security-tmp/long.txt' }, memSearch, 'owner')
+  check('contenido truncado a 3000+aviso', long.ok && long.result.length < 4_000 && long.result.includes('truncado'), `len=${long.result.length}`)
+}
+
+// ── list_files ──
+{
+  const out = await executeAgentTool('list_files', { path: '.test-security-tmp' }, memSearch, 'owner')
+  check('list_files: lista safe.txt', out.ok && out.result.includes('safe.txt'), out.result)
+  check('list_files: oculta dotfiles (.env)', out.ok && !out.result.includes('.env'), out.result)
+  const out2 = await executeAgentTool('list_files', { path: resolve(OUTSIDE_DIR) }, memSearch, 'owner')
+  check('list_files fuera bloqueado', !out2.ok && out2.result.includes('fuera del proyecto'), out2.result)
+}
+
+// ── memory_search y tool desconocida ──
+{
+  const mem = await executeAgentTool('memory_search', { query: 'llaves' }, memSearch, 'owner')
+  check('memory_search pasa al buscador', mem.ok && mem.result === 'MEM:llaves', mem.result)
+  const unk = await executeAgentTool('rm_rf', { path: '.' }, memSearch, 'owner')
+  check('tool desconocida rechazada', !unk.ok && unk.result.includes('desconocida'), unk.result)
+}
 
 // cleanup
 await rm(TEST_DIR, { recursive: true, force: true })
+await rm(OUTSIDE_DIR, { recursive: true, force: true })
 
-console.log(`\n${pass} pass, ${fail} fail`)
+console.log(`\n${pass} pass, ${fail} fail, ${skipped} skip`)
 if (fail > 0) process.exit(1)
