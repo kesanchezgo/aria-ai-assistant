@@ -125,6 +125,29 @@ test('argumentos desmesurados: rechazados y auditados, sin ejecutar la herramien
   assert.ok(deltas.join('').includes('hecho'), 'el turno continúa hasta la respuesta final')
 })
 
+test('error del loop: el deadline se cancela (sin timer huérfano ni abort tardío)', async () => {
+  process.env.KIVA_AGENT_BUDGET_MS = String(100)
+  const controller = new AbortController()
+  const deltas: string[] = []
+  const audits: Array<{ tool: string; ok: boolean }> = []
+  await assert.rejects(
+    runAgentStreamLoop({
+      deps: makeDeps(async () => {
+        throw new Error('fallo de red inmediato')
+      }, deltas, audits),
+      ...baseParams,
+      controller,
+      tools: [{ type: 'function', function: { name: 'list_files', description: '', parameters: {} } }],
+      executeAgentTool: noopExecute,
+    }),
+    /fallo de red/,
+  )
+  assert.equal(controller.signal.aborted, false, 'el deadline NO debe dispararse tras un error del loop')
+  await new Promise((r) => setTimeout(r, 200))
+  assert.equal(controller.signal.aborted, false, 'el timer huérfano disparó el abort 150ms después (deadline sin finally)')
+  process.env.KIVA_AGENT_BUDGET_MS = ''
+})
+
 test('presupuesto agotado: abort en vuelo con motivo visible en el chat', async () => {
   process.env.KIVA_AGENT_BUDGET_MS = String(2_500)
   const deltas: string[] = []

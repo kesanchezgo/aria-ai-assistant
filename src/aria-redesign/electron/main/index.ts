@@ -429,31 +429,37 @@ const readJsonObject = async (path: string) => {
 // Migración one-shot: si una versión legada dejó la ApiKey de transcripción en
 // claro dentro del appsettings, se mueve a safeStorage y se borra del archivo.
 let transcribeKeyMigrated = false
-const migrateLegacyTranscribeApiKey = async (
-  settingsPath: string,
-  parsed: Record<string, unknown>,
-): Promise<void> => {
+const migrateLegacyTranscribeApiKey = async (settingsPath: string): Promise<void> => {
   if (transcribeKeyMigrated) return
-  const transcription = parsed.Transcription as { ApiKey?: unknown } | undefined
-  const legacyKey = typeof transcription?.ApiKey === 'string' ? transcription.ApiKey.trim() : ''
-  if (!legacyKey) return
-  transcribeKeyMigrated = true
-  try {
-    if (safeStorage.isEncryptionAvailable()) {
-      await updateTranscribeApiKey(legacyKey)
-      delete (parsed.Transcription as { ApiKey?: unknown }).ApiKey
-      // atómica Y serializada con el mutex: sin esto la migración puede pisar
-      // un guardado concurrente del appsettings
-      await withSettingsLock(async () => {
-        const tmpPath = `${settingsPath}.tmp`
-        await writeFile(tmpPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf-8')
-        await rename(tmpPath, settingsPath)
-      })
+  // TODO el read-check-write dentro del mutex con RE-LECTURA fresca: si el
+  // archivo cambió entre el loadSettings y aquí, escribir la copia vieja
+  // pisaría esos cambios.
+  await withSettingsLock(async () => {
+    if (transcribeKeyMigrated) return
+    let raw: Record<string, unknown>
+    try {
+      raw = await readJsonObject(settingsPath)
+    } catch {
+      return
     }
-  } catch {
-    // la migración nunca rompe la carga de settings; la key en claro se
-    // limpia en el siguiente arranque
-  }
+    const transcription = raw.Transcription as { ApiKey?: unknown } | undefined
+    const legacyKey = typeof transcription?.ApiKey === 'string' ? transcription.ApiKey.trim() : ''
+    if (!legacyKey) return
+    transcribeKeyMigrated = true
+    try {
+      if (!safeStorage.isEncryptionAvailable()) return
+      await updateTranscribeApiKey(legacyKey)
+      delete (raw.Transcription as { ApiKey?: unknown }).ApiKey
+      // atómica dentro del lock: sin esto un crash a mitad de migración
+      // corrompe el settings
+      const tmpPath = `${settingsPath}.tmp`
+      await writeFile(tmpPath, `${JSON.stringify(raw, null, 2)}\n`, 'utf-8')
+      await rename(tmpPath, settingsPath)
+    } catch {
+      // la migración nunca rompe la carga de settings; la key en claro se
+      // limpia en el siguiente arranque
+    }
+  })
 }
 
 // Cache de settings con TTL corto: loadSettings se llama varias veces por
@@ -490,7 +496,7 @@ const loadSettings = async () => {
   try {
     const parsed = (await readJsonObject(settingsPath)) as AppSettings
     // await: sin esto la migración puede pisar un guardado concurrente
-    await migrateLegacyTranscribeApiKey(settingsPath, parsed as Record<string, unknown>)
+    await migrateLegacyTranscribeApiKey(settingsPath)
     settingsCache = { path: settingsPath, settings: parsed, at: Date.now() }
     return {
       settingsPath,
@@ -2600,53 +2606,58 @@ app.whenReady().then(async () => {
             error: 'Canal no autorizado para esta ventana.',
           }
         }
-        const writable = await loadSettingsForWrite()
-        if (!writable.settingsPath) {
-          return {
-            ok: false,
-            settingsPath: null,
-            error: 'No se encontro appsettings.json para guardar cambios.',
+        // TODO el read-modify-write dentro del mutex de settings: sin esto,
+        // un save concurrente con el selector de whisper o la migración pisa
+        // cambios y colisiona el .tmp compartido.
+        return withSettingsLock(async () => {
+          const writable = await loadSettingsForWrite()
+          if (!writable.settingsPath) {
+            return {
+              ok: false,
+              settingsPath: null,
+              error: 'No se encontro appsettings.json para guardar cambios.',
+            }
           }
-        }
 
-        const safePayload = asObject(payload) as RuntimeConfigUpdatePayload
-        // las rutas de Whisper las fija el main vía diálogo nativo: se filtran
-        // del payload ANTES del merge — después sería tarde (ya habrían
-        // sobrescrito las existentes en next)
-        if (safePayload.transcription && typeof safePayload.transcription === 'object') {
-          const t = safePayload.transcription as { whisperExecutablePath?: unknown; whisperModelPath?: unknown }
-          delete t.whisperExecutablePath
-          delete t.whisperModelPath
-        }
-        const current = writable.raw || {}
-        // La key de transcripción nunca toca el appsettings: se guarda cifrada
-      // en userData. Un valor no vacío en el payload = reemplazo.
-      if (typeof payload.transcription?.apiKey === 'string' && payload.transcription.apiKey.trim()) {
-        await updateTranscribeApiKey(payload.transcription.apiKey.trim())
-        payload.transcription.apiKey = ''
-      }
-      const next = applyRuntimeUpdateToSettings(current, safePayload)
-        await updateChatApiKey(safePayload.chat)
-        // la key de transcripción tampoco se persiste en claro (mismo trato que
-        // la de chat): vive cifrada en userData
-        if ((next as Record<string, unknown>).Transcription && typeof (next as { Transcription?: { ApiKey?: unknown } }).Transcription === 'object') {
-          delete (next as { Transcription?: { ApiKey?: unknown } }).Transcription!.ApiKey
-        }
+          const safePayload = asObject(payload) as RuntimeConfigUpdatePayload
+          // las rutas de Whisper las fija el main vía diálogo nativo: se filtran
+          // del payload ANTES del merge — después sería tarde (ya habrían
+          // sobrescrito las existentes en next)
+          if (safePayload.transcription && typeof safePayload.transcription === 'object') {
+            const t = safePayload.transcription as { whisperExecutablePath?: unknown; whisperModelPath?: unknown }
+            delete t.whisperExecutablePath
+            delete t.whisperModelPath
+          }
+          const current = writable.raw || {}
+          // La key de transcripción nunca toca el appsettings: se guarda cifrada
+          // en userData. Un valor no vacío en el payload = reemplazo.
+          if (typeof payload.transcription?.apiKey === 'string' && payload.transcription.apiKey.trim()) {
+            await updateTranscribeApiKey(payload.transcription.apiKey.trim())
+            payload.transcription.apiKey = ''
+          }
+          const next = applyRuntimeUpdateToSettings(current, safePayload)
+          await updateChatApiKey(safePayload.chat)
+          // la key de transcripción tampoco se persiste en claro (mismo trato que
+          // la de chat): vive cifrada en userData
+          if ((next as Record<string, unknown>).Transcription && typeof (next as { Transcription?: { ApiKey?: unknown } }).Transcription === 'object') {
+            delete (next as { Transcription?: { ApiKey?: unknown } }).Transcription!.ApiKey
+          }
 
+          // Escritura atómica: tmp + rename evita dejar un appsettings truncado
+          // (un crash a mitad de writeFile corrompe el JSON y resetea settings).
+          const tmpPath = `${writable.settingsPath}.tmp`
+          await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}
+`, 'utf-8')
+          await rename(tmpPath, writable.settingsPath)
+          invalidateSettingsCache()
+          const service = await getMemoryService()
+          service.setTenantContext(buildRuntimeConfig(next as AppSettings).memory)
 
-        // Escritura atómica: tmp + rename evita dejar un appsettings truncado
-        // (un crash a mitad de writeFile corrompe el JSON y resetea settings).
-        const tmpPath = `${writable.settingsPath}.tmp`
-        await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}\n`, 'utf-8')
-        await rename(tmpPath, writable.settingsPath)
-        invalidateSettingsCache()
-        const service = await getMemoryService()
-        service.setTenantContext(buildRuntimeConfig(next as AppSettings).memory)
-
-        return {
-          ok: true,
-          settingsPath: writable.settingsPath,
-        }
+          return {
+            ok: true,
+            settingsPath: writable.settingsPath,
+          }
+        })
       } catch (error) {
         return {
           ok: false,

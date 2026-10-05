@@ -140,7 +140,8 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
 
   // 6 rondas REALES: round 1..MAX_TOOL_ROUNDS (antes <= daba 7)
   let roundLimitHit = false
-  for (let round = 1; round <= MAX_TOOL_ROUNDS; round++) {
+  try {
+    for (let round = 1; round <= MAX_TOOL_ROUNDS; round++) {
     if (Date.now() > loopDeadline) {
       // presupuesto agotado entre rondas: cortar con lo que haya y avisar
       deps.pushDelta('\n\n[AGENTE] Presupuesto de tiempo del bucle de herramientas agotado; respuesta entregada parcial.')
@@ -203,6 +204,10 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
     }
     break
   }
-  clearTimeout(deadlineTimer)
+  } finally {
+    // el deadline SIEMPRE se cancela: un error del loop (p.ej. fallo de red
+    // en el primer fetch) no debe dejar el timer vivo 5 minutos
+    clearTimeout(deadlineTimer)
+  }
   void roundLimitHit
 }
