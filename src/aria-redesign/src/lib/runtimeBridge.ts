@@ -347,7 +347,8 @@ interface AriaDesktopBridge {
   visionCapture?: () => Promise<{ ok: boolean; imageBase64?: string; error?: string }>
   onPlannerReminder?: (listener: (ev: { text: string; seed: string; dueIn: number }) => void) => () => void
   chatResponseStream?: (payload: { input: unknown[]; instructions?: string; requestId: string }) => Promise<{ ok: boolean }>
-  onChatStreamEvent?: (listener: (ev: { requestId: string; type: 'chunk' | 'done'; chunk?: string; error?: string }) => void) => () => void
+  chatStreamAbort?: (requestId: string) => Promise<void>
+    onChatStreamEvent?: (listener: (ev: { requestId: string; type: 'chunk' | 'done'; chunk?: string; error?: string }) => void) => () => void
   onOpenProactiveRequest?: (listener: () => void) => () => void
   loadSessionBundle: (bundlePath?: string) => Promise<unknown | null>
   transcribeAudioWithBridge?: (

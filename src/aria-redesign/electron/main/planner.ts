@@ -16,18 +16,20 @@ interface CommitmentRow {
 
 const DAY_MS = 86_400_000
 
-/** Extrae fechas naturales del summary: "el viernes", "mañana", "el 15". */
+/** Extrae fechas naturales del summary, calculadas desde saidAt (no desde ahora). */
 function extractDueDate(summary: string, saidAt: Date): { dueIn: number; label: string } | null {
   const lower = summary.toLowerCase()
   const days = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado']
   for (let i = 0; i < days.length; i++) {
-    if (new RegExp(`\bel ${days[i]}\b`).test(lower)) {
+    // \\b en el string = \b para RegExp = límite de palabra (no backspace)
+    const dayPattern = new RegExp('\\\\bel ' + days[i] + '\\\\b', 'i')
+    if (dayPattern.test(lower)) {
       const target = new Date(saidAt)
       const diff = (i - target.getDay() + 7) % 7 || 7
       target.setDate(target.getDate() + diff)
       const dueIn = target.getTime() - Date.now()
       if (dueIn < -DAY_MS * 2) return null // vencido hace más de 2 días: no avisar
-      return { dueIn, label: `el ${days[i]}` }
+      return { dueIn, label: 'el ' + days[i] }
     }
   }
   if (lower.includes('mañana')) {
@@ -35,19 +37,23 @@ function extractDueDate(summary: string, saidAt: Date): { dueIn: number; label: 
     if (dueIn < -DAY_MS) return null
     return { dueIn, label: 'mañana' }
   }
-  //  (word boundary) evita matchear "hoyo"
-  if (new RegExp('\bhoy\b').test(lower)) {
-    const dueIn = saidAt.getTime() - Date.now()
-    if (dueIn < 0) return null // "hoy" ya pasó
+  // \\bhoy\\b — word boundary evita matchear "hoyo"
+  const hoyPattern = new RegExp('\\\\bhoy\\\\b', 'i')
+  if (hoyPattern.test(lower)) {
+    // "hoy" dicho hoy o ayer sigue siendo urgente; antes ya no
+    const daysAgo = Math.floor((Date.now() - saidAt.getTime()) / DAY_MS)
+    if (daysAgo > 1) return null
     return { dueIn: 0, label: 'hoy' }
   }
   const dateMatch = lower.match(/el (\d{1,2}) de (enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)/)
   if (dateMatch) {
     const months = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
     const target = new Date(saidAt.getFullYear(), months.indexOf(dateMatch[2]), Number(dateMatch[1]))
+    // si el mes ya pasó este año, asumir el próximo año
+    if (target < saidAt) target.setFullYear(target.getFullYear() + 1)
     const dueIn = target.getTime() - Date.now()
     if (dueIn < -DAY_MS) return null
-    return { dueIn, label: `el ${dateMatch[1]} de ${dateMatch[2]}` }
+    return { dueIn, label: 'el ' + dateMatch[1] + ' de ' + dateMatch[2] }
   }
   return null
 }
@@ -58,7 +64,7 @@ async function runPlannerCheck(mainWindow: () => import('electron').BrowserWindo
     const service = await getMemoryService()
     const db = (service as unknown as { db: { prepare: (sql: string) => { all: (...args: unknown[]) => unknown[] } } }).db
     const rows = db.prepare(
-      "SELECT id, timestamp, summary FROM episodic_memory WHERE category = 'commitment' AND status = 'active' ORDER BY timestamp DESC LIMIT 20",
+      "SELECT id, timestamp, summary FROM episodic_memory WHERE category = 'commitment' AND status = 'active' AND (subject_type = 'CREATOR' AND privacy_tier IN ('PUBLIC_LEGACY', 'FAMILY_ONLY') OR (subject_type = 'OPERATOR' AND operator_id = 'owner')) ORDER BY timestamp DESC LIMIT 20",
     ).all() as unknown as CommitmentRow[]
     if (rows.length === 0) return
 
@@ -73,8 +79,8 @@ async function runPlannerCheck(mainWindow: () => import('electron').BrowserWindo
       if (due.dueIn <= DAY_MS * 2) {
         notifiedIds.add(row.id)
         win.webContents.send('aria:planner-reminder', {
-          text: `Compromiso ${due.label}: ${row.summary.slice(0, 120)}`,
-          seed: `Dame un plan concreto para cumplir: ${row.summary.slice(0, 100)}`,
+          text: 'Compromiso ' + due.label + ': ' + row.summary.slice(0, 120),
+          seed: 'Dame un plan concreto para cumplir: ' + row.summary.slice(0, 100),
           dueIn: Math.ceil(due.dueIn / DAY_MS),
         })
       }

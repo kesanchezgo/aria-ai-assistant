@@ -188,14 +188,18 @@ export const sendWithOpenAiProviderStreaming = async (
   })
 
   try {
-    bridge.chatResponseStream({ input, instructions, requestId })
-    // esperar a que done llegue (polling porque el IPC no devuelve el texto completo)
+    await bridge.chatResponseStream({ input, instructions, requestId })
     const startTime = Date.now()
     while (!done && Date.now() - startTime < 120_000) {
       await new Promise((r) => setTimeout(r, 80))
+      if (streamError) throw new Error(streamError)
     }
     if (streamError) throw new Error(streamError)
     if (!done) throw new Error('Streaming timeout (120s).')
+  } catch (error) {
+    // abortar el fetch en el main también
+    bridge.chatStreamAbort?.(requestId)
+    throw error
   } finally {
     unsubscribe()
   }

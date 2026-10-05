@@ -2431,7 +2431,8 @@ app.whenReady().then(async () => {
           payload.instructions,
           (Array.isArray(payload.input) ? payload.input : []) as ChatInputItem[],
         )
-        const tools = getAgentTools()
+        const activeOperator = settings?.Memory?.ActiveOperator || 'owner'
+        const tools = activeOperator === 'owner' ? getAgentTools() : []
         const streamBody = { ...body, stream: true, tools: tools.map((t) => ({ type: 'function', function: t.function })) }
         const timeoutMs = chat.timeoutSeconds * 1000
         const timeoutId = setTimeout(() => abortController.abort(), timeoutMs)
@@ -2527,7 +2528,7 @@ app.whenReady().then(async () => {
               for (const tc of toolCalls) {
                 let args: Record<string, unknown> = {}
                 try { args = JSON.parse(tc.function.arguments || '{}') as Record<string, unknown> } catch { args = {} }
-                const entry = await executeAgentTool(tc.function.name, args, memSearch, 'owner')
+                const entry = await executeAgentTool(tc.function.name, args, memSearch, activeOperator)
                 try {
                   const svc = await getMemoryService()
                   const db = (svc as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db

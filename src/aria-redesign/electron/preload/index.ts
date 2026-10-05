@@ -42,7 +42,8 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
   },
   chatResponseStream: (payload: { input: unknown[]; instructions?: string; requestId: string }) =>
     ipcRenderer.invoke('aria:chat-response-stream', payload),
-  onChatStreamEvent: (listener: (ev: { requestId: string; type: 'chunk' | 'done'; chunk?: string; error?: string }) => void) => {
+  chatStreamAbort: (requestId: string) => ipcRenderer.invoke('aria:chat-stream-abort', requestId),
+    onChatStreamEvent: (listener: (ev: { requestId: string; type: 'chunk' | 'done'; chunk?: string; error?: string }) => void) => {
     const wrapped = (_event: unknown, ev: { requestId: string; type: 'chunk' | 'done'; chunk?: string; error?: string }) => listener(ev)
     ipcRenderer.on('aria:chat-stream-event', wrapped)
     return () => { ipcRenderer.removeListener('aria:chat-stream-event', wrapped) }
@@ -157,6 +158,10 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
     ipcRenderer.invoke('aria:memory-forensic-log', payload),
   memoryForensicSearch: (payload: Record<string, unknown>) =>
     ipcRenderer.invoke('aria:memory-forensic-search', payload),
+  memoryErase: (payload: { id?: string; reason?: string }) =>
+    ipcRenderer.invoke('aria:memory-erase', payload),
+  memoryForensicPurge: (payload: { id?: string; reason?: string }) =>
+    ipcRenderer.invoke('aria:memory-forensic-purge', payload),
   memoryDeletePreference: (payload: { keyName?: string }) =>
     ipcRenderer.invoke('aria:memory-delete-preference', payload),
 })
