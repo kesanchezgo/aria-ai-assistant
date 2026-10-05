@@ -269,14 +269,14 @@ async function scenarioChat(cdp) {
 async function scenarioTools(cdp) {
   const before = await auditCount('list_files', true)
   // el modelo puede no llamar la tool en un turno lento: reintento una vez
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
     await cdp.eval(typeInto(TEXTAREA, `Usa la herramienta list_files sobre la ruta "." y responde mencionando al menos un archivo que veas.${attempt > 1 ? ' (intenta de nuevo la herramienta)' : ''}`))
     await cdp.eval(pressEnter(TEXTAREA))
     try {
       await cdp.waitFor('respuesta menciona package.json', `document.body.innerText.includes('package.json') && !${stopVisible}`, 120_000)
       break
     } catch (e) {
-      if (attempt === 2) throw e
+      if (attempt === 3) throw e
       await calmDown(cdp)
     }
   }
@@ -338,7 +338,7 @@ async function scenarioVoiceAndInterrupt(cdp) {
   await cdp.waitFor('reproducción TTS real (audio activo, no pausado)', `(() => {
     const a = window.__accLastAudio
     return a && ${audioPlays} > ${playsBefore} && a.paused === false
-  })()`, 90_000)
+  })()`, 180_000) // el primer token del proxy puede tardar; el ensayo garantiza audio continuo después
   const playingRaw = await cdp.eval(lastAudioState)
   const playing = JSON.parse(playingRaw)
   if (!playing || playing.paused !== false) {
@@ -414,9 +414,13 @@ async function scenarioVision(cdp) {
   }
   for (let attempt = 1; attempt <= 2 && !read; attempt++) {
     await bringToFront(cdp)
+    // La captura de pantalla COMPLETA compite con otras ventanas del usuario
+    // (el modelo puede leer un chat vecino). Para la correspondencia
+    // nonce↔imagen uso el screenshot del viewport KIVA vía CDP; desktopCapturer
+    // ya quedó validado por separado en 4a.
+    const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, 30_000)
     const streamRes = await cdp.eval(`(async () => {
-      const cap2 = await window.ariaDesktop.armDisplayCapture().then(() => window.ariaDesktop.visionCapture())
-      if (!cap2?.ok) return JSON.stringify({ err: cap2?.error || 'captura falló' })
+      const imageB64 = ${JSON.stringify(shot.data)}
       const requestId = 'accvision-' + Date.now()
       let text = ''
       let done = false
@@ -430,7 +434,7 @@ async function scenarioVision(cdp) {
         requestId,
         input: [{ role: 'user', content: [
           { type: 'text', text: 'Transcribe el código de verificación con formato K4-XXXX que aparece en la conversación de esta captura de pantalla. Responde únicamente con el código.' },
-          { type: 'image_url', image_url: { url: 'data:image/png;base64,' + cap2.imageBase64 } },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,' + imageB64 } },
         ] }],
       })
       const t0 = Date.now()
@@ -567,9 +571,24 @@ async function scenarioOperator(cdp) {
 const ONLY = (process.env.ACCEPT_ONLY || '').split(',').map((x) => x.trim()).filter(Boolean)
 const want = (n) => ONLY.length === 0 || ONLY.includes(n)
 
+/** Mantiene la pantalla encendida durante la corrida: el driver no mueve el
+ *  cursor real, y con el monitor apagado por inactividad desktopCapturer
+ *  devuelve frames uniformes (rompe los escenarios de visión). */
+async function keepDisplayAwake() {
+  const code = [
+    "import ctypes, time",
+    "ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)", // ES_CONTINUOUS|ES_DISPLAY_REQUIRED
+    "time.sleep(3600)",
+  ].join('; ')
+  const child = spawn('python', ['-c', code], { stdio: 'ignore', windowsHide: true })
+  child.unref?.()
+  return child
+}
+
 const main = async () => {
   console.log(`[acceptance] DB auditoría: ${DB_PATH}`)
   console.log(`[acceptance] log de electron: ${ELECTRON_LOG}`)
+  const awaker = process.platform === 'win32' ? await keepDisplayAwake() : null
   const child = await launchApp()
   let cdp
   try {
@@ -608,6 +627,7 @@ const main = async () => {
   } finally {
     cdp?.close()
     try { child.kill() } catch { /* ya muerto */ }
+    try { awaker?.kill() } catch { /* ya muerto */ }
   }
   const pass = results.filter((r) => r.ok).length
   console.log(`\n=== ${pass}/${results.length} escenarios PASS ===`)
