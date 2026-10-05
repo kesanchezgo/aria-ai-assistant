@@ -2465,6 +2465,15 @@ app.whenReady().then(async () => {
         const decoder = new TextDecoder()
         let sse = ''
         let fullTextForStream = ''
+        // idle timeout: si no llegan datos en 15s durante la lectura, abortar
+        let lastDataTime = Date.now()
+        const idleCheck = setInterval(() => {
+          if (Date.now() - lastDataTime > 15_000) {
+            abortController.abort()
+            clearInterval(idleCheck)
+          }
+        }, 5000)
+        const stopIdle = () => clearInterval(idleCheck)
         while (true) {
           const { done, value } = await reader.read()
           if (done) break
@@ -2518,15 +2527,14 @@ app.whenReady().then(async () => {
             // parsear tool_calls del body — en un flujo real el SSE las contendría,
             // pero muchos proxies no las incluyen en el stream. Hacemos una llamada
             // no-streaming con tools para detectarlas.
-            const toolResponse = await withTimeout(
-              async (signal) => fetch(new URL(chat.endpoint, chat.baseUrl), {
-                method: 'POST',
-                headers: await chatHeaders(),
-                body: JSON.stringify({ ...body, tools: tools.map((t) => ({ type: 'function', function: t.function })) }),
-                signal,
-              }),
-              chat.timeoutSeconds * 1000,
-            )
+            const toolTimeoutId = setTimeout(() => abortController.abort(), chat.timeoutSeconds * 1000)
+            const toolResponse = await fetch(new URL(chat.endpoint, chat.baseUrl), {
+              method: 'POST',
+              headers: await chatHeaders(),
+              body: JSON.stringify({ ...body, tools: tools.map((t) => ({ type: 'function', function: t.function })) }),
+              signal: abortController.signal,
+            })
+            clearTimeout(toolTimeoutId)
             const toolData = await toolResponse.json() as Record<string, unknown>
             const choice = (toolData.choices as Array<{ message: { tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }> } }> | undefined)?.[0]
             const toolCalls = choice?.message?.tool_calls
@@ -2591,6 +2599,7 @@ app.whenReady().then(async () => {
             }
           } catch { /* tool call error — ya se notificó via pushDone */ }
         }
+        stopIdle()
         pushDone()
       } catch (error) {
         pushDone(error instanceof Error ? error.message : String(error))

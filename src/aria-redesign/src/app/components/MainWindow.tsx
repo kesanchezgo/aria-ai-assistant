@@ -1126,6 +1126,13 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   // Visión: captura pantalla → envía al modelo de visión → respuesta en chat.
   // Formato: Chat Completions (text + image_url). No soporta Responses API.
   const runVisionCapture = async () => {
+    // Visión requiere endpoint Chat Completions (input_image no funciona
+    // con Responses API). Verificar antes de capturar.
+    const rt = await loadRuntimeConfig()
+    if (!/chat\/completions/i.test(rt.chat.endpoint)) {
+      toast('Visión requiere endpoint Chat Completions. Cambia el endpoint en Settings.', { accent: '#f59e0b' })
+      return
+    }
     await window.ariaDesktop?.armDisplayCapture?.()
     const capture = await window.ariaDesktop?.visionCapture?.()
     if (!capture?.ok || !capture.imageBase64) {
