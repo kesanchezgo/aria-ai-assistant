@@ -85,8 +85,8 @@ const VOICE_ENGINE_SPECS: VoiceEngineSpec[] = [
 
 const INSTALL_IN_FLIGHT = new Set<VoiceEngineName>()
 
-const PYTHON_PROBE_TIMEOUT_MS = 10_000
-const IMPORT_CHECK_TIMEOUT_MS = 10_000
+const PYTHON_PROBE_TIMEOUT_MS = 30_000
+const IMPORT_CHECK_TIMEOUT_MS = 30_000
 const VENV_CREATE_TIMEOUT_MS = 180_000
 // pip puede bajar torch entero (varios GB en chatterbox-tts): watchdog largo.
 const PIP_INSTALL_TIMEOUT_MS = 1_800_000

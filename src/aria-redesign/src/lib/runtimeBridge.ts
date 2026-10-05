@@ -529,32 +529,9 @@ export const synthesizeVoiceReply = async (payload: {
     return { ok: true }
   }
   if (currentVoiceEngine === 'Kokoro') {
-    try {
-      const response = await fetch(`${KOKORO_BASE_URL}/tts`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: payload.text, speed: 1.0 }),
-      })
-      if (!response.ok) {
-        const err = await response.json().catch(() => ({}))
-        return { ok: false, error: err.error ?? `Kokoro server error: ${response.status}` }
-      }
-      const blob = await response.blob()
-      // FileReader evita el stack overflow de String.fromCharCode(...bytes)
-      // con audios >64KB (límite de argumentos de JS).
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => {
-          const dataUrl = reader.result as string
-          resolve(dataUrl.split(',')[1]) // strip "data:audio/wav;base64," prefix
-        }
-        reader.onerror = reject
-        reader.readAsDataURL(blob)
-      })
-      return { ok: true, audioBase64: base64 }
-    } catch (error) {
-      return { ok: false, error: `Kokoro no disponible: ${error}` }
-    }
+    // Unificado: usar IPC (main procesa la síntesis, evita CORS en producción).
+    return window.ariaDesktop?.voiceSynthesize?.({ text: payload.text, engine: 'Kokoro' })
+      ?? { ok: false, error: 'Voice synthesis disponible solo en desktop.' }
   }
   return window.ariaDesktop?.voiceSynthesize?.(payload) ?? {
     ok: false,
@@ -935,7 +912,6 @@ export {}
  * Instant (<50ms), no GPU, no server. Windows neural voices are good quality.
  * Trade-off: not the cloned KIVA voice, but fast enough for conversation.
  */
-const KOKORO_BASE_URL = 'http://127.0.0.1:8021'
 let currentVoiceEngine: VoiceEngine = 'F5'
 export function setVoiceEngine(engine: VoiceEngine) { currentVoiceEngine = engine }
 export function getVoiceEngine(): VoiceEngine { return currentVoiceEngine }
