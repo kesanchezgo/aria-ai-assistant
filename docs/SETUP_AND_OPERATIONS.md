@@ -60,6 +60,12 @@ ARIA soporta los dos wire shapes del proveedor `OpenAiCompatible`:
 - `Endpoint: chat/completions` -> body `{ messages }` (opencode serve y la
   mayoria de proxies OpenAI-compatibles)
 
+LIMITACION (documentada 2026-10-05): el bucle de herramientas del agente
+(list_files / read_file / memory_search) requiere `chat/completions`. Con
+`responses` el turno funciona en streaming pero SIN herramientas y con un
+aviso visible en el chat (el body hibrido messages+tools sobre el shape de
+responses no es un protocolo valido).
+
 Para usar el proxy local en `http://127.0.0.1:6660`:
 
 | Campo (Configuracion -> Chat) | Valor |

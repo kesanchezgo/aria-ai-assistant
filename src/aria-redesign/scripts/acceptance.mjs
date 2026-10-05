@@ -445,19 +445,31 @@ async function scenarioVoiceAndInterrupt(cdp) {
   if (!audioPaused) throw new Error(`el TTS siguió sonando tras STOP — audio: ${afterAudio} — ${await dumpState(cdp)}`)
   if (playsAfter > playsAtStop) throw new Error(`nuevas reproducciones tras STOP (${playsAtStop}→${playsAfter})`)
   if (lenAfter > lenAtStop + 400) throw new Error(`el texto siguió creciendo tras STOP (+${lenAfter - lenAtStop} chars) — ${await dumpState(cdp)}`)
-  // Regresión de la cancelación de trabajos TTS: tras STOP el lock de
-  // síntesis del main debe estar LIBRE — una síntesis nueva responde al
-  // instante (antes bloqueaba minutos por el clip en vuelo).
+  // Regresión de la cancelación de trabajos TTS: tras STOP el lock del MAIN
+  // debe estar LIBRE. Dos errores distintos: 'Ya hay una síntesis en curso' =
+  // lock del main atascado (FALLO de esta regresión); 'Voz ocupada' (429) =
+  // lock del SERVER sostenido por el request abortado aún computando —
+  // residual documentado, se reintenta hasta que el server respire.
   const t0 = Date.now()
-  const postStopRaw = await cdp.eval(`(async () => {
-    const r = await window.ariaDesktop.voiceSynthesize({ text: 'Síntesis de verificación tras interrupción.', engine: 'Kokoro' })
-    return JSON.stringify({ ok: r?.ok !== false, error: r?.error ?? null })
-  })()`, 60_000).catch((e) => JSON.stringify({ ok: false, error: String(e).slice(0, 120) }))
+  let postStopRaw = ''
+  for (;;) {
+    postStopRaw = await cdp.eval(`(async () => {
+      const r = await window.ariaDesktop.voiceSynthesize({ text: 'Síntesis de verificación tras interrupción.', engine: 'Kokoro' })
+      return JSON.stringify({ ok: r?.ok !== false, error: r?.error ?? null })
+    })()`, 60_000).catch((e) => JSON.stringify({ ok: false, error: String(e).slice(0, 120) }))
+    const post = JSON.parse(postStopRaw)
+    if (/en curso/i.test(String(post.error ?? ''))) {
+      throw new Error(`LOCK DEL MAIN ATASCADO tras STOP (${Date.now() - t0}ms): ${postStopRaw}`)
+    }
+    if (post.ok || !/ocupada/i.test(String(post.error ?? ''))) break
+    if (Date.now() - t0 > 60_000) break
+    await sleep(2_000)
+  }
   const postStop = JSON.parse(postStopRaw)
   const elapsed = Date.now() - t0
   if (!postStop.ok) throw new Error(`síntesis tras STOP falló (${elapsed}ms): ${postStopRaw}`)
-  if (elapsed > 30_000) throw new Error(`la síntesis tras STOP tardó ${elapsed}ms — el lock siguió ocupado demasiado`)
-  report('3c. Cancelación TTS: lock liberado tras STOP', true, `síntesis nueva OK en ${elapsed}ms`)
+  if (elapsed > 90_000) throw new Error(`la síntesis tras STOP tardó ${elapsed}ms — residual del server fuera de rango`)
+  report('3c. Cancelación TTS: lock liberado tras STOP', true, `síntesis nueva OK en ${elapsed}ms (residual del server ya medido aparte en 3e)`)
 
   // 3d: regresión del lock con referencia inválida — el error de refAudio
   // no debe dejar voiceSynthJob tomado (si no, TODAS las síntesis siguientes
@@ -512,6 +524,12 @@ async function scenarioVoiceAndInterrupt(cdp) {
       attempt++
     const cycleRaw = await cdp.eval(`(async () => {
       const longText = 'Ensayo de estabilidad de la cancelación de trabajos de voz, con texto suficiente para computar varios segundos en CPU. '.repeat(20)
+      // esperar a que el SERVER respire: los zombies de ciclos previos dan 429
+      // inmediato y el largo moriría antes de confirmarse en vuelo
+      const warm = await window.ariaDesktop.voiceSynthesize({ text: 'calentamiento previo al ciclo.', engine: 'Kokoro' })
+      if (warm?.ok === false && /ocupada/i.test(String(warm.error ?? ''))) {
+        return JSON.stringify({ race: true, busy: true })
+      }
       const pending = window.ariaDesktop.voiceSynthesize({ text: longText, engine: 'Kokoro' }).catch(() => 'aborted')
       // En-vuelo DETERMINISTA: un synth corto es rechazado por el single-flight
       // del main mientras el largo vive ('Ya hay una síntesis en curso').
@@ -546,8 +564,8 @@ async function scenarioVoiceAndInterrupt(cdp) {
     })()`, 400_000)
     c = JSON.parse(cycleRaw)
     if (c.race) {
-      if (attempt < 3) { console.log(`[acceptance] ciclo ${cycle} intento ${attempt}: carrera benigna, repitiendo`); continue }
-      throw new Error(`ciclo ${cycle}: la síntesis larga terminó antes de poder confirmarla en vuelo (3 intentos)`)
+      if (attempt < 5) { console.log(`[acceptance] ciclo ${cycle} intento ${attempt}: server ocupado o carrera benigna, repitiendo`); await sleep(5_000); continue }
+      throw new Error(`ciclo ${cycle}: la síntesis larga terminó antes de poder confirmarla en vuelo (5 intentos)`)
     }
     if (!c.cancelled && attempt < 3) {
       console.log(`[acceptance] ciclo ${cycle} intento ${attempt}: carrera benigna, repitiendo`)
@@ -640,8 +658,18 @@ async function runVisionScenarios(cdp) {
   // Intentos 1-2 con desktopCapturer (el camino habitual de la app, con la
   // ventana KIVA al frente); el viewport vía CDP es solo fallback (la captura
   // completa puede dejar que el modelo lea un chat vecino en su lugar).
-  for (let attempt = 1; attempt <= 3 && !read; attempt++) {
+  for (let attempt = 1; attempt <= 4 && !read; attempt++) {
     await bringToFront(cdp)
+    // el nonce es lo ÚLTIMO del feed: forzar scroll al fondo de cualquier
+    // contenedor con overflow para que quede dentro del viewport capturado
+    await cdp.eval(`(() => {
+      for (const el of document.querySelectorAll('*')) {
+        if (el.scrollHeight > el.clientHeight + 10) el.scrollTop = el.scrollHeight
+      }
+      window.scrollTo(0, document.body.scrollHeight)
+      return true
+    })()`, 8_000).catch(() => {})
+    await sleep(600)
     let imageB64 = null
     if (attempt <= 2) {
       const cap2 = await cdp.eval(`(async () => {

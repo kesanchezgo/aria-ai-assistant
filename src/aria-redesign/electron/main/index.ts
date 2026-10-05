@@ -16,6 +16,7 @@ import { startPlanner } from './planner'
 import { getAgentTools, executeAgentTool } from './tools-agent'
 import type { ToolAuditEntry } from './tools-agent'
 import { runAgentStreamLoop } from './agentLoop'
+import { applyWhisperFileSelection } from './whisperFile'
 import { DEFAULT_VOICE_ENGINE, isKnownVoiceEngine } from '../../src/shared/voiceDefaults'
 
 interface AppSettings {
@@ -1062,47 +1063,44 @@ const isAllowedWhisperModelPath = (path: string): boolean => {
 // Selección de binario/modelo SOLO por diálogo nativo del main: el renderer
 // nunca provee la ruta textualmente.
 ipcMain.handle('aria:select-whisper-file', async (event, kind: unknown) => {
-  if (!assertMainSender(event)) {
-    return { ok: false, error: 'Canal no autorizado para esta ventana.' }
-  }
-  const isModel = kind === 'model'
-  const result = await dialog.showOpenDialog({
-    title: isModel ? 'KIVA — Modelo de Whisper (.bin)' : 'KIVA — Ejecutable de Whisper',
-    properties: ['openFile'],
-    defaultPath: resolve(candidateRoots()[0], '.local', 'whisper', isModel ? 'models' : 'bin'),
-    filters: isModel
-      ? [{ name: 'Modelo ggml', extensions: ['bin', 'enbin'] }]
-      : [{ name: 'Ejecutable', extensions: ['exe'] }],
-  })
-  const picked = result.filePaths[0]
-  if (!picked) return { ok: false, error: 'Selección cancelada.' }
-  const valid = isModel ? isAllowedWhisperModelPath(picked) : isAllowedWhisperExecutable(picked)
-  if (!valid) {
-    return {
-      ok: false,
-      error: isModel
-        ? 'El modelo debe ser un archivo .bin ggml válido dentro de .local/whisper o userData/whisper.'
-        : 'El ejecutable debe ser whisper-cli/main dentro de .local/whisper o userData/whisper.',
+  // TODO el camino con error estructurado { ok: false, error }: un fallo de
+  // escritura/rename/diálogo NUNCA debe rechazar la invocación IPC
+  try {
+    if (!assertMainSender(event)) {
+      return { ok: false, error: 'Canal no autorizado para esta ventana.' }
     }
+    const isModel = kind === 'model'
+    const result = await dialog.showOpenDialog({
+      title: isModel ? 'KIVA — Modelo de Whisper (.bin)' : 'KIVA — Ejecutable de Whisper',
+      properties: ['openFile'],
+      defaultPath: resolve(candidateRoots()[0], '.local', 'whisper', isModel ? 'models' : 'bin'),
+      filters: isModel
+        ? [{ name: 'Modelo ggml', extensions: ['bin', 'enbin'] }]
+        : [{ name: 'Ejecutable', extensions: ['exe'] }],
+    })
+    const picked = result.filePaths[0]
+    if (!picked) return { ok: false, error: 'Selección cancelada.' }
+
+    // escritura serializada con el mutex de settings y re-lectura fresca:
+    // la validación (raíces confiables + magic ggml) vive en main
+    return await withSettingsLock(async () => {
+      const writable = await loadSettingsForWrite()
+      if (!writable.settingsPath || !writable.raw) {
+        return { ok: false, error: 'No se encontró appsettings.json.' }
+      }
+      const applied = await applyWhisperFileSelection({
+        settingsPath: writable.settingsPath,
+        raw: writable.raw,
+        picked,
+        isModel,
+        validate: (p) => (isModel ? isAllowedWhisperModelPath(p) : isAllowedWhisperExecutable(p)),
+      })
+      if (applied.ok) invalidateSettingsCache()
+      return applied
+    })
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
   }
-  // escribirlo en appsettings desde el main (ruta confiable, no del renderer),
-  // serializado con el mutex de settings
-  return await withSettingsLock(async () => {
-    const writable = await loadSettingsForWrite()
-    if (!writable.settingsPath || !writable.raw) {
-      return { ok: false, error: 'No se encontró appsettings.json.' }
-    }
-    const next = { ...writable.raw, Transcription: { ...((writable.raw.Transcription as Record<string, unknown> | undefined) ?? {}) } }
-    const transcription = next.Transcription as Record<string, unknown>
-    if (isModel) transcription.WhisperModelPath = picked
-    else transcription.WhisperExecutablePath = picked
-    const tmpPath = `${writable.settingsPath}.tmp`
-    await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}
-`, 'utf-8')
-    await rename(tmpPath, writable.settingsPath)
-    invalidateSettingsCache()
-    return { ok: true, path: picked }
-  })
 })
 
 // Token compartido con el servicio de voz F5/Chatterbox: el server lo genera
