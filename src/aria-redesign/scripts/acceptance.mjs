@@ -408,10 +408,15 @@ async function scenarioVoiceAndInterrupt(cdp) {
   // 3d: regresión del lock con referencia inválida — el error de refAudio
   // no debe dejar voiceSynthJob tomado (si no, TODAS las síntesis siguientes
   // quedan rechazadas con "en curso" para siempre).
-  const refSnapshot = await cdp.eval(`(async () => {
-    const c = await window.ariaDesktop.getRuntimeConfig()
-    return JSON.stringify({ ok: true, ref: c.voice?.refAudio ?? '' })
-  })()`).then((r) => JSON.parse(r).ref).catch(() => '')
+  // null = snapshot no obtenido (no se puede restaurar con seguridad);
+  // string, incluida la cadena vacía, = snapshot válido que SÍ se restaura.
+  let refSnapshot = null
+  try {
+    refSnapshot = JSON.parse(await cdp.eval(`(async () => {
+      const c = await window.ariaDesktop.getRuntimeConfig()
+      return JSON.stringify({ ref: c.voice?.refAudio ?? '' })
+    })()`)).ref ?? ''
+  } catch { refSnapshot = null }
   try {
     const badRaw = await cdp.eval(`(async () => {
       await window.ariaDesktop.saveRuntimeConfig({ voice: { refAudio: 'no-existe-aceptacion.WAV' } })
@@ -425,17 +430,25 @@ async function scenarioVoiceAndInterrupt(cdp) {
     if (!/no encontrado/i.test(bad.e2)) throw new Error(`la segunda síntesis dio un error inesperado: ${bad.e2}`)
     report('3d. Lock liberado tras error de referencia inválida', true, 'error reproducible, sin "síntesis en curso" posterior')
   } finally {
-    if (refSnapshot) {
-      await cdp.eval(`(async () => {
+    if (refSnapshot !== null) {
+      // restaurar SIEMPRE, también cuando el original era la cadena vacía
+      const restored = await cdp.eval(`(async () => {
         await window.ariaDesktop.saveRuntimeConfig({ voice: { refAudio: ${JSON.stringify(refSnapshot)} } })
         return true
-      })()`, 15_000).catch(() => {})
+      })()`, 15_000).catch(() => false)
+      if (!restored) {
+        report('3z. Restauración de refAudio', false, 'no se pudo restaurar la referencia original — revisar Voz → Ref audio en Settings')
+      }
+    } else {
+      report('3z. Restauración de refAudio', false, 'snapshot no obtenido: revisar manualmente Voz → Ref audio')
     }
   }
 
   // 3e: estabilidad — ciclos interrumpir→sintetizar SIN reiniciar el server.
-  // Cada abort deja un thread zombie computando en Kokoro: la app debe seguir
-  // respondiendo a pesar de la contención de CPU acumulada.
+  // Cada abort deja un hilo del server aún computando ese request: la app
+  // sigue respondiendo, pero la latencia degrada por contención de CPU.
+  // El techo por ciclo convierte esa degradación en señal visible.
+  const POST_ABORT_LATENCY_CAP_MS = 60_000
   const latencies = []
   for (let cycle = 1; cycle <= 4; cycle++) {
     const cycleRaw = await cdp.eval(`(async () => {
@@ -451,9 +464,12 @@ async function scenarioVoiceAndInterrupt(cdp) {
     const c = JSON.parse(cycleRaw)
     if (!c.cancelled) throw new Error(`ciclo ${cycle}: voiceStop no canceló ningún job activo`)
     if (!c.ok) throw new Error(`ciclo ${cycle}: la síntesis post-interrupción falló (${c.ms}ms): ${c.error}`)
+    if (c.ms > POST_ABORT_LATENCY_CAP_MS) {
+      throw new Error(`ciclo ${cycle}: latencia post-interrupción ${c.ms}ms supera el techo de ${POST_ABORT_LATENCY_CAP_MS}ms — la degradación acumulada ya no es aceptable para un asistente rápido`)
+    }
     latencies.push(c.ms)
   }
-  report('3e. Estabilidad: 4 ciclos interrumpir→sintetizar sin reiniciar', true, `latencias post-stop: ${latencies.join(' / ')} ms (zombies acumulados en el server: ${latencies.length})`)
+  report('3e. Estabilidad: 4 ciclos interrumpir→sintetizar sin reiniciar', true, `latencias post-stop: ${latencies.join(' / ')} ms (techo ${POST_ABORT_LATENCY_CAP_MS}ms/ciclo; hilos del server aún computando requests abortados: ${latencies.length})`)
   report('3b. Interrupción: STOP detiene stream + TTS', true, `audio pausado ✓, plays estables ${playsAtStop}→${playsAfter}, texto estable (${lenAfter} chars)`)
 }
 

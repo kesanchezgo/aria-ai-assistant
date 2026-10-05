@@ -224,11 +224,18 @@ respuesta de voz.
   stopKivaVoice. El lock se libera al instante.
 - **Verificado en aceptacion (3c):** tras STOP, una sintesis nueva responde OK
   en <500 ms (antes: bloqueada hasta terminar el clip, minutos).
-- **Residual conocido (server-side):** abortar el fetch NO detiene el calculo ya
-  iniciado en el server: werkzeug/flask termina de computar ese request en su
-  thread y detecta el cliente muerto al escribir la respuesta. El CPU residual de
-  ESE clip se pierde, pero NO vuelve a bloquear la app. Cancelacion profunda
-  dentro del pipeline de Kokoro/F5 requeriria cambios en voice_server.py
-  (chequear conexion durante la generacion): pendiente solo si el CPU residual
-  molesta en CPU-only. Para corridas de aceptacion limpias, el driver reinicia
-  el server (threads zombie de corridas previas saturan CPU compartida).
+- **Verificado en aceptacion (3d):** un error de referencia invalida deja el
+  lock liberado (regresion: segunda sintesis falla con el mismo error, nunca
+  con "sintesis en curso").
+- **Residual conocido (server-side, PENDIENTE DE RENDIMIENTO):** abortar el
+  fetch NO detiene el calculo ya iniciado en el server: los hilos de
+  werkzeug/flask siguen computando ese request hasta el final (no son procesos
+  muertos: son trabajo vivo que ya nadie va a usar). La app NO se bloquea, pero
+  varios ciclos de interrupcion acumulan hilos y la latencia de las sintesis
+  siguientes degrada por contencion de CPU: medido 4.9s -> 37s en 4 ciclos
+  (3e de la aceptacion, que impone un techo de 60s por ciclo como senal de
+  degradacion inaceptable). Gestion/cancelacion de trabajos EN EL SERVER
+  (voice_server.py: chequear conexion del cliente durante la generacion, o
+  cola con una plaza y descarte) queda como pendiente de rendimiento, no de
+  diseno. Para corridas de aceptacion limpias, el driver reinicia el server
+  (hilos de corridas previas saturan CPU compartida).
