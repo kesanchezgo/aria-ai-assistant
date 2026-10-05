@@ -155,6 +155,7 @@ export const sendWithOpenAiProviderStreaming = async (
   mode: PromptMode,
   prompt: string,
   onDelta: (delta: string) => void,
+  abortSignal?: AbortSignal,
 ): Promise<string> => {
   const provider: ChatProvider = 'OpenAiCompatible'
   const histories = readHistories()
@@ -192,6 +193,10 @@ export const sendWithOpenAiProviderStreaming = async (
     const startTime = Date.now()
     while (!done && Date.now() - startTime < 120_000) {
       await new Promise((r) => setTimeout(r, 80))
+      if (abortSignal?.aborted) {
+        bridge.chatStreamAbort?.(requestId)
+        break
+      }
       if (streamError) throw new Error(streamError)
     }
     if (streamError) throw new Error(streamError)

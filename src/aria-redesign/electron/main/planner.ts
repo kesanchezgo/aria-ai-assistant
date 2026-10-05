@@ -22,7 +22,7 @@ function extractDueDate(summary: string, saidAt: Date): { dueIn: number; label: 
   const days = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado']
   for (let i = 0; i < days.length; i++) {
     // \\b en el string = \b para RegExp = límite de palabra (no backspace)
-    const dayPattern = new RegExp('\\\\bel ' + days[i] + '\\\\b', 'i')
+    const dayPattern = new RegExp('\bel ' + days[i] + '\b', 'i')
     if (dayPattern.test(lower)) {
       const target = new Date(saidAt)
       const diff = (i - target.getDay() + 7) % 7 || 7
@@ -38,7 +38,7 @@ function extractDueDate(summary: string, saidAt: Date): { dueIn: number; label: 
     return { dueIn, label: 'mañana' }
   }
   // \\bhoy\\b — word boundary evita matchear "hoyo"
-  const hoyPattern = new RegExp('\\\\bhoy\\\\b', 'i')
+  const hoyPattern = new RegExp('\bhoy\b', 'i')
   if (hoyPattern.test(lower)) {
     // "hoy" dicho hoy o ayer sigue siendo urgente; antes ya no
     const daysAgo = Math.floor((Date.now() - saidAt.getTime()) / DAY_MS)

@@ -1199,7 +1199,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   // Barge-in: si el usuario habla mientras KIVA reproduce audio, detener el TTS.
   // Barge-in + métrica de voz — después de que los estados de audio existen.
   useEffect(() => {
-    if (!speakingMessageId || !listening || !audioAmplitude) return
+    if (!speakingMessageId || !audioAmplitude) return
     if (audioAmplitude > bargeInRef.current.threshold) {
       stopKivaVoiceRef.current()
       sentenceTTSRef.current?.stop()
@@ -1897,19 +1897,22 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
           sentenceTTSRef.current = new SentenceTTSScheduler(
             voiceSynth,
             Math.min(1, Math.max(0.1, voiceRuntime.volume || 1.0)),
-            () => {},
+            (state) => {
+              if (state === 'speaking') setSpeakingMessageId(createdId)
+              else setSpeakingMessageId(null)
+            },
           )
           let streamedText = ''
           finalText = await sendWithOpenAiProviderStreaming(activeMode, prompt, (delta) => {
             streamedText += delta
             appendMessageDelta(createdId, delta)
             sentenceTTSRef.current?.feed(delta)
-          })
+          }, signal)
           sentenceTTSRef.current?.flush(finalText.slice(streamedText.length))
         } else {
           finalText = await sendWithOpenAiProviderStreaming(activeMode, prompt, (delta) => {
             appendMessageDelta(createdId, delta)
-          })
+          }, signal)
         }
         play('seal')
         const apiMs = Math.max(1, Math.round(performance.now() - startedAt))
@@ -1976,7 +1979,14 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       // Sentence-level TTS — genera audio por oración durante el streaming.
       // La primera oración suena mientras el resto del texto sigue llegando.
       sentenceTTSRef.current?.stop()
-      sentenceTTSRef.current = new SentenceTTSScheduler(voiceSynth, 1.0, () => {})
+      sentenceTTSRef.current = new SentenceTTSScheduler(
+        voiceSynth,
+        Math.min(1, Math.max(0.1, runtime.voice?.volume || 1.0)),
+        (state) => {
+          if (state === 'speaking') setSpeakingMessageId(streamMessageId ?? -1)
+          else setSpeakingMessageId(null)
+        },
+      )
       const sentenceTTS = sentenceTTSRef.current
 
       const response = await client.sendMessageStreaming(
