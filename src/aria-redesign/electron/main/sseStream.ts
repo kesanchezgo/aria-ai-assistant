@@ -47,6 +47,11 @@ export async function consumeSseStream(
   body: ReadableStream<Uint8Array>,
   opts: SseConsumeOptions,
 ): Promise<SseConsumeResult> {
+  // Señal ya abortada antes de empezar: cancelación inmediata, sin esperar
+  // al idle check (que reportaría el error equivocado).
+  if (opts.controller.signal.aborted) {
+    throw abortError()
+  }
   const idleTimeoutMs = opts.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
   const idleTickMs = opts.idleTickMs ?? IDLE_TICK_MS
   const reader = body.getReader()
@@ -94,7 +99,13 @@ export async function consumeSseStream(
             sse = sse.slice(idx + 1)
             if (!line.startsWith('data:')) continue
             const data = line.slice(5).trim()
-            if (data === '[DONE]') continue
+            if (data === '[DONE]') {
+              // Terminador SSE de Chat Completions: la respuesta terminó.
+              // Resolver ya y cancelar el reader en vez de esperar al cierre
+              // de conexión (o peor, al idle timeout).
+              finish(() => resolve({ text, idleTimedOut }))
+              return
+            }
             try {
               const parsed = JSON.parse(data) as Record<string, unknown>
               const delta = extractSseDelta(parsed)

@@ -93,7 +93,7 @@ const chatDelta = (t: string) => `data: ${JSON.stringify({ choices: [{ delta: { 
   check('cancelación: ningún delta tras abort', afterAbort === 0, `afterAbort=${afterAbort}`)
 }
 
-// ── TEST 4: parseo mixto — Responses delta + Chat Completions + keepalive + [DONE] ──
+// ── TEST 4: parseo mixto — Responses delta + Chat Completions + keepalive ──
 {
   const controller = new AbortController()
   const body = sseBody([
@@ -101,14 +101,26 @@ const chatDelta = (t: string) => `data: ${JSON.stringify({ choices: [{ delta: { 
     'data: no-soy-json\n\n',
     `data: ${JSON.stringify({ delta: 'resp ' })}\n\n`,
     chatDelta('chat '),
-    'data: [DONE]\n\n',
-    chatDelta('fin'),
   ])
   const r = await consumeSseStream(body, { onDelta: () => {}, controller })
-  check('parseo mixto: concatena ambos formatos', r.text === 'resp chat fin', r.text)
+  check('parseo mixto: concatena ambos formatos', r.text === 'resp chat ', r.text)
 }
 
-// ── TEST 5: response.completed corta la lectura aunque el server siga emitiendo ──
+// ── TEST 5: [DONE] termina la lectura aunque el server siga emitiendo ──
+{
+  const controller = new AbortController()
+  const body = sseBody([
+    chatDelta('antes '),
+    'data: [DONE]\n\n',
+    chatDelta('NUNCA'),
+    chatDelta('NUNCA2'),
+  ])
+  const deltas: string[] = []
+  const r = await consumeSseStream(body, { onDelta: (d) => deltas.push(d), controller })
+  check('[DONE]: corta y no entrega posteriores', r.text === 'antes ' && !deltas.some((d) => d.includes('NUNCA')), r.text)
+}
+
+// ── TEST 6: response.completed corta la lectura (Responses API) ──
 {
   const controller = new AbortController()
   const body = sseBody([
@@ -122,7 +134,27 @@ const chatDelta = (t: string) => `data: ${JSON.stringify({ choices: [{ delta: { 
   check('response.completed: corta y no entrega posteriores', r.text === 'final' && !deltas.some((d) => d.includes('NUNCA')), r.text)
 }
 
-// ── TEST 6: extractSseDelta unitario ──
+// ── TEST 7: señal previamente abortada → rechazo inmediato, no idle timeout ──
+{
+  const controller = new AbortController()
+  controller.abort()
+  let deltas = 0
+  let rejected: Error | null = null
+  const t0 = Date.now()
+  try {
+    await consumeSseStream(sseBody([chatDelta('x')], 50), {
+      onDelta: () => deltas++,
+      controller,
+      idleTimeoutMs: 60_000,
+      idleTickMs: 500,
+    })
+  } catch (e) { rejected = e as Error }
+  check('señal pre-abortada: rechaza con AbortError', rejected !== null && rejected.name === 'AbortError', String(rejected))
+  check('señal pre-abortada: inmediato (<1s, sin esperar idle)', Date.now() - t0 < 1_000, `${Date.now() - t0}ms`)
+  check('señal pre-abortada: ningún delta', deltas === 0, `deltas=${deltas}`)
+}
+
+// ── TEST 8: extractSseDelta unitario ──
 {
   check('extractSseDelta: responses', extractSseDelta({ delta: 'hola' }) === 'hola')
   check('extractSseDelta: chat', extractSseDelta({ choices: [{ delta: { content: 'mundo' } }] }) === 'mundo')
