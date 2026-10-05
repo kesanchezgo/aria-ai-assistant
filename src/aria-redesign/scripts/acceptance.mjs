@@ -254,13 +254,16 @@ async function bringToFront(cdp) {
 /* ── escenarios ───────────────────────────────────────────────────────────── */
 
 async function scenarioChat(cdp) {
-  await cdp.eval(typeInto(TEXTAREA, 'Responde EXACTAMENTE con la palabra ECOACEPTACION4466 y nada más.'))
+  // marcador ÚNICO por corrida: el fijo podría matchear residuos de una
+  // corrida anterior que queden en la sesión persistida
+  const marker = `ECO${Date.now().toString(36).toUpperCase()}`
+  await cdp.eval(typeInto(TEXTAREA, `Responde EXACTAMENTE con la palabra ${marker} y nada más.`))
   await cdp.eval(pressEnter(TEXTAREA))
   // La respuesta del asistente es la 2ª ocurrencia (1ª = la burbuja del prompt)
-  await cdp.waitFor('respuesta del asistente con el marcador (≥2 ocurrencias)', `${countOccurrences('ECOACEPTACION4466')} >= 2`, 150_000)
+  await cdp.waitFor('respuesta del asistente con el marcador (≥2 ocurrencias)', `${countOccurrences(marker)} >= 2`, 150_000)
   await sleep(1_500)
-  const n = await cdp.eval(countOccurrences('ECOACEPTACION4466'))
-  if (n < 2) throw new Error(`solo ${n} ocurrencia(s) — el asistente no repitió el marcador — ${await dumpState(cdp)}`)
+  const n = await cdp.eval(countOccurrences(marker))
+  if (n < 2) throw new Error(`solo ${n} ocurrencia(s) de ${marker} — el asistente no repitió el marcador — ${await dumpState(cdp)}`)
 }
 
 async function scenarioTools(cdp) {
@@ -318,6 +321,9 @@ async function scenarioVoiceAndInterrupt(cdp) {
     throw new Error(`audio no es WAV RIFF/WAVE: ${JSON.stringify(synth)}`)
   }
   if (synth.bytes < 50_000) throw new Error(`WAV demasiado pequeño: ${synth.bytes} bytes`)
+  if (synth.sampleRate < 16_000 || synth.sampleRate > 48_000) {
+    throw new Error(`sampleRate implausible: ${synth.sampleRate}Hz (Kokoro genera 24kHz)`)
+  }
   report('3a. Voz: síntesis Kokoro + WAV RIFF válido', true, `${(synth.bytes / 1024).toFixed(0)}KB @ ${synth.sampleRate}Hz`)
 
   // 3b: interrupción con reproducción REAL — hook sobre audio.play()
@@ -326,9 +332,18 @@ async function scenarioVoiceAndInterrupt(cdp) {
   await cdp.eval(typeInto(TEXTAREA, 'Di exactamente: prueba de audio. Y luego escribe un ensayo muy largo de más de 900 palabras sobre la historia de la computación, sin parar.'))
   await cdp.eval(pressEnter(TEXTAREA))
   await cdp.waitFor('botón STOP visible (stream en curso)', stopVisible, 30_000)
-  // esperar a que la primera oración esté SONANDO de verdad (no clicar antes)
-  await cdp.waitFor('reproducción TTS real (audio.play() llamado)', `${audioPlays} > ${playsBefore}`, 90_000)
-  const playing = await cdp.eval(lastAudioState)
+  // esperar a que una oración esté SONANDO de verdad: play() llamado Y el
+  // último audio activo (paused:false). El ensayo largo encadena clips, así
+  // que el poll siempre alcanza un momento de reproducción real.
+  await cdp.waitFor('reproducción TTS real (audio activo, no pausado)', `(() => {
+    const a = window.__accLastAudio
+    return a && ${audioPlays} > ${playsBefore} && a.paused === false
+  })()`, 90_000)
+  const playingRaw = await cdp.eval(lastAudioState)
+  const playing = JSON.parse(playingRaw)
+  if (!playing || playing.paused !== false) {
+    throw new Error(`el TTS no está sonando antes del STOP (paused=${playing?.paused}) — no hay interrupción que probar`)
+  }
   const lenAtStop = (await cdp.eval(bodyText)).length
   const playsAtStop = await cdp.eval(audioPlays)
   await cdp.eval(clickStop)
@@ -350,7 +365,7 @@ async function scenarioVoiceAndInterrupt(cdp) {
   if (!audioPaused) throw new Error(`el TTS siguió sonando tras STOP — audio: ${afterAudio} — ${await dumpState(cdp)}`)
   if (playsAfter > playsAtStop) throw new Error(`nuevas reproducciones tras STOP (${playsAtStop}→${playsAfter})`)
   if (lenAfter > lenAtStop + 400) throw new Error(`el texto siguió creciendo tras STOP (+${lenAfter - lenAtStop} chars) — ${await dumpState(cdp)}`)
-  report('3b. Interrupción: STOP detiene stream + TTS', true, `audio pausado ✓, plays estables ${playsAtStop}→${playsAfter}, texto estable (${lenAfter} chars) — sonaba: ${playing}`)
+  report('3b. Interrupción: STOP detiene stream + TTS', true, `audio pausado ✓, plays estables ${playsAtStop}→${playsAfter}, texto estable (${lenAfter} chars)`)
 }
 
 async function scenarioVision(cdp) {
@@ -453,9 +468,10 @@ async function scenarioOperator(cdp) {
     return c.memory?.active_operator || 'owner'
   })()`)
   let episodeId = null
+  let marker = null
   try {
     // hecho CONFIDENTIAL del owner (visible solo para CREATOR por diseño)
-    const marker = `HECHO-ACEPTACION-OWNER-${Date.now()}`
+    marker = `HECHO-ACEPTACION-OWNER-${Date.now()}`
     const logged = await cdp.eval(`(async () => {
       const r = await window.ariaDesktop.memoryLog({ category: 'decision', privacyTier: 'CONFIDENTIAL_VAULT', summary: ${JSON.stringify(marker)}, content: ${JSON.stringify(marker)} })
       return JSON.stringify(r)
@@ -517,12 +533,28 @@ async function scenarioOperator(cdp) {
     } catch (e) {
       report('5z. Restauración del operador', false, String(e).slice(0, 120))
     }
-    if (episodeId) {
+    if (episodeId && marker) {
       try {
-        await cdp.eval(`(async () => {
+        const eraseRaw = await cdp.eval(`(async () => {
           const r = await window.ariaDesktop.memoryErase({ id: ${JSON.stringify(episodeId)}, reason: 'acceptance-test' })
-          return JSON.stringify(r).slice(0, 120)
+          return JSON.stringify(r)
         })()`)
+        const erase = JSON.parse(eraseRaw)
+        if (erase.ok === false) {
+          report('5z. Borrado del episodio de prueba', false, `memoryErase rechazó: ${eraseRaw.slice(0, 120)}`)
+        } else {
+          // el operador ya está restaurado: si el episodio siguiera
+          // recuperable para el owner, el erase no funcionó
+          const afterErase = await cdp.eval(`(async () => {
+            const r = await window.ariaDesktop.memorySearch({ query: ${JSON.stringify(marker)} })
+            return JSON.stringify(r)
+          })()`)
+          if (afterErase.includes(marker)) {
+            report('5z. Borrado del episodio de prueba', false, 'el episodio sigue recuperable tras memoryErase')
+          } else {
+            report('5z. Borrado del episodio de prueba', true, 'erase ok y episodio irrecuperable')
+          }
+        }
       } catch (e) {
         report('5z. Borrado del episodio de prueba', false, String(e).slice(0, 120))
       }
@@ -548,6 +580,21 @@ const main = async () => {
       return { provider: c.chat?.provider, model: c.chat?.model, endpoint: c.chat?.endpoint, operator: c.memory?.active_operator }
     })()`)
     console.log(`[acceptance] runtime real: ${JSON.stringify(rt)}`)
+
+    // Precondición: captura y reproducción de audio forman parte de la prueba,
+    // así que el escritorio debe estar DESBLOQUEADO. Con la sesión bloqueada
+    // desktopCapturer devuelve una imagen uniforme (~5KB a 1280x720) y el
+    // TTS no arranca: fallar temprano con causa clara en vez de quemar 15min.
+    const probe = await cdp.eval(`(async () => {
+      await window.ariaDesktop.armDisplayCapture()
+      const c = await window.ariaDesktop.visionCapture()
+      return c?.imageBase64?.length ?? 0
+    })()`)
+    if (probe < 20_000) {
+      console.log(`[acceptance] sonda de captura: ${probe} bytes — pantalla uniforme`)
+      throw new Error('SESIÓN BLOQUEADA: desbloquea el escritorio y reintenta (la prueba incluye captura de pantalla y audio audible)')
+    }
+    console.log(`[acceptance] sonda de captura: ${probe} bytes — escritorio disponible`)
 
     // El 3 corre primero: su síntesis directa chocaría con el TTS en vuelo
     // de cualquier turno de chat anterior (lock único de síntesis en main).

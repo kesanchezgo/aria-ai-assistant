@@ -208,3 +208,22 @@ Respuesta corta a tu pregunta: si, solo se entrena la voz, y si, despues corre e
 - **Que necesita:** dataset pozo (tus 9 WAV ya sirven) + transcripciones exactas verificadas + receta oficial `f5-tts_finetune-cli` (ya instalada en `.venv-voice`). Entrenar NO corre en tu GPU (4 GB no alcanzan para gradientes + optimizador, requiere 8-16 GB): se entrena en nube efimera (RunPod/Vast ~$0.2-0.5/h, 1-3 h, maquina destruida al terminar) y el checkpoint resultante se descarga a tu PC para inferencia local.
 - **Privacidad:** subir voz a nube = dato biometrico fuera de tu maquina. Mitigacion: instancia efimera, borrar dataset al terminar, conservar solo el `.safetensors` local. Alternativa gratis (Colab/Kaggle) verificada como inestable para esta carga y con riesgo anti-abuso: no recomendada.
 - **Pasos cuando lo actives:** 1) verificar transcripciones de los 9 WAV, 2) levantar RunPod con imagen PyTorch + `f5-tts_finetune-cli`, 3) entrenar con `KIVA_VOICE_HF_REPO` local, 4) descargar checkpoint a `~/.cache/huggingface`, 5) apuntar `KIVA_VOICE_CKPT_FILE` al nuevo archivo, 6) repetir A/B ECAPA y registrar en `research/results/`.
+
+## Pendiente: cancelacion de trabajos TTS (documentado 2026-10-05)
+
+Hallado por la aceptacion integrada (`src/aria-redesign/scripts/acceptance.mjs`): al
+pulsar STOP durante un turno, el renderer detiene la reproduccion (los audios activos
+quedan pausados y no se encolan clips nuevos), PERO la sintesis en vuelo del main
+sigue corriendo hasta terminar: Kokoro en CPU tarda proporcionalmente al texto
+(una oracion larga puede bloquear el lock unico de sintesis durante minutos).
+
+- **Sintoma:** una peticion de voz inmediatamente posterior recibe
+  "Ya hay una sintesis en curso, espera a que termine." hasta que el clip en vuelo
+  termina de generarse, aunque ya nadie lo vaya a reproducir.
+- **No confundir con:** la cancelacion del chat (esa si funciona: el stream SSE se
+  aborta via `aria:chat-stream-abort`). Este es un problema de GESTION DE TRABAJOS
+  TTS del main (`synthesizeVoiceWithService` en `electron/main/index.ts`).
+- **Solucion propuesta:** identificar cada sintesis con un jobId, mantener un
+  registro de trabajos activos, y que `aria:voice-stop` (o el stop del turno)
+  aborte el fetch HTTP hacia 8021/8020 del trabajo asociado, liberando el lock.
+  El job debe ser cancelable aunque el renderer haya muerto.
