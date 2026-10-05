@@ -442,10 +442,13 @@ const migrateLegacyTranscribeApiKey = async (
     if (safeStorage.isEncryptionAvailable()) {
       await updateTranscribeApiKey(legacyKey)
       delete (parsed.Transcription as { ApiKey?: unknown }).ApiKey
-      // atómica: sin esto un crash a mitad de migración corrompe el settings
-      const tmpPath = `${settingsPath}.tmp`
-      await writeFile(tmpPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf-8')
-      await rename(tmpPath, settingsPath)
+      // atómica Y serializada con el mutex: sin esto la migración puede pisar
+      // un guardado concurrente del appsettings
+      await withSettingsLock(async () => {
+        const tmpPath = `${settingsPath}.tmp`
+        await writeFile(tmpPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf-8')
+        await rename(tmpPath, settingsPath)
+      })
     }
   } catch {
     // la migración nunca rompe la carga de settings; la key en claro se
@@ -460,6 +463,16 @@ let settingsCache: { path: string | null; settings: AppSettings | null; at: numb
 const SETTINGS_CACHE_TTL_MS = 1_000
 const invalidateSettingsCache = (): void => {
   settingsCache = null
+}
+
+// Mutex de settings: serializa cada lectura-modificación-escritura del
+// appsettings (save-runtime-config, migración de ApiKey, selector de whisper).
+// Sin esto, escritores concurrentes comparten el mismo .tmp y se pisan.
+let settingsWriteQueue: Promise<unknown> = Promise.resolve()
+const withSettingsLock = <T>(fn: () => Promise<T>): Promise<T> => {
+  const run = settingsWriteQueue.then(fn, fn)
+  settingsWriteQueue = run.then(() => undefined, () => undefined)
+  return run
 }
 
 const loadSettings = async () => {
@@ -1066,21 +1079,24 @@ ipcMain.handle('aria:select-whisper-file', async (event, kind: unknown) => {
         : 'El ejecutable debe ser whisper-cli/main dentro de .local/whisper o userData/whisper.',
     }
   }
-  // escribirlo en appsettings desde el main (ruta confiable, no del renderer)
-  const writable = await loadSettingsForWrite()
-  if (!writable.settingsPath || !writable.raw) {
-    return { ok: false, error: 'No se encontró appsettings.json.' }
-  }
-  const next = { ...writable.raw, Transcription: { ...((writable.raw.Transcription as Record<string, unknown> | undefined) ?? {}) } }
-  const transcription = next.Transcription as Record<string, unknown>
-  if (isModel) transcription.WhisperModelPath = picked
-  else transcription.WhisperExecutablePath = picked
-  const tmpPath = `${writable.settingsPath}.tmp`
-  await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}
+  // escribirlo en appsettings desde el main (ruta confiable, no del renderer),
+  // serializado con el mutex de settings
+  return withSettingsLock(async () => {
+    const writable = await loadSettingsForWrite()
+    if (!writable.settingsPath || !writable.raw) {
+      return { ok: false, error: 'No se encontró appsettings.json.' }
+    }
+    const next = { ...writable.raw, Transcription: { ...((writable.raw.Transcription as Record<string, unknown> | undefined) ?? {}) } }
+    const transcription = next.Transcription as Record<string, unknown>
+    if (isModel) transcription.WhisperModelPath = picked
+    else transcription.WhisperExecutablePath = picked
+    const tmpPath = `${writable.settingsPath}.tmp`
+    await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}
 `, 'utf-8')
-  await rename(tmpPath, writable.settingsPath)
-  invalidateSettingsCache()
-  return { ok: true, path: picked }
+    await rename(tmpPath, writable.settingsPath)
+    invalidateSettingsCache()
+    return { ok: true, path: picked }
+  })
 })
 
 // Token compartido con el servicio de voz F5/Chatterbox: el server lo genera
@@ -2594,6 +2610,14 @@ app.whenReady().then(async () => {
         }
 
         const safePayload = asObject(payload) as RuntimeConfigUpdatePayload
+        // las rutas de Whisper las fija el main vía diálogo nativo: se filtran
+        // del payload ANTES del merge — después sería tarde (ya habrían
+        // sobrescrito las existentes en next)
+        if (safePayload.transcription && typeof safePayload.transcription === 'object') {
+          const t = safePayload.transcription as { whisperExecutablePath?: unknown; whisperModelPath?: unknown }
+          delete t.whisperExecutablePath
+          delete t.whisperModelPath
+        }
         const current = writable.raw || {}
         // La key de transcripción nunca toca el appsettings: se guarda cifrada
       // en userData. Un valor no vacío en el payload = reemplazo.
@@ -2608,12 +2632,7 @@ app.whenReady().then(async () => {
         if ((next as Record<string, unknown>).Transcription && typeof (next as { Transcription?: { ApiKey?: unknown } }).Transcription === 'object') {
           delete (next as { Transcription?: { ApiKey?: unknown } }).Transcription!.ApiKey
         }
-        // las rutas de Whisper las fija el main vía diálogo nativo: del payload
-        // del renderer se IGNORAN (el merge conserva las existentes, así un
-        // guardado normal nunca borra las rutas ya seleccionadas)
-        const payloadTranscription = (safePayload.transcription ?? {}) as { whisperExecutablePath?: unknown; whisperModelPath?: unknown }
-        delete payloadTranscription.whisperExecutablePath
-        delete payloadTranscription.whisperModelPath
+
 
         // Escritura atómica: tmp + rename evita dejar un appsettings truncado
         // (un crash a mitad de writeFile corrompe el JSON y resetea settings).
@@ -2725,18 +2744,23 @@ const auditToolEntry = async (entry: ToolAuditEntry): Promise<void> => {
         await runAgentStreamLoop({
           deps: {
             postChat: async (requestBody, budgetMs) => {
-              // El hard timer usa el MENOR entre el timeout configurado y el
-              // presupuesto restante del loop: al agotarse aborta en vuelo.
-              // El estancamiento del body lo cubre el idle check del consumidor.
+              // Timer SOLO hasta headers (se cancela al llegar): un stream
+              // activo no muere al alcanzar timeoutSeconds. El estancamiento
+              // del body lo cubre el idle check de consumeSseStream y el
+              // presupuesto global del turno vive en agentLoop (deadlineTimer).
               const timeoutId = armTimer(Math.min(chat.timeoutSeconds * 1000, Math.max(1_000, budgetMs)))
-              const response = await fetch(new URL(chat.endpoint, chat.baseUrl), {
-                method: 'POST',
-                headers: await chatHeaders(),
-                body: JSON.stringify(requestBody),
-                signal: abortController.signal,
-              })
-              pendingTimers.delete(timeoutId)
-              return response
+              try {
+                const response = await fetch(new URL(chat.endpoint, chat.baseUrl), {
+                  method: 'POST',
+                  headers: await chatHeaders(),
+                  body: JSON.stringify(requestBody),
+                  signal: abortController.signal,
+                })
+                return response
+              } finally {
+                clearTimeout(timeoutId)
+                pendingTimers.delete(timeoutId)
+              }
             },
             assertOk: async (response) => {
               if (!response.ok) await readChatError(response)

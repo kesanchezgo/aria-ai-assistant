@@ -66,7 +66,6 @@ export async function consumeSseStream(
   return await new Promise<SseConsumeResult>((resolve, reject) => {
     let settled = false
     let idleCheck: ReturnType<typeof setInterval> | null = null
-    const onAbort = () => finishAbort()
     const finish = (fn: () => void) => {
       if (settled) return
       settled = true
@@ -75,7 +74,13 @@ export async function consumeSseStream(
       void reader.cancel().catch(() => {})
       fn()
     }
-    const finishAbort = () => finish(() => reject(abortError()))
+    const finishAbort = () => {
+      const reason = opts.controller.signal.reason
+      // propagar el motivo real del abort (p.ej. presupuesto del agente
+      // agotado) en vez de un 'Stream abortado' genérico
+      finish(() => reject(reason instanceof Error && reason.message ? reason : abortError()))
+    }
+    const onAbort = () => finishAbort()
     opts.controller.signal.addEventListener('abort', onAbort)
 
     idleCheck = setInterval(() => {

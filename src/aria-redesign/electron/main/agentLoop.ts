@@ -57,8 +57,17 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
   const { deps, timeoutMs, requestBody, tools, activeOperator, executeAgentTool, memorySearch, controller } = params
   const toolDefs = tools.map((t) => ({ type: 'function', function: t.function }))
   const conversationMessages: unknown[] = ((requestBody.messages as unknown[] | undefined) ?? []).slice()
-  const loopDeadline = Date.now() + AGENT_LOOP_BUDGET_MS
+  // el presupuesto es configurable por env para poder testear el deadline
+  const loopBudgetMs = Number(process.env.KIVA_AGENT_BUDGET_MS) || AGENT_LOOP_BUDGET_MS
+  const loopDeadline = Date.now() + loopBudgetMs
   let boundaryNoteSent = false
+  // Deadline GLOBAL del turno: aborta peticiones en vuelo al agotarse (el
+  // motivo viaja en signal.reason hasta el usuario). Los chequeos entre rondas
+  // solo aportan el aviso amable si ganan la carrera al timer.
+  const deadlineTimer = setTimeout(
+    () => controller.abort(new Error('[AGENTE] Presupuesto de tiempo del turno agotado; respuesta entregada parcial.')),
+    loopBudgetMs,
+  )
 
   const runStreamRound = async (): Promise<{ toolCalls: StreamToolCall[]; assistantText: string }> => {
     const streamBody = { ...requestBody, messages: conversationMessages, stream: true, tools: toolDefs }
@@ -147,6 +156,11 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
         tool_calls: toolCalls.map((tc) => ({ id: tc.id, type: 'function', function: tc.function })),
       }
       await executeToolCalls(toolCalls, assistantMessage)
+      if (round === MAX_TOOL_ROUNDS) {
+        // el modelo pidió herramientas en la ÚLTIMA ronda: sin este aviso el
+        // turno terminaría en silencio sin respuesta final
+        deps.pushDelta(`\n\n[AGENTE] Límite de ${MAX_TOOL_ROUNDS} rondas de herramientas alcanzado; respuesta entregada parcial.`)
+      }
       continue
     }
 
@@ -189,5 +203,6 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
     }
     break
   }
+  clearTimeout(deadlineTimer)
   void roundLimitHit
 }

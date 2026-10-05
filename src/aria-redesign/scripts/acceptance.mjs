@@ -305,35 +305,46 @@ async function scenarioTools(cdp) {
 }
 
 async function scenarioToolsMultiRound(cdp) {
-  // Fuerza DOS rondas: el modelo necesita list_files y DESPUÉS read_file
-  // sobre package.json para conocer el nombre. Si el loop fuese de una sola
-  // ronda, el turno no podría responder con el nombre real.
-  const pkgName = JSON.parse(readFileSync(resolve(APP_DIR, 'package.json'), 'utf-8')).name
-  const beforeList = await auditCount('list_files', true)
-  const beforeRead = await auditCount('read_file', true)
-  const lastListIdBefore = await auditLastId('list_files')
-  const lenBefore = await cdp.eval(bodyLen)
-  await cdp.eval(typeInto(TEXTAREA, 'Encadena dos herramientas: primero usa list_files sobre la ruta "." y después usa read_file sobre package.json. Dime el valor exacto del campo "name" del package.json.'))
-  await cdp.eval(pressEnter(TEXTAREA))
-  await cdp.waitFor('respuesta con el nombre del paquete', `document.body.innerText.includes(${JSON.stringify(pkgName)}) && !${stopVisible}`, 240_000)
-  await sleep(2_000)
-  const afterList = await auditCount('list_files', true)
-  const afterRead = await auditCount('read_file', true)
-  if (afterList <= beforeList) {
-    throw new Error(`list_files no se ejecutó (list_files ok=1 ${beforeList}→${afterList}) · últimas: ${await auditLast(4)}`)
+  // Ronda 2 REAL: el archivo a leer tiene nombre y token ALEATORIOS creados
+  // por el driver — el modelo NO puede conocerlos sin ver el resultado de
+  // list_files, así que read_file necesariamente ocurre en una ronda
+  // posterior a la primera (dos llamadas paralelas en una ronda no pueden
+  // superar esta prueba).
+  const { mkdir, writeFile, rm } = await import('node:fs/promises')
+  const agentDir = resolve(APP_DIR, '.test-agent-dir')
+  const token = `TOKEN-${Math.random().toString(36).slice(2, 10).toUpperCase()}`
+  const fileName = `nota-${Math.random().toString(36).slice(2, 8)}.txt`
+  await rm(agentDir, { recursive: true, force: true })
+  await mkdir(agentDir, { recursive: true })
+  await writeFile(resolve(agentDir, fileName), `El código secreto es ${token}`, 'utf-8')
+  try {
+    const beforeList = await auditCount('list_files', true)
+    const beforeRead = await auditCount('read_file', true)
+    const lastListIdBefore = await auditLastId('list_files')
+    const lenBefore = await cdp.eval(bodyLen)
+    await cdp.eval(typeInto(TEXTAREA, `Usa list_files sobre la ruta ".test-agent-dir": verás UN archivo de texto. Después usa read_file sobre ese archivo y transcribe su contenido completo.`))
+    await cdp.eval(pressEnter(TEXTAREA))
+    await cdp.waitFor('respuesta con el token secreto', `document.body.innerText.includes(${JSON.stringify(token)}) && !${stopVisible}`, 240_000)
+    await sleep(2_000)
+    const afterList = await auditCount('list_files', true)
+    const afterRead = await auditCount('read_file', true)
+    if (afterList <= beforeList) {
+      throw new Error(`list_files no se ejecutó (${beforeList}→${afterList}) · últimas: ${await auditLast(4)}`)
+    }
+    if (afterRead <= beforeRead) {
+      throw new Error(`read_file no llegó a ejecutarse (read_file ok=1 ${beforeRead}→${afterRead}) · últimas: ${await auditLast(4)}`)
+    }
+    // orden: la fila de read_file debe ser posterior a la de list_files
+    const lastReadId = await auditLastId('read_file')
+    const lastListId = await auditLastId('list_files')
+    if (!(lastReadId > Math.max(lastListId, lastListIdBefore))) {
+      throw new Error(`orden inválido: read_file (id=${lastReadId}) no es posterior a list_files (id=${lastListId})`)
+    }
+    if (await cdp.eval(bodyLen) <= lenBefore) throw new Error('sin respuesta visible')
+    return `rondas: list_files +${afterList - beforeList} → read_file +${afterRead - beforeRead} (orden verificado) · token=${token} leído del contenido`
+  } finally {
+    await rm(agentDir, { recursive: true, force: true })
   }
-  if (afterRead <= beforeRead) {
-    throw new Error(`read_file no llegó a ejecutarse (read_file ok=1 ${beforeRead}→${afterRead}, list_files ${beforeList}→${afterList}) · últimas: ${await auditLast(4)}`)
-  }
-  // orden: la fila de read_file debe ser posterior a la de list_files (el
-  // nombre del paquete solo puede venir del resultado de la primera)
-  const lastReadId = await auditLastId('read_file')
-  const lastListId = await auditLastId('list_files')
-  if (!(lastReadId > Math.max(lastListId, lastListIdBefore))) {
-    throw new Error(`orden inválido: read_file (id=${lastReadId}) no es posterior a list_files (id=${lastListId})`)
-  }
-  if (await cdp.eval(bodyLen) <= lenBefore) throw new Error('sin respuesta visible')
-  return `rondas: list_files +${afterList - beforeList} → read_file +${afterRead - beforeRead} (orden verificado) · name=${pkgName}`
 }
 
 async function scenarioVoiceAndInterrupt(cdp) {
