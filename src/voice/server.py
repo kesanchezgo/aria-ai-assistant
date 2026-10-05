@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import time
+import secrets
 from pathlib import Path
 from typing import Any, Literal, Optional
 
@@ -32,6 +33,41 @@ HOME = Path.home()
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 REPO_REF_DIR = REPO_ROOT / "voz_kiva" / "ref"
 LEGACY_HOME_REF = HOME / "voz_kiva" / "ref_10s.wav"
+
+# Token compartido: el server solo atiende requests del dueno (main Electron /
+# acceptance). KIVA_VOICE_TOKEN (env) tiene prioridad; si no existe, se genera
+# uno y se persiste en voice/.voice-token para que el main lo lea.
+TOKEN_FILE = REPO_ROOT / "voice" / ".voice-token"
+
+
+def _load_or_create_token() -> str:
+    env_token = os.environ.get("KIVA_VOICE_TOKEN", "").strip()
+    if env_token:
+        return env_token
+    try:
+        existing = TOKEN_FILE.read_text(encoding="utf-8").strip()
+        if existing:
+            return existing
+    except OSError:
+        pass
+    token = secrets.token_urlsafe(32)
+    try:
+        TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+        TOKEN_FILE.write_text(token, encoding="utf-8")
+        if os.name != "nt":
+            TOKEN_FILE.chmod(0o600)
+    except OSError:
+        pass  # sin file el main no podra autenticarse; log claro al arrancar
+    return token
+
+
+_VOICE_TOKEN = _load_or_create_token()
+
+
+def _require_token(request: Request) -> None:
+    provided = request.headers.get("x-kiva-token", "")
+    if not _VOICE_TOKEN or not secrets.compare_digest(provided, _VOICE_TOKEN):
+        raise HTTPException(status_code=401, detail="Token de voz no valido")
 
 
 def _project_voice_python() -> Path:
@@ -77,7 +113,7 @@ def _ensure_project_voice_environment() -> None:
 # stack either, while the project environment contains the complete service.
 _ensure_project_voice_environment()
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -529,8 +565,9 @@ def recommend() -> dict[str, object]:
 
 
 @app.post("/synthesize")
-async def synthesize(request: SynthesizeRequest) -> Response:
-    if not request.text.strip():
+async def synthesize(request: Request, synth_request: SynthesizeRequest) -> Response:
+    _require_token(request)
+    if not synth_request.text.strip():
         raise HTTPException(status_code=400, detail="text vacio")
     # Cola unitaria global: 1 síntesis a la vez en cualquier equipo. Si el
     # lock está tomado, espera hasta KIVA_SYNTH_QUEUE_S en vez de pelear CPU.
@@ -544,7 +581,7 @@ async def synthesize(request: SynthesizeRequest) -> Response:
         ) from error
     started_at = time.monotonic()
     try:
-        return _synthesize_locked(request, started_at)
+        return _synthesize_locked(synth_request, started_at)
     finally:
         _SYNTH_LOCK.release()
 
@@ -555,7 +592,11 @@ def _synthesize_locked(request: SynthesizeRequest, started_at: float) -> Respons
     style = detect_style(request.text, request.style)
     # El estilo elige el clip; si el request trae ref explicito, manda ese.
     # El .txt hermano viaja solo: F5 lo necesita exacto, Chatterbox lo ignora.
+    # Allowlist: ref_audio solo resuelve dentro de REPO_REF_DIR — cualquier
+    # otra ruta local es rechazada (lectura arbitraria de archivos).
     style_ref_audio, style_ref_text = _resolve_style_ref(style, request.ref_audio)
+    if request.ref_audio and not Path(style_ref_audio).resolve().is_relative_to(REPO_REF_DIR.resolve()):
+        raise HTTPException(status_code=403, detail="ref_audio fuera del directorio de referencias permitido")
     ref_audio = style_ref_audio
     if not Path(ref_audio).exists():
         raise HTTPException(

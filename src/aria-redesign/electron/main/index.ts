@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, desktopCapturer, ipcMain, safeStorage, screen, session } from 'electron'
+import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, safeStorage, screen, session } from 'electron'
 import { normalizeTranscript } from '../../src/lib/transcriptNormalizer'
 import { registerMemoryIpc } from '../memory/ipc'
 import { getMemoryService } from '../memory/service'
@@ -292,6 +292,14 @@ const CHAT_SECRET_FILE = 'chat-api-key.bin'
 
 const activeApiStreamRequests = new Map<string, AbortController>()
 let mainWindowRef: BrowserWindow | null = null
+
+// Gate de remitente para los canales sensibles: solo la ventana de consola
+// puede invocarlos. Un renderer comprometido en otra ventana (overlay) no
+// alcanza save-runtime-config, arm de captura ni los canales destructivos.
+const assertMainSender = (event: { sender: Electron.WebContents }): boolean => {
+  const main = mainWindowRef
+  return !!main && !main.isDestroyed() && event.sender.id === main.webContents.id
+}
 let overlayWindowRef: BrowserWindow | null = null
 let panelBoundsBeforeOverlay: Electron.Rectangle | null = null
 let panelWasMaximizedBeforeOverlay = false
@@ -417,6 +425,30 @@ const readJsonObject = async (path: string) => {
   return JSON.parse(text) as Record<string, unknown>
 }
 
+// Migración one-shot: si una versión legada dejó la ApiKey de transcripción en
+// claro dentro del appsettings, se mueve a safeStorage y se borra del archivo.
+let transcribeKeyMigrated = false
+const migrateLegacyTranscribeApiKey = async (
+  settingsPath: string,
+  parsed: Record<string, unknown>,
+): Promise<void> => {
+  if (transcribeKeyMigrated) return
+  const transcription = parsed.Transcription as { ApiKey?: unknown } | undefined
+  const legacyKey = typeof transcription?.ApiKey === 'string' ? transcription.ApiKey.trim() : ''
+  if (!legacyKey) return
+  transcribeKeyMigrated = true
+  try {
+    if (safeStorage.isEncryptionAvailable()) {
+      await updateTranscribeApiKey(legacyKey)
+      delete (parsed.Transcription as { ApiKey?: unknown }).ApiKey
+      await writeFile(settingsPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf-8')
+    }
+  } catch {
+    // la migración nunca rompe la carga de settings; la key en claro se
+    // limpia en el siguiente arranque
+  }
+}
+
 const loadSettings = async () => {
   const settingsPath = await resolveSettingsPath()
   if (!settingsPath) {
@@ -428,6 +460,7 @@ const loadSettings = async () => {
 
   try {
     const parsed = (await readJsonObject(settingsPath)) as AppSettings
+    void migrateLegacyTranscribeApiKey(settingsPath, parsed as Record<string, unknown>)
     return {
       settingsPath,
       settings: parsed,
@@ -633,7 +666,10 @@ const buildRuntimeConfig = (settings: AppSettings | null) => {
       whisperThreads: transcription?.WhisperThreads,
       baseUrl: transcription?.BaseUrl,
       endpoint: transcription?.Endpoint,
-      apiKey: transcription?.ApiKey,
+      // la key real vive cifrada en userData (safeStorage): al renderer solo
+      // le llega si existe, nunca el valor del appsettings
+      apiKey: '',
+      hasApiKey: hasTranscribeApiKeySync(),
       model: transcription?.Model,
       language: transcription?.Language,
       prompt: transcription?.Prompt,
@@ -833,7 +869,7 @@ const synthesizeVoiceWithService = async (
         async (signal) =>
           fetch(targetUrl, {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: { 'content-type': 'application/json', ...voiceServiceTokenHeader() },
             body: requestBody,
             // el abort del job (voice-stop) y el timeout total comparten el fetch
             signal: AbortSignal.any([job.signal, signal]),
@@ -926,6 +962,43 @@ const probeVoiceService = async (
   }
 }
 
+// Allowlist del ejecutable de Whisper: el renderer fija WhisperExecutablePath
+// y main hace spawn — sin esto, un renderer comprometido ejecuta binario
+// arbitrario. Solo binarios conocidos de whisper.cpp/whisper, y el modelo debe
+// ser .bin/.enbin.
+const WHISPER_EXECUTABLE_NAMES = new Set([
+  'whisper-cli.exe', 'whisper.exe', 'main.exe', 'whisper-cli', 'whisper', 'main',
+])
+const isAllowedWhisperExecutable = (path: string): boolean => {
+  if (!path) return false
+  const base = path.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
+  return WHISPER_EXECUTABLE_NAMES.has(base)
+}
+const isAllowedWhisperModelPath = (path: string): boolean => {
+  if (!path) return false
+  const base = path.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
+  return base.endsWith('.bin') || base.endsWith('.enbin')
+}
+
+// Token compartido con el servicio de voz F5/Chatterbox: el server lo genera
+// en voice/.voice-token (o lo toma de KIVA_VOICE_TOKEN) y el main lo manda en
+// cada /synthesize. Sin token, el server responde 401.
+const voiceServiceTokenCache: { value: string | null; at: number } = { value: null, at: 0 }
+const voiceServiceTokenHeader = (): Record<string, string> => {
+  const now = Date.now()
+  if (now - voiceServiceTokenCache.at > 30_000 || voiceServiceTokenCache.value === null) {
+    voiceServiceTokenCache.value = null
+    for (const root of candidateRoots()) {
+      try {
+        const token = readFileSync(resolve(root, 'voice', '.voice-token'), 'utf-8').trim()
+        if (token) { voiceServiceTokenCache.value = token; break }
+      } catch { /* siguiente candidato */ }
+    }
+    voiceServiceTokenCache.at = now
+  }
+  return voiceServiceTokenCache.value ? { 'x-kiva-token': voiceServiceTokenCache.value } : {}
+}
+
 const normalizeTranscriptionOptions = (
   settings: AppSettings | null,
   settingsPath: string | null,
@@ -945,14 +1018,16 @@ const normalizeTranscriptionOptions = (
   return {
     enabled: section?.Enabled ?? true,
     engine: selectedEngine,
-    whisperExecutablePath: resolveMaybeRelativePath(
-      section?.WhisperExecutablePath?.trim() || '',
-      baseDir,
-    ),
-    whisperModelPath: resolveMaybeRelativePath(
-      section?.WhisperModelPath?.trim() || '',
-      baseDir,
-    ),
+    whisperExecutablePath: isAllowedWhisperExecutable(
+      resolveMaybeRelativePath(section?.WhisperExecutablePath?.trim() || '', baseDir),
+    )
+      ? resolveMaybeRelativePath(section?.WhisperExecutablePath?.trim() || '', baseDir)
+      : '',
+    whisperModelPath: isAllowedWhisperModelPath(
+      resolveMaybeRelativePath(section?.WhisperModelPath?.trim() || '', baseDir),
+    )
+      ? resolveMaybeRelativePath(section?.WhisperModelPath?.trim() || '', baseDir)
+      : '',
     whisperThreads: Math.max(1, Number(section?.WhisperThreads) || 8),
     baseUrl: ensureTrailingSlash((section?.BaseUrl || 'https://api.openai.com/v1/').trim()),
     endpoint: (section?.Endpoint || 'audio/transcriptions').trim(),
@@ -2185,7 +2260,31 @@ app.whenReady().then(async () => {
     chatStreamAbortControllers.get(requestId)?.abort()
     chatStreamAbortControllers.delete(requestId)
   })
-  ipcMain.handle('aria:arm-display-capture', () => {
+  ipcMain.handle('aria:arm-display-capture', async (event) => {
+    if (!assertMainSender(event)) {
+      return { ok: false, error: 'Canal no autorizado para esta ventana.' }
+    }
+    // El acceptance corre desatendido: con la env explícita se auto-permite
+    // (nunca en producción, el binario empaquetado no la define).
+    if (process.env.KIVA_ACCEPTANCE === '1') {
+      displayCaptureArmedUntil = Date.now() + 15_000
+      return { ok: true, ttlMs: 15_000 }
+    }
+    // El consentimiento no se autoconcede desde el renderer: el usuario
+    // responde a un diálogo NATIVO del main.
+    const owner = BrowserWindow.getFocusedWindow() ?? mainWindowRef
+    const { response } = await dialog.showMessageBox(owner ?? ({} as BrowserWindow), {
+      type: 'question',
+      buttons: ['Permitir', 'Cancelar'],
+      defaultId: 1,
+      cancelId: 1,
+      title: 'KIVA — Captura de pantalla',
+      message: '¿Permitir que KIVA capture la pantalla?',
+      detail: 'La captura se usa solo para la consulta de visión en curso y expira en 15 segundos.',
+    })
+    if (response !== 0) {
+      return { ok: false, error: 'Captura denegada por el usuario.' }
+    }
     displayCaptureArmedUntil = Date.now() + 15_000
     return { ok: true, ttlMs: 15_000 }
   })
@@ -2215,7 +2314,7 @@ app.whenReady().then(async () => {
     // Si no se puede fijar handler, fallback al picker nativo del SO.
   }
 
-  registerMemoryIpc(ipcMain)
+  registerMemoryIpc(ipcMain, (event) => assertMainSender(event))
 
   // Auditoría de herramientas del agente en SQLite.
   ipcMain.handle('aria:tool-execute', async (_event, payload: { tool: string; args: Record<string, unknown> }) => {
@@ -2370,10 +2469,17 @@ app.whenReady().then(async () => {
   ipcMain.handle(
     'aria:save-runtime-config',
     async (
-      _event,
+      event,
       payload: RuntimeConfigUpdatePayload,
     ): Promise<RuntimeConfigSaveResult> => {
       try {
+        if (!assertMainSender(event)) {
+          return {
+            ok: false,
+            settingsPath: null,
+            error: 'Canal no autorizado para esta ventana.',
+          }
+        }
         const writable = await loadSettingsForWrite()
         if (!writable.settingsPath) {
           return {
@@ -2393,6 +2499,11 @@ app.whenReady().then(async () => {
       }
       const next = applyRuntimeUpdateToSettings(current, safePayload)
         await updateChatApiKey(safePayload.chat)
+        // la key de transcripción tampoco se persiste en claro (mismo trato que
+        // la de chat): vive cifrada en userData
+        if ((next as Record<string, unknown>).Transcription && typeof (next as { Transcription?: { ApiKey?: unknown } }).Transcription === 'object') {
+          delete (next as { Transcription?: { ApiKey?: unknown } }).Transcription!.ApiKey
+        }
 
         await writeFile(
           writable.settingsPath,

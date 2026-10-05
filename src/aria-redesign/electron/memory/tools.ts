@@ -450,8 +450,14 @@ export class MemoryTools {
     const sha256 = createHash('sha256').update(rawPayload).digest('hex')
     // Dedup determinista (revision experta 2026-09-13): mismo contenido no se
     // duplica; se devuelve el artefacto existente. L3 no se llena de basura.
+    // Gate tenant: sin esto, un operador confirma por hash la existencia de un
+    // artefacto personal del dueño (oraculo) y hereda su id. Mismo criterio
+    // que searchForensicStore: los artefactos personales solo alcanzan al owner.
+    const dedupSql = this.tenant.active_operator === 'owner'
+      ? 'SELECT id, sha256_hash, compressed, LENGTH(raw_payload) AS bytes FROM cold_forensic_store WHERE sha256_hash = ? LIMIT 1'
+      : "SELECT id, sha256_hash, compressed, LENGTH(raw_payload) AS bytes FROM cold_forensic_store WHERE sha256_hash = ? AND scope <> 'personal' LIMIT 1"
     const existing = this.db
-      .prepare('SELECT id, sha256_hash, compressed, LENGTH(raw_payload) AS bytes FROM cold_forensic_store WHERE sha256_hash = ? LIMIT 1')
+      .prepare(dedupSql)
       .get(sha256) as { id: string; sha256_hash: string; compressed: number; bytes: number } | undefined
     if (existing) {
       return { id: existing.id, sha256: existing.sha256_hash, compressed: existing.compressed === 1, bytes: existing.bytes }

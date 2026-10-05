@@ -1,4 +1,5 @@
-import type { IpcMain } from 'electron'
+import type { IpcMain, IpcMainInvokeEvent } from 'electron'
+import { dialog } from 'electron'
 import { getMemoryService } from './service'
 
 export interface MemoryIpcResult<T> {
@@ -15,15 +16,40 @@ async function guard<T>(action: () => Promise<T> | T): Promise<MemoryIpcResult<T
   }
 }
 
+/** Confirmación destructiva NATIVA: el flag del renderer no es consentimiento. */
+async function nativeConfirm(title: string, detail: string): Promise<boolean> {
+  const { response } = await dialog.showMessageBox({
+    type: 'warning',
+    buttons: ['Confirmar', 'Cancelar'],
+    defaultId: 1,
+    cancelId: 1,
+    title,
+    message: title,
+    detail,
+    noLink: true,
+  })
+  return response === 0
+}
+
 /**
  * Registers memory IPC handlers. Every handler is failure-isolated: memory
  * problems must degrade to "no memory", never break the chat flow.
  */
-export function registerMemoryIpc(ipcMain: IpcMain): void {
+export function registerMemoryIpc(
+  ipcMain: IpcMain,
+  isTrustedSender: (event: IpcMainInvokeEvent) => boolean,
+): void {
   ipcMain.handle('aria:memory-status', () => guard(async () => (await getMemoryService()).status()))
-  ipcMain.handle('aria:memory-factory-reset', (_event, payload: { confirmed?: boolean }) =>
+  ipcMain.handle('aria:memory-factory-reset', (event, _payload: { confirmed?: boolean }) =>
     guard(async () => {
-      if (payload?.confirmed !== true) throw new Error('factory reset requires explicit confirmation')
+      if (!isTrustedSender(event)) throw new Error('Canal no autorizado para esta ventana.')
+      // la confirmación destructiva la pide el MAIN con diálogo nativo; el
+      // flag del renderer solo abre la puerta, no concede el borrado
+      const confirmed = await nativeConfirm(
+        'KIVA — Borrado total de memoria',
+        'Se eliminarán TODOS los niveles de memoria (L1/L2/L3, perfil, forense). Esta acción no se puede deshacer.',
+      )
+      if (!confirmed) throw new Error('factory reset cancelado por el usuario')
       return (await getMemoryService()).factoryReset()
     }),
   )
@@ -73,14 +99,21 @@ export function registerMemoryIpc(ipcMain: IpcMain): void {
       return service.invalidateEpisodic(payload?.id ?? '')
     }),
   )
-  ipcMain.handle('aria:memory-erase', (_event, payload: { id?: string; reason?: string }) =>
+  ipcMain.handle('aria:memory-erase', (event, payload: { id?: string; reason?: string }) =>
     guard(async () => {
+      if (!isTrustedSender(event)) throw new Error('Canal no autorizado para esta ventana.')
       const service = await getMemoryService()
       return service.eraseEpisodic(payload?.id ?? '', payload?.reason ?? 'user-request')
     }),
   )
-  ipcMain.handle('aria:memory-forensic-purge', (_event, payload: { id?: string; reason?: string }) =>
+  ipcMain.handle('aria:memory-forensic-purge', (event, payload: { id?: string; reason?: string }) =>
     guard(async () => {
+      if (!isTrustedSender(event)) throw new Error('Canal no autorizado para esta ventana.')
+      const confirmed = await nativeConfirm(
+        'KIVA — Purga forense',
+        'El artefacto forense se sobrescribirá y no será recuperable. Esta acción no se puede deshacer.',
+      )
+      if (!confirmed) throw new Error('purga forense cancelada por el usuario')
       const service = await getMemoryService()
       return service.purgeForensic(payload?.id ?? '', payload?.reason ?? 'user-request')
     }),

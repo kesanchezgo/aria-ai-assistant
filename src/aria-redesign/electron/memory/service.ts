@@ -265,16 +265,24 @@ export class MemoryService {
       timestamp: string
       summary: string
     }
-    const commitments = this.db
-      .prepare(
-        `SELECT id, timestamp, summary FROM episodic_memory
+    // Gate dual-tenant: un operador no ve los compromisos del dueño — solo
+    // los suyos (mismo patrón que privacyAccess en retrieval).
+    const commitmentSql = this.tenant.active_operator === 'owner'
+      ? `SELECT id, timestamp, summary FROM episodic_memory
          WHERE category = 'commitment' AND status = 'active'
-         ORDER BY timestamp DESC LIMIT 5`,
-      )
-      .all() as CommitmentRow[]
+           AND ((subject_type = 'CREATOR') OR (subject_type = 'OPERATOR' AND operator_id = 'owner'))
+         ORDER BY timestamp DESC LIMIT 5`
+      : `SELECT id, timestamp, summary FROM episodic_memory
+         WHERE category = 'commitment' AND status = 'active'
+           AND subject_type = 'OPERATOR' AND operator_id = ?
+         ORDER BY timestamp DESC LIMIT 5`
+    const commitmentParams = this.tenant.active_operator === 'owner' ? [] : [this.tenant.active_operator]
+    const commitments = this.db
+      .prepare(commitmentSql)
+      .all(...commitmentParams) as CommitmentRow[]
     return {
       kernel: this.kernel(),
-      facts: this.facts(12),
+      facts: this.tenant.active_operator === 'owner' ? this.facts(12) : [],
       commitments,
     }
   }
@@ -420,6 +428,8 @@ export class MemoryService {
   }
 
   listProfile(limit = 100): ProfileListItem[] {
+    // El perfil core es del dueño: un operador secundario no lo lee.
+    if (this.tenant.active_operator !== 'owner') return []
     const rows = this.db
       .prepare(
         `SELECT id, category, key_name, fact_value, confidence, updated_at

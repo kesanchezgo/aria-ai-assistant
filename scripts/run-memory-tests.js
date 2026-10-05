@@ -22,6 +22,7 @@ const result = spawnSync(
     path.join(__dirname, '..', 'tests', 'legacy-mode-regression.test.ts'),
     path.join(__dirname, '..', 'tests', 'memory-reset-regression.test.ts'),
     path.join(__dirname, '..', 'tests', 'chat-compat.test.ts'),
+    path.join(__dirname, '..', 'tests', 'memory-tenant.test.ts'),
   ],
   {
   cwd: ariaRedesignDir,

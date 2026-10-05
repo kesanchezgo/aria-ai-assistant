@@ -83,6 +83,16 @@ export function getAgentTools(): AgentToolDef[] {
   ]
 }
 
+/** Extensiones legibles por la herramienta read_file. Allowlist: todo lo que
+ *  no esté aquí (bases de datos, binarios, configs sin extensión tipo
+ *  .git/config, .npmrc, id_rsa) queda bloqueado por defecto. */
+const READABLE_EXTENSIONS = new Set([
+  '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.md', '.mdx',
+  '.py', '.txt', '.css', '.scss', '.html', '.yml', '.yaml', '.toml',
+  '.cfg', '.ini', '.sql', '.sh', '.bat', '.ps1', '.cs', '.java', '.xml',
+  '.csv', '.log', '.svg',
+])
+
 /** Ejecuta una herramienta y devuelve el resultado como string. */
 export async function executeAgentTool(
   name: string,
@@ -117,9 +127,19 @@ export async function executeAgentTool(
         // realpath resuelve symlinks: un link con nombre inocuo hacia un
         // secreto se resuelve a su destino real y el filtro por nombre lo bloquea
         const resolved = await realpath(resolve(path))
-        // bloquear secretos y archivos sensibles (sobre el nombre REAL)
         const base = resolved.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
-        if (/^(\.|.*\.)?(env|env\..+|key|pem|secret|p12|pfx)/.test(base) || base.includes('appsettings') || base.includes('credential') || base.includes('.env.')) {
+        const dot = base.lastIndexOf('.')
+        const ext = dot > 0 ? base.slice(dot) : '' // '.env' → sin extensión (dot=0)
+        const secretFilter = /^(\.|.*\.)?(env|env\..+|key|pem|secret|p12|pfx)/.test(base)
+          || base.includes('appsettings') || base.includes('credential') || base.includes('.env.')
+        // allowlist: dotfiles y extensiones desconocidas bloqueados por defecto
+        // (.git/config, .npmrc, id_rsa, *.db, binarios)
+        if (!ext || !READABLE_EXTENSIONS.has(ext)) {
+          result = secretFilter ? 'Archivo bloqueado por seguridad.' : 'Tipo de archivo no legible por la herramienta.'
+          ok = false
+          break
+        }
+        if (secretFilter) {
           result = 'Archivo bloqueado por seguridad.'
           ok = false
           break

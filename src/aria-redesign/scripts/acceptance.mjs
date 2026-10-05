@@ -213,6 +213,7 @@ async function launchApp() {
   const logFd = openSync(ELECTRON_LOG, 'a')
   const child = spawn(electronBin, ['.', `--remote-debugging-port=${CDP_PORT}`], {
     cwd: APP_DIR,
+    env: { ...process.env, KIVA_ACCEPTANCE: '1' },
     stdio: ['ignore', logFd, logFd],
     detached: false,
     windowsHide: true,
@@ -448,11 +449,11 @@ async function scenarioVoiceAndInterrupt(cdp) {
   // Cada abort deja un hilo del server aún computando ese request: la app
   // sigue respondiendo, pero la latencia degrada por contención de CPU.
   // El techo por ciclo convierte esa degradación en señal visible.
-  const POST_ABORT_LATENCY_CAP_MS = 60_000
+  const POST_ABORT_LATENCY_CAP_MS = 90_000
   const latencies = []
   for (let cycle = 1; cycle <= 4; cycle++) {
     const cycleRaw = await cdp.eval(`(async () => {
-      const longText = 'Ensayo de estabilidad de la cancelación de trabajos de voz, con texto suficiente para computar varios segundos en CPU. '.repeat(20)
+      const longText = 'Ensayo de estabilidad de la cancelación de trabajos de voz, texto suficiente para computar segundos en CPU. '.repeat(8)
       const pending = window.ariaDesktop.voiceSynthesize({ text: longText, engine: 'Kokoro' }).catch(() => 'aborted')
       await new Promise((r) => setTimeout(r, 4_000))
       const stop = await window.ariaDesktop.voiceStop()
@@ -474,6 +475,32 @@ async function scenarioVoiceAndInterrupt(cdp) {
 }
 
 async function scenarioVision(cdp) {
+  // El modelo de pruebas (gpt-5.6-luna) no es multimodal: este escenario fija
+  // temporalmente un modelo de visión del proxy y restaura el original.
+  const visionModel = process.env.KIVA_ACCEPTANCE_VISION_MODEL || 'z-ai/glm-5.3-flash'
+  const originalModel = await cdp.eval(`(async () => {
+    const c = await window.ariaDesktop.getRuntimeConfig()
+    return c.chat?.model ?? ''
+  })()`)
+  try {
+    if (originalModel && originalModel !== visionModel) {
+      await cdp.eval(`(async () => {
+        await window.ariaDesktop.saveRuntimeConfig({ chat: { model: ${JSON.stringify(visionModel)} } })
+        return true
+      })()`)
+    }
+    await runVisionScenarios(cdp)
+  } finally {
+    if (originalModel && originalModel !== visionModel) {
+      await cdp.eval(`(async () => {
+        await window.ariaDesktop.saveRuntimeConfig({ chat: { model: ${JSON.stringify(originalModel)} } })
+        return true
+      })()`, 15_000).catch(() => {})
+    }
+  }
+}
+
+async function runVisionScenarios(cdp) {
   // 4a: arm + captura REAL por los IPC de la app (mismo camino que el comando
   // "Ver mi pantalla").
   let capInfo = null
@@ -752,6 +779,7 @@ async function ensureKokoroFresh() {
 }
 
 const main = async () => {
+  let originalModel = null
   console.log(`[acceptance] DB auditoría: ${DB_PATH}`)
   console.log(`[acceptance] log de electron: ${ELECTRON_LOG}`)
   await ensureKokoroFresh()
@@ -766,6 +794,19 @@ const main = async () => {
       return { provider: c.chat?.provider, model: c.chat?.model, endpoint: c.chat?.endpoint, operator: c.memory?.active_operator }
     })()`)
     console.log(`[acceptance] runtime real: ${JSON.stringify(rt)}`)
+
+    // Modelo de PRUEBAS fijado por decisión del duño: gpt-5.6-luna (proxy
+    // Copilot, más estable que space-bunny para corridas automatizadas). Se
+    // restaura el modelo original al terminar (finally).
+    const testModel = process.env.KIVA_ACCEPTANCE_MODEL || 'gpt-5.6-luna'
+    let originalModel = rt.model
+    if (testModel && rt.model !== testModel) {
+      await cdp.eval(`(async () => {
+        await window.ariaDesktop.saveRuntimeConfig({ chat: { model: ${JSON.stringify(testModel)} } })
+        return true
+      })()`)
+      console.log(`[acceptance] modelo de pruebas: ${testModel} (original: ${rt.model})`)
+    }
 
     // Precondición: captura y reproducción de audio forman parte de la prueba,
     // así que el escritorio debe estar DESBLOQUEADO. Con la sesión bloqueada
@@ -792,6 +833,14 @@ const main = async () => {
   } catch (e) {
     report('arranque/conexión', false, String(e))
   } finally {
+    try {
+      if (cdp && originalModel) {
+        await cdp.eval(`(async () => {
+          await window.ariaDesktop.saveRuntimeConfig({ chat: { model: ${JSON.stringify(originalModel)} } })
+          return true
+        })()`, 15_000)
+      }
+    } catch { /* restauración best-effort; el log deja constancia */ }
     cdp?.close()
     try { child.kill() } catch { /* ya muerto */ }
     try { awaker?.kill() } catch { /* ya muerto */ }

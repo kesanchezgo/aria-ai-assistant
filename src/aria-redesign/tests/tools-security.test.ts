@@ -33,6 +33,11 @@ await writeFile(resolve(TEST_DIR, 'credentials.json'), '{"user":"x"}')
 await writeFile(resolve(TEST_DIR, 'server.key'), '-----BEGIN')
 await writeFile(resolve(TEST_DIR, 'big.txt'), 'x'.repeat(150_000))
 await writeFile(resolve(TEST_DIR, 'long.txt'), 'a'.repeat(4_000))
+// allowlist: archivos que NO deben leerse aunque pasen el path check
+await writeFile(resolve(TEST_DIR, 'id_rsa'), 'PRIVATE KEY MATERIAL')
+await writeFile(resolve(TEST_DIR, '.gitconfig'), '[user] name = x')
+await writeFile(resolve(TEST_DIR, 'notes.db'), 'SQLite format 3 fake')
+await writeFile(resolve(TEST_DIR, 'setup.exe'), 'MZ fake binary')
 await rm(OUTSIDE_DIR, { recursive: true, force: true })
 await mkdir(OUTSIDE_DIR, { recursive: true })
 await writeFile(resolve(OUTSIDE_DIR, 'fuera.txt'), 'secreto externo')
@@ -96,6 +101,18 @@ try {
   check('list_files: oculta dotfiles (.env)', out.ok && !out.result.includes('.env'), out.result)
   const out2 = await executeAgentTool('list_files', { path: resolve(OUTSIDE_DIR) }, memSearch, 'owner')
   check('list_files fuera bloqueado', !out2.ok && out2.result.includes('fuera del proyecto'), out2.result)
+}
+
+// ── allowlist de read_file: dotfiles, sin extensión y binarios bloqueados ──
+{
+  const dot = await executeAgentTool('read_file', { path: '.test-security-tmp/.gitconfig' }, memSearch, 'owner')
+  check('allowlist: dotfile (.gitconfig) bloqueado', !dot.ok, dot.result)
+  const noExt = await executeAgentTool('read_file', { path: '.test-security-tmp/id_rsa' }, memSearch, 'owner')
+  check('allowlist: sin extensión (id_rsa) bloqueado', !noExt.ok, noExt.result)
+  const db = await executeAgentTool('read_file', { path: '.test-security-tmp/notes.db' }, memSearch, 'owner')
+  check('allowlist: .db bloqueado', !db.ok, db.result)
+  const exe = await executeAgentTool('read_file', { path: '.test-security-tmp/setup.exe' }, memSearch, 'owner')
+  check('allowlist: binario .exe bloqueado', !exe.ok, exe.result)
 }
 
 // ── memory_search y tool desconocida ──
