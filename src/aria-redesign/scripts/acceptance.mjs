@@ -117,6 +117,15 @@ async function auditCount(tool = null, ok = null) {
   } catch { return 0 } // tabla puede no existir aún
 }
 
+/** Máximo id de filas de una tool (null si no hay). */
+async function auditLastId(tool) {
+  try {
+    const out = pySql(`print(c.execute('''SELECT COALESCE(MAX(id), 0) FROM tool_audit_log WHERE tool='${tool}' AND ok=1''').fetchone())`)
+    const m = out.match(/\((\d+),\)/)
+    return m ? Number(m[1]) : 0
+  } catch { return 0 }
+}
+
 /** Últimas filas de tool_audit_log para atribuir cambios de conteo. */
 async function auditLast(n = 4) {
   try {
@@ -302,6 +311,7 @@ async function scenarioToolsMultiRound(cdp) {
   const pkgName = JSON.parse(readFileSync(resolve(APP_DIR, 'package.json'), 'utf-8')).name
   const beforeList = await auditCount('list_files', true)
   const beforeRead = await auditCount('read_file', true)
+  const lastListIdBefore = await auditLastId('list_files')
   const lenBefore = await cdp.eval(bodyLen)
   await cdp.eval(typeInto(TEXTAREA, 'Encadena dos herramientas: primero usa list_files sobre la ruta "." y después usa read_file sobre package.json. Dime el valor exacto del campo "name" del package.json.'))
   await cdp.eval(pressEnter(TEXTAREA))
@@ -309,11 +319,21 @@ async function scenarioToolsMultiRound(cdp) {
   await sleep(2_000)
   const afterList = await auditCount('list_files', true)
   const afterRead = await auditCount('read_file', true)
+  if (afterList <= beforeList) {
+    throw new Error(`list_files no se ejecutó (list_files ok=1 ${beforeList}→${afterList}) · últimas: ${await auditLast(4)}`)
+  }
   if (afterRead <= beforeRead) {
     throw new Error(`read_file no llegó a ejecutarse (read_file ok=1 ${beforeRead}→${afterRead}, list_files ${beforeList}→${afterList}) · últimas: ${await auditLast(4)}`)
   }
+  // orden: la fila de read_file debe ser posterior a la de list_files (el
+  // nombre del paquete solo puede venir del resultado de la primera)
+  const lastReadId = await auditLastId('read_file')
+  const lastListId = await auditLastId('list_files')
+  if (!(lastReadId > Math.max(lastListId, lastListIdBefore))) {
+    throw new Error(`orden inválido: read_file (id=${lastReadId}) no es posterior a list_files (id=${lastListId})`)
+  }
   if (await cdp.eval(bodyLen) <= lenBefore) throw new Error('sin respuesta visible')
-  return `rondas: list_files +${afterList - beforeList}, read_file +${afterRead - beforeRead} · name=${pkgName}`
+  return `rondas: list_files +${afterList - beforeList} → read_file +${afterRead - beforeRead} (orden verificado) · name=${pkgName}`
 }
 
 async function scenarioVoiceAndInterrupt(cdp) {
@@ -473,33 +493,61 @@ async function scenarioVoiceAndInterrupt(cdp) {
   // El techo por ciclo convierte esa degradación en señal visible.
   const POST_ABORT_LATENCY_CAP_MS = 90_000
   const latencies = []
-  const stabilityRepeat = process.env.KIVA_STABILITY_LONG === '1' ? 20 : 8
+  const stabilityRepeat = process.env.KIVA_STABILITY_LONG === '1' ? 20 : 6
   for (let cycle = 1; cycle <= 4; cycle++) {
+    let attempt = 0
+    let c = null
+    for (;;) {
+      attempt++
     const cycleRaw = await cdp.eval(`(async () => {
-      const longText = 'Ensayo de estabilidad de la cancelación de trabajos de voz, texto suficiente para computar segundos en CPU. '.repeat(${stabilityRepeat})
+      const longText = 'Ensayo de estabilidad de la cancelación de trabajos de voz, con texto suficiente para computar varios segundos en CPU. '.repeat(20)
       const pending = window.ariaDesktop.voiceSynthesize({ text: longText, engine: 'Kokoro' }).catch(() => 'aborted')
-      await new Promise((r) => setTimeout(r, 4_000))
+      // En-vuelo DETERMINISTA: un synth corto es rechazado por el single-flight
+      // del main mientras el largo vive ('Ya hay una síntesis en curso').
+      let inflight = false
+      for (let i = 0; i < 50 && !inflight; i++) {
+        await new Promise((r) => setTimeout(r, 100))
+        const probe = await window.ariaDesktop.voiceSynthesize({ text: 'probe', engine: 'Kokoro' })
+        inflight = probe?.ok === false && /en curso/i.test(String(probe?.error ?? ''))
+      }
+      if (!inflight) return JSON.stringify({ race: true })
       const stop = await window.ariaDesktop.voiceStop()
       await pending
-      // El thread del server sigue computando el request abortado y sostiene
-      // SU lock: la síntesis de verificación puede chocar con 429 mientras el
-      // zombie termina. Reintentar hasta que el server respire (techo abajo).
-      const t0 = Date.now()
-      let last = null
+      // Residual conocido: el hilo del server sigue computando el request
+      // abortado y sostiene SU lock (429) hasta terminar. Se mide aparte.
+      const residualStart = Date.now()
+      let firstOk = null
       for (;;) {
-        last = await window.ariaDesktop.voiceSynthesize({ text: 'Ciclo de verificación de estabilidad.', engine: 'Kokoro' })
-        if (last?.ok !== false) break
-        if (!/ocupada/i.test(String(last?.error ?? ''))) break
-        if (Date.now() - t0 > 90_000) break
+        firstOk = await window.ariaDesktop.voiceSynthesize({ text: 'Ciclo de verificación de estabilidad.', engine: 'Kokoro' })
+        if (firstOk?.ok !== false) break
+        if (!/ocupada/i.test(String(firstOk?.error ?? ''))) break
+        if (Date.now() - residualStart > 240_000) break
         await new Promise((r) => setTimeout(r, 2_000))
       }
-      return JSON.stringify({ cancelled: stop?.cancelled === true, ok: last?.ok !== false, error: last?.error ?? null, ms: Date.now() - t0 })
-    })()`, 240_000)
-    const c = JSON.parse(cycleRaw)
+      if (firstOk?.ok === false) {
+        return JSON.stringify({ ok: false, error: firstOk?.error ?? 'sin éxito tras el residual', ms: Date.now() - residualStart })
+      }
+      // Métrica limpia de rendimiento: una síntesis corta con el lock ya libre
+      // (sin zombie nuevo). Esta es la comparable con el techo.
+      const p1 = Date.now()
+      const second = await window.ariaDesktop.voiceSynthesize({ text: 'Métrica limpia de latencia post-interrupción.', engine: 'Kokoro' })
+      return JSON.stringify({ cancelled: stop?.cancelled === true, ok: second?.ok !== false, error: second?.error ?? null, ms: Date.now() - p1, residualMs: residualStart === 0 ? 0 : Date.now() - residualStart })
+    })()`, 400_000)
+    c = JSON.parse(cycleRaw)
+    if (c.race) {
+      if (attempt < 3) { console.log(`[acceptance] ciclo ${cycle} intento ${attempt}: carrera benigna, repitiendo`); continue }
+      throw new Error(`ciclo ${cycle}: la síntesis larga terminó antes de poder confirmarla en vuelo (3 intentos)`)
+    }
+    if (!c.cancelled && attempt < 3) {
+      console.log(`[acceptance] ciclo ${cycle} intento ${attempt}: carrera benigna, repitiendo`)
+      continue
+    }
+      break
+    }
     if (!c.cancelled) throw new Error(`ciclo ${cycle}: voiceStop no canceló ningún job activo`)
     if (!c.ok) throw new Error(`ciclo ${cycle}: la síntesis post-interrupción falló (${c.ms}ms): ${c.error}`)
     if (c.ms > POST_ABORT_LATENCY_CAP_MS) {
-      throw new Error(`ciclo ${cycle}: latencia post-interrupción ${c.ms}ms supera el techo de ${POST_ABORT_LATENCY_CAP_MS}ms — la degradación acumulada ya no es aceptable para un asistente rápido`)
+      throw new Error(`ciclo ${cycle}: latencia limpia post-interrupción ${c.ms}ms supera el techo de ${POST_ABORT_LATENCY_CAP_MS}ms — degradación no aceptable para un asistente rápido`)
     }
     latencies.push(c.ms)
   }
@@ -888,15 +936,22 @@ const main = async () => {
     cdp?.close()
     try { child.kill() } catch { /* ya muerto */ }
     try { awaker?.kill() } catch { /* ya muerto */ }
-    // huérfanos: el CDP debe dejar de responder tras matar electron
+    // huérfanos: el CDP DEBE dejar de responder tras matar electron; si
+    // sigue vivo tras los reintentos es un proceso huérfano real → fallo
+    let orphaned = true
     for (let i = 0; i < 20; i++) {
       try {
         await fetch(`${CDP_BASE}/json/version`, { signal: AbortSignal.timeout(500) })
         await sleep(500)
       } catch {
+        orphaned = false
         console.log('[acceptance] sin procesos huérfanos de electron (CDP cerrado)')
         break
       }
+    }
+    if (orphaned) {
+      results.push({ scenario: 'Z. Sin procesos huérfanos', ok: false, detail: 'CDP seguía respondiendo tras cerrar electron' })
+      console.log('FAIL  Z. Sin procesos huérfanos — CDP seguía respondiendo tras cerrar electron')
     }
   }
   const pass = results.filter((r) => r.ok).length

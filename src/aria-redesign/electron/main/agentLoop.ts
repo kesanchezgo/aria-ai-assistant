@@ -15,8 +15,10 @@ interface StreamToolCall {
 }
 
 export interface AgentLoopDeps {
-  /** POST al chat con el body dado; devuelve la Response cruda. */
-  postChat: (body: Record<string, unknown>) => Promise<Response>
+  /** POST al chat con el body dado; devuelve la Response cruda. budgetMs es
+   *  el presupuesto restante del loop: el hard timer del fetch debe usarlo
+   *  (aborta a mitad de stream si el presupuesto se agota en vuelo). */
+  postChat: (body: Record<string, unknown>, budgetMs: number) => Promise<Response>
   /** Lanza Error con el detalle del cuerpo si la respuesta no es ok. */
   assertOk: (response: Response) => Promise<void>
   armTimer: (ms: number) => ReturnType<typeof setTimeout>
@@ -60,11 +62,12 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
 
   const runStreamRound = async (): Promise<{ toolCalls: StreamToolCall[]; assistantText: string }> => {
     const streamBody = { ...requestBody, messages: conversationMessages, stream: true, tools: toolDefs }
-    // El timeout total solo cubre hasta headers: un stream activo y largo no
-    // debe morir a mitad de generación; el estancamiento lo cubre el idle
-    // check de consumeSseStream.
-    const timeoutId = deps.armTimer(timeoutMs)
-    const response = await deps.postChat(streamBody)
+    // El timer de fetch cubre el menor entre el timeout configurado y el
+    // presupuesto RESTANTE del loop: al agotarse aborta a mitad de stream
+    // (el catch del handler lo reporta como error, no como done normal).
+    const remainingBudget = Math.max(1_000, loopDeadline - Date.now())
+    const timeoutId = deps.armTimer(Math.min(timeoutMs, remainingBudget))
+    const response = await deps.postChat(streamBody, remainingBudget)
     deps.clearTimer(timeoutId)
     if (!response.ok) await deps.assertOk(response)
     if (!response.body) return { toolCalls: [], assistantText: '' }
@@ -104,6 +107,10 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
     }
     const toolMessages: Array<{ role: string; content: string; tool_call_id: string }> = []
     for (const tc of toolCalls) {
+      if (Date.now() > loopDeadline) {
+        toolMessages.push({ role: 'tool', content: 'Error: presupuesto del agente agotado; herramienta no ejecutada.', tool_call_id: tc.id || '' })
+        continue
+      }
       let args: Record<string, unknown> = {}
       const rawArgs = String(tc.function.arguments || '{}')
       if (rawArgs.length > MAX_TOOL_ARGS_CHARS) {
@@ -122,10 +129,13 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
     conversationMessages.push(assistantMessage, ...toolMessages)
   }
 
-  for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+  // 6 rondas REALES: round 1..MAX_TOOL_ROUNDS (antes <= daba 7)
+  let roundLimitHit = false
+  for (let round = 1; round <= MAX_TOOL_ROUNDS; round++) {
     if (Date.now() > loopDeadline) {
-      // presupuesto agotado: cortar con lo que haya y avisar en el chat
+      // presupuesto agotado entre rondas: cortar con lo que haya y avisar
       deps.pushDelta('\n\n[AGENTE] Presupuesto de tiempo del bucle de herramientas agotado; respuesta entregada parcial.')
+      roundLimitHit = true
       break
     }
     const { toolCalls, assistantText } = await runStreamRound()
@@ -142,13 +152,21 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
 
     if (assistantText.trim()) break // respuesta final del modelo
 
+    if (round === MAX_TOOL_ROUNDS) {
+      // se agotaron las rondas sin respuesta final ni tool_calls pendientes:
+      // salida VISIBLE, no silenciosa
+      deps.pushDelta(`\n\n[AGENTE] Límite de ${MAX_TOOL_ROUNDS} rondas de herramientas alcanzado; respuesta entregada parcial.`)
+      roundLimitHit = true
+      break
+    }
+
     // El stream no produjo texto ni tool_calls: discovery sin stream (muchos
     // proxies no streaman tool_calls, o no streaman contenido multimodal).
     if (tools.length === 0) break
     if (round === MAX_TOOL_ROUNDS) break
 
-    const toolTimeoutId = deps.armTimer(timeoutMs)
-    const toolResponse = await deps.postChat({ ...requestBody, messages: conversationMessages, tools: toolDefs })
+    const toolTimeoutId = deps.armTimer(Math.min(timeoutMs, Math.max(1_000, loopDeadline - Date.now())))
+    const toolResponse = await deps.postChat({ ...requestBody, messages: conversationMessages, tools: toolDefs }, Math.max(1_000, loopDeadline - Date.now()))
     deps.clearTimer(toolTimeoutId)
     if (!toolResponse.ok) await deps.assertOk(toolResponse)
     const toolData = await toolResponse.json() as Record<string, unknown>
@@ -171,4 +189,5 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
     }
     break
   }
+  void roundLimitHit
 }

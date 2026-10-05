@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { access, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { closeSync, openSync, readFileSync, readSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve , sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -442,7 +442,10 @@ const migrateLegacyTranscribeApiKey = async (
     if (safeStorage.isEncryptionAvailable()) {
       await updateTranscribeApiKey(legacyKey)
       delete (parsed.Transcription as { ApiKey?: unknown }).ApiKey
-      await writeFile(settingsPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf-8')
+      // atómica: sin esto un crash a mitad de migración corrompe el settings
+      const tmpPath = `${settingsPath}.tmp`
+      await writeFile(tmpPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf-8')
+      await rename(tmpPath, settingsPath)
     }
   } catch {
     // la migración nunca rompe la carga de settings; la key en claro se
@@ -473,7 +476,8 @@ const loadSettings = async () => {
 
   try {
     const parsed = (await readJsonObject(settingsPath)) as AppSettings
-    void migrateLegacyTranscribeApiKey(settingsPath, parsed as Record<string, unknown>)
+    // await: sin esto la migración puede pisar un guardado concurrente
+    await migrateLegacyTranscribeApiKey(settingsPath, parsed as Record<string, unknown>)
     settingsCache = { path: settingsPath, settings: parsed, at: Date.now() }
     return {
       settingsPath,
@@ -990,12 +994,21 @@ const whisperModelMagicCache = new Map<string, boolean>()
 const isUnderWhisperTrustedRoot = (path: string): boolean => {
   const candidates = new Set<string>()
   try {
-    candidates.add(resolve(app.getPath('userData'), 'whisper'))
+    candidates.add(realpathSync(resolve(app.getPath('userData'), 'whisper')))
   } catch { /* userData puede fallar muy temprano */ }
   for (const root of candidateRoots()) {
-    candidates.add(resolve(root, '.local', 'whisper'))
+    try {
+      candidates.add(realpathSync(resolve(root, '.local', 'whisper')))
+    } catch { /* raíz aún inexistente */ }
   }
-  const target = resolve(path)
+  let target: string
+  try {
+    // realpath del objetivo: un junction/symlink que apunte fuera de la raíz
+    // confiable se resuelve y se rechaza
+    target = realpathSync(resolve(path))
+  } catch {
+    return false
+  }
   return [...candidates].some((root) => target === root || target.startsWith(root + sep))
 }
 const isAllowedWhisperExecutable = (path: string): boolean => {
@@ -1017,7 +1030,9 @@ const isAllowedWhisperModelPath = (path: string): boolean => {
     const head = Buffer.alloc(4)
     const read = readSync(fd, head, 0, 4, 0)
     closeSync(fd)
-    ok = read === 4 && head.toString('utf-8') === 'ggml'
+    // whisper.cpp escribe el magic 0x67676d6c como uint32 little-endian:
+    // en disco son los bytes 6c 6d 67 67 ("lmgg"), NO la cadena "ggml"
+    ok = read === 4 && head.readUInt32LE(0) === 0x67676d6c
   } catch {
     ok = false
   }
@@ -2593,12 +2608,12 @@ app.whenReady().then(async () => {
         if ((next as Record<string, unknown>).Transcription && typeof (next as { Transcription?: { ApiKey?: unknown } }).Transcription === 'object') {
           delete (next as { Transcription?: { ApiKey?: unknown } }).Transcription!.ApiKey
         }
-        // las rutas de Whisper las fija el main vía diálogo nativo: el payload
-        // del renderer no puede mover la ejecución a un binario arbitrario
-        if ((next as Record<string, unknown>).Transcription && typeof (next as { Transcription?: { WhisperExecutablePath?: unknown; WhisperModelPath?: unknown } }).Transcription === 'object') {
-          delete (next as { Transcription?: { WhisperExecutablePath?: unknown } }).Transcription!.WhisperExecutablePath
-          delete (next as { Transcription?: { WhisperModelPath?: unknown } }).Transcription!.WhisperModelPath
-        }
+        // las rutas de Whisper las fija el main vía diálogo nativo: del payload
+        // del renderer se IGNORAN (el merge conserva las existentes, así un
+        // guardado normal nunca borra las rutas ya seleccionadas)
+        const payloadTranscription = (safePayload.transcription ?? {}) as { whisperExecutablePath?: unknown; whisperModelPath?: unknown }
+        delete payloadTranscription.whisperExecutablePath
+        delete payloadTranscription.whisperModelPath
 
         // Escritura atómica: tmp + rename evita dejar un appsettings truncado
         // (un crash a mitad de writeFile corrompe el JSON y resetea settings).
@@ -2709,10 +2724,11 @@ const auditToolEntry = async (entry: ToolAuditEntry): Promise<void> => {
         // ── Agent loop multi-paso (ReAct): stream → tool_calls → ejecutar → repetir ──
         await runAgentStreamLoop({
           deps: {
-            postChat: async (requestBody) => {
-              // El timer cubre hasta headers; el estancamiento del body lo
-              // cubre el idle check de consumeSseStream.
-              const timeoutId = armTimer(chat.timeoutSeconds * 1000)
+            postChat: async (requestBody, budgetMs) => {
+              // El hard timer usa el MENOR entre el timeout configurado y el
+              // presupuesto restante del loop: al agotarse aborta en vuelo.
+              // El estancamiento del body lo cubre el idle check del consumidor.
+              const timeoutId = armTimer(Math.min(chat.timeoutSeconds * 1000, Math.max(1_000, budgetMs)))
               const response = await fetch(new URL(chat.endpoint, chat.baseUrl), {
                 method: 'POST',
                 headers: await chatHeaders(),
