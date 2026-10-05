@@ -2195,7 +2195,9 @@ app.whenReady().then(async () => {
       const results = await service.search(query, 3)
       return results.map((r) => `[${r.timestamp.slice(0, 10)}] ${r.summary}`).join(String.fromCharCode(10)) || 'Sin resultados.'
     }
-    const entry = await executeAgentTool(payload.tool, payload.args ?? {}, memSearch)
+    const { settings: st } = await loadSettings()
+    const activeOp = st?.Memory?.ActiveOperator || 'owner'
+    const entry = await executeAgentTool(payload.tool, payload.args ?? {}, memSearch, activeOp)
     // audit log en SQLite
     try {
       const db = (service as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db

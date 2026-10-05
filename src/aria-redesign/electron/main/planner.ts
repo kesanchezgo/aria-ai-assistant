@@ -62,10 +62,11 @@ function extractDueDate(summary: string, saidAt: Date): { dueIn: number; label: 
 async function runPlannerCheck(mainWindow: () => import('electron').BrowserWindow | null): Promise<void> {
   try {
     const service = await getMemoryService()
+    const activeOperator = (service as unknown as { tenant: { active_operator: string } }).tenant?.active_operator || 'owner'
     const db = (service as unknown as { db: { prepare: (sql: string) => { all: (...args: unknown[]) => unknown[] } } }).db
     const rows = db.prepare(
-      "SELECT id, timestamp, summary FROM episodic_memory WHERE category = 'commitment' AND status = 'active' AND (subject_type = 'CREATOR' AND privacy_tier IN ('PUBLIC_LEGACY', 'FAMILY_ONLY') OR (subject_type = 'OPERATOR' AND operator_id = 'owner')) ORDER BY timestamp DESC LIMIT 20",
-    ).all() as unknown as CommitmentRow[]
+      "SELECT id, timestamp, summary FROM episodic_memory WHERE category = 'commitment' AND status = 'active' AND (subject_type = 'CREATOR' AND (privacy_tier IN ('PUBLIC_LEGACY', 'FAMILY_ONLY') OR (privacy_tier = 'CONFIDENTIAL_VAULT' AND ? = 'owner')) OR (subject_type = 'OPERATOR' AND operator_id = ?)) ORDER BY timestamp DESC LIMIT 20",
+    ).all(activeOperator, activeOperator) as unknown as CommitmentRow[]
     if (rows.length === 0) return
 
     const win = mainWindow()

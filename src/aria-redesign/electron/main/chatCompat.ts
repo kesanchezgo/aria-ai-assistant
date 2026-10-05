@@ -44,7 +44,13 @@ export function toChatMessages(instructions: string | undefined, input: ChatInpu
   }
   for (const item of input) {
     if (item.role !== 'user' && item.role !== 'assistant') continue
-    messages.push({ role: item.role, content: itemText(item) })
+    // contenido multimodal (con imágenes) pasa intacto; texto se aplana
+    const hasImage = Array.isArray(item.content) && item.content.some((p) => typeof p === 'object' && p !== null && 'image_url' in p)
+    if (hasImage) {
+      messages.push({ role: item.role, content: item.content as string })
+    } else {
+      messages.push({ role: item.role, content: itemText(item) })
+    }
   }
   return messages
 }

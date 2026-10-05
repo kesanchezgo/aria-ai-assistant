@@ -176,6 +176,7 @@ export const sendWithOpenAiProviderStreaming = async (
   let fullText = ''
   let done = false
   let streamError: string | null = null
+  let lastActivity_len = 0
 
   const unsubscribe = bridge.onChatStreamEvent((ev) => {
     if (ev.requestId !== requestId) return
@@ -189,8 +190,15 @@ export const sendWithOpenAiProviderStreaming = async (
   })
 
   try {
-    await bridge.chatResponseStream({ input, instructions, requestId })
+    // NO await: el IPC bloquea hasta que main termina. Disparar sin await y
+    // hacer polling de done + abortSignal simultáneamente.
+    bridge.chatResponseStream({ input, instructions, requestId }).catch((e) => {
+      if (!done) { streamError = e.message; done = true }
+    })
+
     const startTime = Date.now()
+    // timeout total + idle timeout: si no llega nada en 15s, abortar
+    let lastActivity = Date.now()
     while (!done && Date.now() - startTime < 120_000) {
       await new Promise((r) => setTimeout(r, 80))
       if (abortSignal?.aborted) {
@@ -198,11 +206,19 @@ export const sendWithOpenAiProviderStreaming = async (
         break
       }
       if (streamError) throw new Error(streamError)
+      // idle timeout: 15s sin nuevos datos
+      if (fullText.length > 0 && Date.now() - lastActivity > 15_000) {
+        bridge.chatStreamAbort?.(requestId)
+        throw new Error('Streaming idle timeout (15s sin datos).')
+      }
+      if (fullText.length !== lastActivity_len) {
+        lastActivity = Date.now()
+        lastActivity_len = fullText.length
+      }
     }
     if (streamError) throw new Error(streamError)
-    if (!done) throw new Error('Streaming timeout (120s).')
+    if (!done && !abortSignal?.aborted) throw new Error('Streaming timeout (120s).')
   } catch (error) {
-    // abortar el fetch en el main también
     bridge.chatStreamAbort?.(requestId)
     throw error
   } finally {
