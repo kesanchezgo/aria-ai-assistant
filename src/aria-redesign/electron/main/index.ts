@@ -2556,15 +2556,15 @@ app.whenReady().then(async () => {
                 ],
                 stream: true,
               }
-              const secondResponse = await withTimeout(
-                async (signal) => fetch(new URL(chat.endpoint, chat.baseUrl), {
-                  method: 'POST',
-                  headers: await chatHeaders(),
-                  body: JSON.stringify(secondBody),
-                  signal,
-                }),
-                chat.timeoutSeconds * 1000,
-              )
+              const secondTimeoutMs = chat.timeoutSeconds * 1000
+              const secondTimeoutId = setTimeout(() => abortController.abort(), secondTimeoutMs)
+              const secondResponse = await fetch(new URL(chat.endpoint, chat.baseUrl), {
+                method: 'POST',
+                headers: await chatHeaders(),
+                body: JSON.stringify(secondBody),
+                signal: abortController.signal,
+              })
+              clearTimeout(secondTimeoutId)
               if (secondResponse.body) {
                 const reader2 = secondResponse.body.getReader()
                 const decoder2 = new TextDecoder()

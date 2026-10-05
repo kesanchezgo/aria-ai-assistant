@@ -1124,6 +1124,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
   // El botón del composer es send/stop: mientras piensa, aborta el stream.
   // Visión: captura pantalla → envía al modelo de visión → respuesta en chat.
+  // Formato: Chat Completions (text + image_url). No soporta Responses API.
   const runVisionCapture = async () => {
     await window.ariaDesktop?.armDisplayCapture?.()
     const capture = await window.ariaDesktop?.visionCapture?.()

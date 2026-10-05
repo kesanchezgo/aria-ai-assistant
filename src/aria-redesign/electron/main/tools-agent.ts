@@ -114,8 +114,10 @@ export async function executeAgentTool(
       case 'read_file': {
         const path = String(args.path || '')
         if (!(await isPathAllowed(path))) { result = 'Ruta fuera del proyecto.'; ok = false; break }
-        const resolved = resolve(path)
-        // bloquear secretos y archivos sensibles
+        // realpath resuelve symlinks: un link con nombre inocuo hacia un
+        // secreto se resuelve a su destino real y el filtro por nombre lo bloquea
+        const resolved = await realpath(resolve(path))
+        // bloquear secretos y archivos sensibles (sobre el nombre REAL)
         const base = resolved.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
         if (/^(\.|.*\.)?(env|env\..+|key|pem|secret|p12|pfx)/.test(base) || base.includes('appsettings') || base.includes('credential') || base.includes('.env.')) {
           result = 'Archivo bloqueado por seguridad.'
