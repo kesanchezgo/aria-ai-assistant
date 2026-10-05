@@ -1147,8 +1147,8 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       await window.ariaDesktop?.chatResponseStream?.({
         requestId,
         input: [{ role: 'user', content: [
-          { type: 'input_text', text: 'Describe lo que ves en esta pantalla y señala algo relevante.' },
-          { type: 'input_image', image_url: `data:image/png;base64,${capture.imageBase64}` },
+          { type: 'text', text: 'Describe lo que ves en esta pantalla y señala algo relevante.' },
+          { type: 'image_url', image_url: { url: `data:image/png;base64,${capture.imageBase64}` } },
         ] as unknown as string }],
       })
       const t0 = Date.now()

@@ -3132,11 +3132,13 @@ app.whenReady().then(async () => {
         const result = await synthesizeVoiceWithService(options, {
           text: typeof payload?.text === 'string' ? payload.text : '',
           engine:
-            payload?.engine === 'Chatterbox'
-              ? 'Chatterbox'
-              : payload?.engine === 'F5'
-                ? 'F5'
-                : options.engine,
+            payload?.engine === 'Kokoro'
+              ? 'Kokoro'
+              : payload?.engine === 'Chatterbox'
+                ? 'Chatterbox'
+                : payload?.engine === 'F5'
+                  ? 'F5'
+                  : options.engine,
           style: typeof payload?.style === 'string' ? payload.style : undefined,
         })
 
