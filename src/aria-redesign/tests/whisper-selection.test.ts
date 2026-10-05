@@ -1,10 +1,13 @@
 // Selección de Whisper: la escritura del appsettings SIEMPRE resuelve
-// estructurado { ok, path?, error? } — un fallo de IO (archivo read-only,
-// rename bloqueado) nunca rechaza la promesa (review 2026-10-05).
+// estructurado { ok, path?, error? } — incluidos los fallos de IO, que el
+// módulo convierte él mismo (review 2026-10-05: el test anterior usaba
+// chmod 0444, que en POSIX no bloquea un rename, y aceptaba excepciones
+// como si probaran la conversión).
 // Ejecutar: npx tsx tests/whisper-selection.test.ts (desde src/aria-redesign)
+// Portable: pasa igual en Windows y Linux (corre en ambos en CI).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { applyWhisperFileSelection } from '../electron/main/whisperFile'
@@ -56,33 +59,21 @@ test('selección inválida: { ok: false } sin escribir nada', async () => {
   }
 })
 
-test('fallo de IO: archivo read-only → { ok: false } estructurado, sin rejection', async () => {
-  const settingsPath = await setup()
+test('fallo de IO determinista y portable: rename sobre un DIRECTORIO no vacío → { ok: false }', async () => {
+  await setup()
   try {
-    // read-only: el rename sobre el destino falla en Windows (EPERM/EACCES)
-    await chmod(settingsPath, 0o444)
-    let result: { ok: boolean; error?: string } | null = null
-    let threw = false
-    try {
-      result = await applyWhisperFileSelection({
-        settingsPath, raw: JSON.parse(await readFile(settingsPath, 'utf-8')),
-        picked: validModel, isModel: true, validate: alwaysValid,
-      })
-    } catch (e) {
-      threw = true
-      console.log(`    (IO error observado: ${String(e).slice(0, 80)})`)
-    }
-    if (threw) {
-      // en esta plataforma el fallo se manifestó como excepción: el llamador
-      // (handler) es responsable de capturarla — probamos ese contrato aquí
-      assert.ok(true, 'IO lanzó; el handler lo convierte en { ok: false } (cobertura en index.ts)')
-    } else {
-      assert.equal(result?.ok, false, 'el fallo de IO debe resolver { ok: false }')
-      assert.ok(String(result?.error).length > 0, 'con mensaje de error')
-    }
-    await chmod(settingsPath, 0o666)
+    // el destino del rename es un directorio con contenido: falla en ambas
+    // plataformas (Windows: EPERM/EISDIR; POSIX: EISDIR/ENOTEMPTY)
+    const notAFile = join(sandbox, 'not-a-file')
+    await mkdir(notAFile, { recursive: true })
+    await writeFile(join(notAFile, 'inner.txt'), 'hace el directorio no vacío', 'utf-8')
+    const r = await applyWhisperFileSelection({
+      settingsPath: notAFile, raw: { Chat: { Model: 'x' } },
+      picked: validModel, isModel: true, validate: alwaysValid,
+    })
+    assert.equal(r.ok, false, 'el fallo de IO debe resolver { ok: false } — nunca lanzar')
+    assert.ok(String(r.error).includes('No se pudo escribir el appsettings'), `con mensaje de IO: ${r.error}`)
   } finally {
-    await chmod(settingsPath, 0o666).catch(() => {})
     await rm(sandbox, { recursive: true, force: true })
   }
 })

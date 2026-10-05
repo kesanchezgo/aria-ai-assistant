@@ -35,10 +35,18 @@ export async function applyWhisperFileSelection(params: WhisperSelectionParams):
   const transcription = next.Transcription as Record<string, unknown>
   if (isModel) transcription.WhisperModelPath = picked
   else transcription.WhisperExecutablePath = picked
-  // atómica: tmp + rename; el llamador convierte cualquier fallo de IO en
-  // resultado estructurado (nunca un rejection del IPC)
+  // atómica: tmp + rename. El módulo es dueño del contrato de error: CUALQUIER
+  // fallo de IO resuelve { ok: false, error } — nunca un rejection (el handler
+  // IPC lo devuelve tal cual al renderer).
   const tmpPath = `${settingsPath}.tmp`
-  await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}\n`, 'utf-8')
-  await rename(tmpPath, settingsPath)
+  try {
+    await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}\n`, 'utf-8')
+    await rename(tmpPath, settingsPath)
+  } catch (error) {
+    return {
+      ok: false,
+      error: `No se pudo escribir el appsettings: ${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
   return { ok: true, path: picked }
 }
