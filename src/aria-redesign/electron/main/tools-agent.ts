@@ -117,7 +117,7 @@ export async function executeAgentTool(
         const resolved = resolve(path)
         // bloquear secretos y archivos sensibles
         const base = resolved.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
-        if (/\.(env|key|pem|secret|p12|pfx)$/.test(base) || base.includes('appsettings') || base.includes('credential')) {
+        if (/^(\.|.*\.)?(env|env\..+|key|pem|secret|p12|pfx)/.test(base) || base.includes('appsettings') || base.includes('credential') || base.includes('.env.')) {
           result = 'Archivo bloqueado por seguridad.'
           ok = false
           break
