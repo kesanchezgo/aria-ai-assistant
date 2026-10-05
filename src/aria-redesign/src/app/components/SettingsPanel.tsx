@@ -1502,12 +1502,42 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
 
                 {form.sttEngine === 'WhisperLocal' ? (
                   <>
-                    <Field label="WHISPER EXECUTABLE" help="Ruta al binario de whisper.cpp instalado en tu equipo. KIVA lo invoca para transcribir sin salir a internet." stacked>
-                      <TextField wide value={form.sttWhisperExePath} onChange={(value) => updateField('sttWhisperExePath', value)} />
+                    <Field label="WHISPER EXECUTABLE" help="Binario de whisper.cpp dentro de .local/whisper o userData/whisper. Se elige con el diálogo del sistema: la ruta la escribe el proceso principal." stacked>
+                      <div className="flex items-center gap-2">
+                        <code className="min-w-0 flex-1 truncate rounded-md border border-hairline bg-surface/50 px-2 py-1.5 font-mono text-[11px] text-ink-400" title={form.sttWhisperExePath}>
+                          {form.sttWhisperExePath || '(sin seleccionar)'}
+                        </code>
+                        <button
+                          type="button"
+                          className="shrink-0 rounded-lg border border-sky-core/50 px-3 py-1.5 font-mono text-[10px] tracking-[0.16em] text-sky-core transition-colors hover:bg-sky-core/10"
+                          onClick={async () => {
+                            const r = await window.ariaDesktop?.selectWhisperFile?.('executable')
+                            if (r?.ok && r.path) updateField('sttWhisperExePath', r.path)
+                            else if (r?.error) console.warn('[settings] whisper exe:', r.error)
+                          }}
+                        >
+                          ELEGIR
+                        </button>
+                      </div>
                     </Field>
 
-                    <Field label="WHISPER MODEL" help="Ruta al archivo de pesos del modelo (.bin/.gguf). Modelos más grandes transcriben mejor pero consumen más CPU y RAM." stacked>
-                      <TextField wide value={form.sttWhisperModelPath} onChange={(value) => updateField('sttWhisperModelPath', value)} />
+                    <Field label="WHISPER MODEL" help="Pesos ggml (.bin) validados por contenido. Modelos más grandes transcriben mejor pero consumen más CPU y RAM." stacked>
+                      <div className="flex items-center gap-2">
+                        <code className="min-w-0 flex-1 truncate rounded-md border border-hairline bg-surface/50 px-2 py-1.5 font-mono text-[11px] text-ink-400" title={form.sttWhisperModelPath}>
+                          {form.sttWhisperModelPath || '(sin seleccionar)'}
+                        </code>
+                        <button
+                          type="button"
+                          className="shrink-0 rounded-lg border border-sky-core/50 px-3 py-1.5 font-mono text-[10px] tracking-[0.16em] text-sky-core transition-colors hover:bg-sky-core/10"
+                          onClick={async () => {
+                            const r = await window.ariaDesktop?.selectWhisperFile?.('model')
+                            if (r?.ok && r.path) updateField('sttWhisperModelPath', r.path)
+                            else if (r?.error) console.warn('[settings] whisper model:', r.error)
+                          }}
+                        >
+                          ELEGIR
+                        </button>
+                      </div>
                     </Field>
 
                     <Field label="THREADS (CPU)" help="Núcleos de CPU dedicados a la transcripción local. Más hilos = más rápido, pero deja algunos libres para no ahogar el resto del sistema.">

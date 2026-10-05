@@ -93,6 +93,20 @@ const READABLE_EXTENSIONS = new Set([
   '.csv', '.log', '.svg',
 ])
 
+/** Escaneo de secretos por CONTENIDO: un .txt/.json legible puede contener
+ *  llaves reales. Patrones de alta confianza (falsos positivos improbables
+ *  en código normal). El archivo se rechaza entero si hay match. */
+const SECRET_CONTENT_PATTERNS: RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,          // PEM privadas
+  /AKIA[0-9A-Z]{16}/,                                // AWS access key
+  /xox[bpars]-[A-Za-z0-9-]{10,}/,                    // Slack tokens
+  /gh[pousr]_[A-Za-z0-9]{30,}/,                      // GitHub tokens
+  /AIza[0-9A-Za-z_-]{30,}/,                          // Google API keys
+  /eyJhbGciOi[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]+\./,  // JWT (header.payload)
+]
+const contentHasSecret = (content: string): boolean =>
+  SECRET_CONTENT_PATTERNS.some((re) => re.test(content))
+
 /** Ejecuta una herramienta y devuelve el resultado como string. */
 export async function executeAgentTool(
   name: string,
@@ -151,6 +165,11 @@ export async function executeAgentTool(
           break
         }
         const content = await readFile(resolved, 'utf-8')
+        if (contentHasSecret(content)) {
+          result = 'Archivo bloqueado: contiene secretos (llaves/credenciales).'
+          ok = false
+          break
+        }
         result = content.length > 3000 ? content.slice(0, 3000) + '\n... (truncado)' : content
         break
       }

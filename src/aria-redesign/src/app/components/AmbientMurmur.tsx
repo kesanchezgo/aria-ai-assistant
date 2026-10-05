@@ -43,8 +43,9 @@ export function AmbientMurmur({
 
   useEffect(() => {
     if (!active || dismissed) {
-      setIdx(-1)
-      return
+      // reset diferido: el effect corre tras el render, el valor ya es visible
+      const reset = setTimeout(() => setIdx(-1), 0)
+      return () => clearTimeout(reset)
     }
     // First murmur after a beat of stillness, then rotate slowly.
     const first = setTimeout(surface, 9000)

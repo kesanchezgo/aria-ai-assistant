@@ -38,6 +38,7 @@ await writeFile(resolve(TEST_DIR, 'id_rsa'), 'PRIVATE KEY MATERIAL')
 await writeFile(resolve(TEST_DIR, '.gitconfig'), '[user] name = x')
 await writeFile(resolve(TEST_DIR, 'notes.db'), 'SQLite format 3 fake')
 await writeFile(resolve(TEST_DIR, 'setup.exe'), 'MZ fake binary')
+await writeFile(resolve(TEST_DIR, 'report.txt'), 'informe con aws key AKIAIOSFODNN7EXAMPLE embebida')
 await rm(OUTSIDE_DIR, { recursive: true, force: true })
 await mkdir(OUTSIDE_DIR, { recursive: true })
 await writeFile(resolve(OUTSIDE_DIR, 'fuera.txt'), 'secreto externo')
@@ -113,6 +114,8 @@ try {
   check('allowlist: .db bloqueado', !db.ok, db.result)
   const exe = await executeAgentTool('read_file', { path: '.test-security-tmp/setup.exe' }, memSearch, 'owner')
   check('allowlist: binario .exe bloqueado', !exe.ok, exe.result)
+  const withKey = await executeAgentTool('read_file', { path: '.test-security-tmp/report.txt' }, memSearch, 'owner')
+  check('contenido: .txt con AWS key bloqueado', !withKey.ok && withKey.result.includes('secretos'), withKey.result)
 }
 
 // ── memory_search y tool desconocida ──

@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { access, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { readFileSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, readSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve , sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, safeStorage, screen, session } from 'electron'
 import { normalizeTranscript } from '../../src/lib/transcriptNormalizer'
@@ -979,23 +979,94 @@ const probeVoiceService = async (
   }
 }
 
-// Allowlist del ejecutable de Whisper: el renderer fija WhisperExecutablePath
-// y main hace spawn — sin esto, un renderer comprometido ejecuta binario
-// arbitrario. Solo binarios conocidos de whisper.cpp/whisper, y el modelo debe
-// ser .bin/.enbin.
+// Allowlist del ejecutable de Whisper en dos capas: (1) el renderer NO puede
+// fijar la ruta (el save handler la elimina del payload) — solo el diálogo
+// nativo de main la escribe; (2) el path debe vivir bajo raíces confiables con
+// basename conocido de whisper.cpp, y el modelo debe ser .bin con magic ggml.
 const WHISPER_EXECUTABLE_NAMES = new Set([
   'whisper-cli.exe', 'whisper.exe', 'main.exe', 'whisper-cli', 'whisper', 'main',
 ])
+const whisperModelMagicCache = new Map<string, boolean>()
+const isUnderWhisperTrustedRoot = (path: string): boolean => {
+  const candidates = new Set<string>()
+  try {
+    candidates.add(resolve(app.getPath('userData'), 'whisper'))
+  } catch { /* userData puede fallar muy temprano */ }
+  for (const root of candidateRoots()) {
+    candidates.add(resolve(root, '.local', 'whisper'))
+  }
+  const target = resolve(path)
+  return [...candidates].some((root) => target === root || target.startsWith(root + sep))
+}
 const isAllowedWhisperExecutable = (path: string): boolean => {
   if (!path) return false
   const base = path.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
-  return WHISPER_EXECUTABLE_NAMES.has(base)
+  return WHISPER_EXECUTABLE_NAMES.has(base) && isUnderWhisperTrustedRoot(path)
 }
 const isAllowedWhisperModelPath = (path: string): boolean => {
   if (!path) return false
   const base = path.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
-  return base.endsWith('.bin') || base.endsWith('.enbin')
+  if (!(base.endsWith('.bin') || base.endsWith('.enbin'))) return false
+  if (!isUnderWhisperTrustedRoot(path)) return false
+  // contenido: los modelos ggml de whisper.cpp empiezan con el magic 'ggml'
+  const cached = whisperModelMagicCache.get(path)
+  if (cached !== undefined) return cached
+  let ok = false
+  try {
+    const fd = openSync(path, 'r')
+    const head = Buffer.alloc(4)
+    const read = readSync(fd, head, 0, 4, 0)
+    closeSync(fd)
+    ok = read === 4 && head.toString('utf-8') === 'ggml'
+  } catch {
+    ok = false
+  }
+  whisperModelMagicCache.set(path, ok)
+  return ok
 }
+
+// Selección de binario/modelo SOLO por diálogo nativo del main: el renderer
+// nunca provee la ruta textualmente.
+ipcMain.handle('aria:select-whisper-file', async (event, kind: unknown) => {
+  if (!assertMainSender(event)) {
+    return { ok: false, error: 'Canal no autorizado para esta ventana.' }
+  }
+  const isModel = kind === 'model'
+  const result = await dialog.showOpenDialog({
+    title: isModel ? 'KIVA — Modelo de Whisper (.bin)' : 'KIVA — Ejecutable de Whisper',
+    properties: ['openFile'],
+    defaultPath: resolve(candidateRoots()[0], '.local', 'whisper', isModel ? 'models' : 'bin'),
+    filters: isModel
+      ? [{ name: 'Modelo ggml', extensions: ['bin', 'enbin'] }]
+      : [{ name: 'Ejecutable', extensions: ['exe'] }],
+  })
+  const picked = result.filePaths[0]
+  if (!picked) return { ok: false, error: 'Selección cancelada.' }
+  const valid = isModel ? isAllowedWhisperModelPath(picked) : isAllowedWhisperExecutable(picked)
+  if (!valid) {
+    return {
+      ok: false,
+      error: isModel
+        ? 'El modelo debe ser un archivo .bin ggml válido dentro de .local/whisper o userData/whisper.'
+        : 'El ejecutable debe ser whisper-cli/main dentro de .local/whisper o userData/whisper.',
+    }
+  }
+  // escribirlo en appsettings desde el main (ruta confiable, no del renderer)
+  const writable = await loadSettingsForWrite()
+  if (!writable.settingsPath || !writable.raw) {
+    return { ok: false, error: 'No se encontró appsettings.json.' }
+  }
+  const next = { ...writable.raw, Transcription: { ...((writable.raw.Transcription as Record<string, unknown> | undefined) ?? {}) } }
+  const transcription = next.Transcription as Record<string, unknown>
+  if (isModel) transcription.WhisperModelPath = picked
+  else transcription.WhisperExecutablePath = picked
+  const tmpPath = `${writable.settingsPath}.tmp`
+  await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}
+`, 'utf-8')
+  await rename(tmpPath, writable.settingsPath)
+  invalidateSettingsCache()
+  return { ok: true, path: picked }
+})
 
 // Token compartido con el servicio de voz F5/Chatterbox: el server lo genera
 // en voice/.voice-token (o lo toma de KIVA_VOICE_TOKEN) y el main lo manda en
@@ -2281,9 +2352,10 @@ app.whenReady().then(async () => {
     if (!assertMainSender(event)) {
       return { ok: false, error: 'Canal no autorizado para esta ventana.' }
     }
-    // El acceptance corre desatendido: con la env explícita se auto-permite
-    // (nunca en producción, el binario empaquetado no la define).
-    if (process.env.KIVA_ACCEPTANCE === '1') {
+    // El acceptance corre desatendido: con la env explícita se auto-permite.
+    // Restricción TÉCNICA (no convención): en build empaquetado app.isPackaged
+    // es true y el bypass queda inalcanzable.
+    if (process.env.KIVA_ACCEPTANCE === '1' && !app.isPackaged) {
       displayCaptureArmedUntil = Date.now() + 15_000
       return { ok: true, ttlMs: 15_000 }
     }
@@ -2520,6 +2592,12 @@ app.whenReady().then(async () => {
         // la de chat): vive cifrada en userData
         if ((next as Record<string, unknown>).Transcription && typeof (next as { Transcription?: { ApiKey?: unknown } }).Transcription === 'object') {
           delete (next as { Transcription?: { ApiKey?: unknown } }).Transcription!.ApiKey
+        }
+        // las rutas de Whisper las fija el main vía diálogo nativo: el payload
+        // del renderer no puede mover la ejecución a un binario arbitrario
+        if ((next as Record<string, unknown>).Transcription && typeof (next as { Transcription?: { WhisperExecutablePath?: unknown; WhisperModelPath?: unknown } }).Transcription === 'object') {
+          delete (next as { Transcription?: { WhisperExecutablePath?: unknown } }).Transcription!.WhisperExecutablePath
+          delete (next as { Transcription?: { WhisperModelPath?: unknown } }).Transcription!.WhisperModelPath
         }
 
         // Escritura atómica: tmp + rename evita dejar un appsettings truncado

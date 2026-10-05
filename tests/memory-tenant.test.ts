@@ -17,7 +17,8 @@ test('dual-tenant: perfil, compromisos y oráculo forense quedan tras el owner',
   try {
     // ── owner registra datos personales ──
     service.setTenantContext({ active_operator: 'owner' })
-    await service.log({ category: 'commitment', summary: 'ENTREGA-SECRETA-4466 el viernes', privacyTier: 'CONFIDENTIAL_VAULT' })
+    const ownerEpisode = (await service.log({ category: 'commitment', summary: 'ENTREGA-SECRETA-4466 el viernes', privacyTier: 'CONFIDENTIAL_VAULT' })) as { data?: { id?: string } } | { id?: string }
+    const ownerEpisodeId = ('data' in ownerEpisode ? ownerEpisode.data?.id : (ownerEpisode as { id?: string }).id) ?? ''
 
     assert.ok(Array.isArray(service.listProfile()), 'owner: listProfile accesible')
 
@@ -62,6 +63,14 @@ test('dual-tenant: perfil, compromisos y oráculo forense quedan tras el owner',
     assert.ok(
       JSON.stringify(identityOwner.commitments).includes('ENTREGA-SECRETA-4466'),
       'owner sigue viendo sus compromisos',
+    )
+
+    // intento negativo: el operador NO puede borrar memoria del dueño
+    service.setTenantContext({ active_operator: 'operator' })
+    assert.throws(
+      () => service.eraseEpisodic(ownerEpisodeId, 'acceptance-negative'),
+      /immutable|operator/,
+      'eraseEpisodic del dueño debe lanzar para un operador',
     )
   } finally {
     service.setTenantContext({ active_operator: 'owner' })

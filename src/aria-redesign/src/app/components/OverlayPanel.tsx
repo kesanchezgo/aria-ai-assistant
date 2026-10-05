@@ -619,7 +619,10 @@ function ReferenceOverlayView({
     const root = rootRef.current
     const bw = root?.clientWidth ?? window.innerWidth
     const bh = root?.clientHeight ?? window.innerHeight
-    setPanelSize({ w: bw, h: bh })
+    // inicialización de layout diferida un frame: setState síncrono en el
+    // cuerpo del effect dispara renders en cascada (react-hooks/set-state-in-effect)
+    const init = requestAnimationFrame(() => {
+      setPanelSize({ w: bw, h: bh })
     const w = panelRef.current?.offsetWidth ?? WIDTH
     const h = panelRef.current?.offsetHeight ?? 560
     const clamp = (p: { x: number; y: number }) => ({
@@ -642,9 +645,11 @@ function ReferenceOverlayView({
     } catch {
       /* ignore malformed */
     }
-    setPos(next)
-    // Let layout settle a frame, then play the gentle entrance.
-    requestAnimationFrame(() => setAppeared(true))
+      setPos(next)
+      // Let layout settle a frame, then play the gentle entrance.
+      requestAnimationFrame(() => setAppeared(true))
+    })
+    return () => cancelAnimationFrame(init)
   }, [])
 
   // Keep the panel on-screen if the container resizes.

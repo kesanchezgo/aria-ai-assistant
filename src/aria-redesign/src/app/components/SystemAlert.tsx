@@ -1,6 +1,6 @@
 /* Exporta componente(s) + constantes/hooks compartidos (convención del proyecto): fast-refresh de HMR no aplica. */
 /* eslint-disable react-refresh/only-export-components */
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
 /**
  * SystemAlert — how the console behaves when a subsystem falters.
@@ -59,17 +59,20 @@ export function SystemAlert({
   // First-fault orientation — a one-time whisper the very first time KIVA reports
   // a fault, so the calm band doesn't read as "everything's broken". Never a modal;
   // it explains once that the rest keeps working, then never returns.
-  const [firstFault, setFirstFault] = useState(false)
-  useEffect(() => {
+  // Primera vez: leer el marcador en el inicializador (sin setState en effect)
+  // y sellarlo inmediatamente para que la orientación aparezca una sola vez.
+  const [firstFault] = useState(() => {
     try {
       if (localStorage.getItem('kiva-fault-coached') !== '1') {
-        setFirstFault(true)
         localStorage.setItem('kiva-fault-coached', '1')
+        return true
       }
+      return false
     } catch {
       /* storage unavailable — skip the hint */
+      return false
     }
-  }, [])
+  })
 
   return (
     <div role="alert" aria-live="assertive" className="pointer-events-none fixed inset-x-0 top-14 z-40 flex flex-col items-center px-4">

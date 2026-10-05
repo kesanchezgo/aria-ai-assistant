@@ -324,6 +324,7 @@ interface RuntimeBridgePayload {
 interface AriaDesktopBridge {
   getRuntimeConfig: () => Promise<RuntimeBridgePayload>
   voiceProbe?: () => Promise<VoiceProbeResult>
+  selectWhisperFile?: (kind: 'executable' | 'model') => Promise<{ ok: boolean; path?: string; error?: string }>
   voiceStop?: () => Promise<{ ok: boolean; cancelled: boolean }>
   voiceSynthesize?: (payload: {
     text?: string

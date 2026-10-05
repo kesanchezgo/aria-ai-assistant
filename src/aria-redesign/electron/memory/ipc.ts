@@ -40,7 +40,7 @@ export function registerMemoryIpc(
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean,
 ): void {
   ipcMain.handle('aria:memory-status', () => guard(async () => (await getMemoryService()).status()))
-  ipcMain.handle('aria:memory-factory-reset', (event, _payload: { confirmed?: boolean }) =>
+  ipcMain.handle('aria:memory-factory-reset', (event) =>
     guard(async () => {
       if (!isTrustedSender(event)) throw new Error('Canal no autorizado para esta ventana.')
       // la confirmación destructiva la pide el MAIN con diálogo nativo; el

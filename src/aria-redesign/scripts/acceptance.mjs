@@ -23,6 +23,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readFileSync } from 'node:fs'
 
 const CDP_PORT = 9333
 const CDP_BASE = `http://127.0.0.1:${CDP_PORT}`
@@ -294,6 +295,27 @@ async function scenarioTools(cdp) {
   return `list_files ok=1 ${before}→${after}`
 }
 
+async function scenarioToolsMultiRound(cdp) {
+  // Fuerza DOS rondas: el modelo necesita list_files y DESPUÉS read_file
+  // sobre package.json para conocer el nombre. Si el loop fuese de una sola
+  // ronda, el turno no podría responder con el nombre real.
+  const pkgName = JSON.parse(readFileSync(resolve(APP_DIR, 'package.json'), 'utf-8')).name
+  const beforeList = await auditCount('list_files', true)
+  const beforeRead = await auditCount('read_file', true)
+  const lenBefore = await cdp.eval(bodyLen)
+  await cdp.eval(typeInto(TEXTAREA, 'Encadena dos herramientas: primero usa list_files sobre la ruta "." y después usa read_file sobre package.json. Dime el valor exacto del campo "name" del package.json.'))
+  await cdp.eval(pressEnter(TEXTAREA))
+  await cdp.waitFor('respuesta con el nombre del paquete', `document.body.innerText.includes(${JSON.stringify(pkgName)}) && !${stopVisible}`, 240_000)
+  await sleep(2_000)
+  const afterList = await auditCount('list_files', true)
+  const afterRead = await auditCount('read_file', true)
+  if (afterRead <= beforeRead) {
+    throw new Error(`read_file no llegó a ejecutarse (read_file ok=1 ${beforeRead}→${afterRead}, list_files ${beforeList}→${afterList}) · últimas: ${await auditLast(4)}`)
+  }
+  if (await cdp.eval(bodyLen) <= lenBefore) throw new Error('sin respuesta visible')
+  return `rondas: list_files +${afterList - beforeList}, read_file +${afterRead - beforeRead} · name=${pkgName}`
+}
+
 async function scenarioVoiceAndInterrupt(cdp) {
   // 3a: síntesis Kokoro por la cadena real renderer → main → :8021, y el
   // audioBase64 debe decodificarse como WAV RIFF/WAVE con contenido real.
@@ -451,9 +473,10 @@ async function scenarioVoiceAndInterrupt(cdp) {
   // El techo por ciclo convierte esa degradación en señal visible.
   const POST_ABORT_LATENCY_CAP_MS = 90_000
   const latencies = []
+  const stabilityRepeat = process.env.KIVA_STABILITY_LONG === '1' ? 20 : 8
   for (let cycle = 1; cycle <= 4; cycle++) {
     const cycleRaw = await cdp.eval(`(async () => {
-      const longText = 'Ensayo de estabilidad de la cancelación de trabajos de voz, texto suficiente para computar segundos en CPU. '.repeat(8)
+      const longText = 'Ensayo de estabilidad de la cancelación de trabajos de voz, texto suficiente para computar segundos en CPU. '.repeat(${stabilityRepeat})
       const pending = window.ariaDesktop.voiceSynthesize({ text: longText, engine: 'Kokoro' }).catch(() => 'aborted')
       await new Promise((r) => setTimeout(r, 4_000))
       const stop = await window.ariaDesktop.voiceStop()
@@ -805,6 +828,16 @@ const main = async () => {
     })()`)
     console.log(`[acceptance] runtime real: ${JSON.stringify(rt)}`)
 
+    // La ApiKey de transcripción NO puede viajar en claro en el appsettings
+    // (la migración a safeStorage corre en el primer loadSettings del boot).
+    const { readFileSync } = await import('node:fs')
+    const settingsOnDisk = JSON.parse(readFileSync(resolve(APP_DIR, '..', 'AIAssistant.ClientApp', 'appsettings.json'), 'utf-8'))
+    const legacyKey = settingsOnDisk?.Transcription?.ApiKey
+    if (legacyKey) {
+      throw new Error(`FUGA: la ApiKey de transcripción sigue en claro en appsettings.json (${String(legacyKey).slice(0, 6)}…)`)
+    }
+    report('0. Migración: sin ApiKey en claro en appsettings', true)
+
     // Modelo de PRUEBAS fijado por decisión del duño: gpt-5.6-luna (proxy
     // Copilot, más estable que space-bunny para corridas automatizadas). Se
     // restaura el modelo original al terminar (finally).
@@ -838,6 +871,7 @@ const main = async () => {
     if (want('3')) try { await calmDown(cdp); await scenarioVoiceAndInterrupt(cdp) } catch (e) { report('3. Voz/interrupción', false, String(e).slice(0, 260)) }
     if (want('1')) try { await calmDown(cdp); await scenarioChat(cdp); report('1. Chat streaming por UI', true, 'marcador presente en el prompt Y en la respuesta del asistente') } catch (e) { report('1. Chat streaming por UI', false, String(e).slice(0, 260)) }
     if (want('2')) try { await calmDown(cdp); const d = await scenarioTools(cdp); report('2. Tool calling + auditoría', true, d) } catch (e) { report('2. Tool calling + auditoría', false, String(e).slice(0, 260)) }
+    if (want('2')) try { await calmDown(cdp); const d = await scenarioToolsMultiRound(cdp); report('2b. Loop multi-ronda (list→read)', true, d) } catch (e) { report('2b. Loop multi-ronda (list→read)', false, String(e).slice(0, 260)) }
     if (want('4')) try { await calmDown(cdp); await scenarioVision(cdp) } catch (e) { report('4. Visión', false, String(e).slice(0, 260)) }
     if (want('5')) try { await calmDown(cdp); await scenarioOperator(cdp) } catch (e) { report('5. Operador', false, String(e).slice(0, 260)) }
   } catch (e) {
@@ -854,6 +888,16 @@ const main = async () => {
     cdp?.close()
     try { child.kill() } catch { /* ya muerto */ }
     try { awaker?.kill() } catch { /* ya muerto */ }
+    // huérfanos: el CDP debe dejar de responder tras matar electron
+    for (let i = 0; i < 20; i++) {
+      try {
+        await fetch(`${CDP_BASE}/json/version`, { signal: AbortSignal.timeout(500) })
+        await sleep(500)
+      } catch {
+        console.log('[acceptance] sin procesos huérfanos de electron (CDP cerrado)')
+        break
+      }
+    }
   }
   const pass = results.filter((r) => r.ok).length
   console.log(`\n=== ${pass}/${results.length} escenarios PASS ===`)
