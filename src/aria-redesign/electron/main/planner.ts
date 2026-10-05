@@ -38,7 +38,7 @@ function extractDueDate(summary: string, saidAt: Date): { dueIn: number; label: 
     return { dueIn, label: 'mañana' }
   }
   // \\bhoy\\b — word boundary evita matchear "hoyo"
-  const hoyPattern = new RegExp('\bhoy\b', 'i')
+  const hoyPattern = new RegExp('\\bhoy\\b', 'i')
   if (hoyPattern.test(lower)) {
     // "hoy" dicho hoy o ayer sigue siendo urgente; antes ya no
     const daysAgo = Math.floor((Date.now() - saidAt.getTime()) / DAY_MS)
