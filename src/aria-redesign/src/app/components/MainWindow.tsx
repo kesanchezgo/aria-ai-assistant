@@ -1168,6 +1168,12 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       abortRef.current?.abort()
       abortRef.current = null
       sentenceTTSRef.current?.stop()
+      // cancelar el fetch en el proceso principal (streaming chat)
+      const lastStreamId = (window as unknown as Record<string, unknown>).__activeChatStreamId as string | undefined
+      if (lastStreamId) {
+        window.ariaDesktop?.chatStreamAbort?.(lastStreamId)
+        ;(window as unknown as Record<string, unknown>).__activeChatStreamId = undefined
+      }
       return
     }
     sendManualMessage()
@@ -1908,12 +1914,12 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
             streamedText += delta
             appendMessageDelta(createdId, delta)
             sentenceTTSRef.current?.feed(delta)
-          }, signal)
+          }, signal, createdId)
           sentenceTTSRef.current?.flush(finalText.slice(streamedText.length))
         } else {
           finalText = await sendWithOpenAiProviderStreaming(activeMode, prompt, (delta) => {
             appendMessageDelta(createdId, delta)
-          }, signal)
+          }, signal, createdId)
         }
         play('seal')
         const apiMs = Math.max(1, Math.round(performance.now() - startedAt))

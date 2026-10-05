@@ -156,6 +156,7 @@ export const sendWithOpenAiProviderStreaming = async (
   prompt: string,
   onDelta: (delta: string) => void,
   abortSignal?: AbortSignal,
+  chatMessageId?: number,
 ): Promise<string> => {
   const provider: ChatProvider = 'OpenAiCompatible'
   const histories = readHistories()
@@ -173,6 +174,11 @@ export const sendWithOpenAiProviderStreaming = async (
   }
 
   const requestId = `stream-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  // exponer el requestId para que el botón stop pueda cancelar el fetch en main
+  if (chatMessageId !== undefined) {
+    ;(window as unknown as Record<string, unknown>).__activeChatStreamId = requestId
+    ;(window as unknown as Record<string, unknown>).__activeChatMessageId = chatMessageId
+  }
   let fullText = ''
   let done = false
   let streamError: string | null = null
@@ -223,6 +229,7 @@ export const sendWithOpenAiProviderStreaming = async (
     throw error
   } finally {
     unsubscribe()
+    ;(window as unknown as Record<string, unknown>).__activeChatStreamId = undefined
   }
 
   if (!fullText.trim()) throw new Error('Streaming devolvió texto vacío.')

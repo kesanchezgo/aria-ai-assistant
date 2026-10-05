@@ -799,24 +799,30 @@ const synthesizeVoiceWithService = async (
 
   const startedAt = Date.now()
   try {
+    // Routing por engine: Kokoro usa su propio servidor en 8021 con /tts.
+    const isKokoro = request.engine === 'Kokoro'
+    const targetUrl = isKokoro
+      ? 'http://127.0.0.1:8021/tts'
+      : `${options.serviceBaseUrl}/synthesize`
+    const requestBody = isKokoro
+      ? JSON.stringify({ text, speed: options.speed || 1.0 })
+      : JSON.stringify({
+          text,
+          engine,
+          ref_audio: refAudio || undefined,
+          ref_text: options.refText || undefined,
+          style,
+          nfe_step: options.nfeStep,
+          speed: options.speed,
+          exaggeration: options.exaggeration,
+          watermark: options.watermark,
+        })
     const response = await withTimeout(
       async (signal) =>
-        fetch(`${options.serviceBaseUrl}/synthesize`, {
+        fetch(targetUrl, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            text,
-            engine,
-            // ref_audio vacio = el servidor elige por estilo. ref_text solo
-            // para F5 con clip personalizado; con pack el .txt viaja solo.
-            ref_audio: refAudio || undefined,
-            ref_text: options.refText || undefined,
-            style,
-            nfe_step: options.nfeStep,
-            speed: options.speed,
-            exaggeration: options.exaggeration,
-            watermark: options.watermark,
-          }),
+          body: requestBody,
           signal,
         }),
       options.timeoutSeconds * 1000,

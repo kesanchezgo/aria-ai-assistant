@@ -2,7 +2,7 @@
  * Agent tools — definiciones + ejecución con auditoría en SQLite.
  * Cada herramienta que KIVA ejecuta queda registrada en tool_audit_log.
  */
-import { readdir, readFile } from 'node:fs/promises'
+import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { resolve, sep } from 'node:path'
 
 export interface AgentToolDef {
@@ -23,10 +23,16 @@ export interface ToolAuditEntry {
 }
 
 /** Directorios permitidos para operaciones de archivos. */
-function isPathAllowed(path: string): boolean {
-  const resolved = resolve(path)
-  const root = resolve(process.cwd())
-  return resolved.startsWith(root + sep) || resolved === root
+async function isPathAllowed(path: string): Promise<boolean> {
+  try {
+    // realpath resuelve symlinks: un link dentro del proyecto que apunte
+    // afuera se rechaza
+    const real = await realpath(resolve(path))
+    const root = await realpath(resolve(process.cwd()))
+    return real.startsWith(root + sep) || real === root
+  } catch {
+    return false
+  }
 }
 
 /** Definiciones OpenAI function-calling de las herramientas del agente. */
@@ -95,7 +101,7 @@ export async function executeAgentTool(
     switch (name) {
       case 'list_files': {
         const path = String(args.path || '.')
-        if (!isPathAllowed(path)) { result = 'Ruta fuera del proyecto.'; ok = false; break }
+        if (!(await isPathAllowed(path))) { result = 'Ruta fuera del proyecto.'; ok = false; break }
         const resolved = resolve(path)
         const entries = await readdir(resolved, { withFileTypes: true })
         result = entries
@@ -107,9 +113,21 @@ export async function executeAgentTool(
       }
       case 'read_file': {
         const path = String(args.path || '')
-        if (!isPathAllowed(path)) { result = 'Ruta fuera del proyecto.'; ok = false; break }
+        if (!(await isPathAllowed(path))) { result = 'Ruta fuera del proyecto.'; ok = false; break }
         const resolved = resolve(path)
-        if (!isPathAllowed(resolved)) { result = 'Ruta fuera del proyecto.'; ok = false; break }
+        // bloquear secretos y archivos sensibles
+        const base = resolved.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
+        if (/\.(env|key|pem|secret|p12|pfx)$/.test(base) || base.includes('appsettings') || base.includes('credential')) {
+          result = 'Archivo bloqueado por seguridad.'
+          ok = false
+          break
+        }
+        const fileStat = await stat(resolved)
+        if (fileStat.size > 100_000) {
+          result = 'Archivo demasiado grande (máx 100KB).'
+          ok = false
+          break
+        }
         const content = await readFile(resolved, 'utf-8')
         result = content.length > 3000 ? content.slice(0, 3000) + '\n... (truncado)' : content
         break
