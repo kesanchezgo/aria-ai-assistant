@@ -268,12 +268,15 @@ async function scenarioChat(cdp) {
 
 async function scenarioTools(cdp) {
   const before = await auditCount('list_files', true)
-  // el modelo puede no llamar la tool en un turno lento: reintento una vez
+  // el modelo puede no llamar la tool en un turno lento o redactar la lista
+  // sin citar el archivo esperado: el wait solo exige respuesta terminada; la
+  // aserción dura es la fila list_files ok=1 en la auditoría
   for (let attempt = 1; attempt <= 3; attempt++) {
-    await cdp.eval(typeInto(TEXTAREA, `Usa la herramienta list_files sobre la ruta "." y responde mencionando al menos un archivo que veas.${attempt > 1 ? ' (intenta de nuevo la herramienta)' : ''}`))
+    const lenBefore = await cdp.eval(bodyLen)
+    await cdp.eval(typeInto(TEXTAREA, `Usa la herramienta list_files sobre la ruta "." y responde con la lista de archivos que veas.${attempt > 1 ? ' (intenta de nuevo la herramienta)' : ''}`))
     await cdp.eval(pressEnter(TEXTAREA))
     try {
-      await cdp.waitFor('respuesta menciona package.json', `document.body.innerText.includes('package.json') && !${stopVisible}`, 120_000)
+      await cdp.waitFor('respuesta del turno terminada', `document.body.innerText.length > ${lenBefore} + 40 && !${stopVisible}`, 150_000)
       break
     } catch (e) {
       if (attempt === 3) throw e
@@ -282,8 +285,10 @@ async function scenarioTools(cdp) {
   }
   await sleep(1_500)
   const after = await auditCount('list_files', true)
-  if (after !== before + 1) {
-    throw new Error(`filas list_files ok=1 ${before}→${after} (esperado +1) · últimas: ${await auditLast(4)}`)
+  // con reintentos autorizados puede ejecutarse más de una vez; lo que la
+  // prueba exige es que la tool se EJECUTÓ y se AUDITÓ con ok=1
+  if (after <= before) {
+    throw new Error(`filas list_files ok=1 ${before}→${after} (debe crecer) · últimas: ${await auditLast(4)}`)
   }
   return `list_files ok=1 ${before}→${after}`
 }
@@ -326,28 +331,39 @@ async function scenarioVoiceAndInterrupt(cdp) {
   }
   report('3a. Voz: síntesis Kokoro + WAV RIFF válido', true, `${(synth.bytes / 1024).toFixed(0)}KB @ ${synth.sampleRate}Hz`)
 
-  // 3b: interrupción con reproducción REAL — hook sobre audio.play()
+  // 3b: interrupción con reproducción REAL — hook sobre audio.play().
+  // El proxy puede quedarse mudo y el idle timeout del renderer aborta el
+  // turno ('No pude responder…'): se reintenta el turno; el fallo real solo
+  // es llegar a Stop sin haber tenido audio activo.
   await cdp.eval(installAudioHook)
   const playsBefore = await cdp.eval(audioPlays)
-  await cdp.eval(typeInto(TEXTAREA, 'Di exactamente: prueba de audio. Y luego escribe un ensayo muy largo de más de 900 palabras sobre la historia de la computación, sin parar.'))
-  await cdp.eval(pressEnter(TEXTAREA))
-  await cdp.waitFor('botón STOP visible (stream en curso)', stopVisible, 30_000)
-  // esperar a que una oración esté SONANDO de verdad: play() llamado Y el
-  // último audio activo (paused:false). El ensayo largo encadena clips, así
-  // que el poll siempre alcanza un momento de reproducción real.
-  try {
-    await cdp.waitFor('reproducción TTS real (audio activo, no pausado)', `(() => {
-      const a = window.__accLastAudio
-      return a && ${audioPlays} > ${playsBefore} && a.paused === false
-    })()`, 180_000)
-  } catch (e) {
-    const diag = await cdp.eval(`(() => JSON.stringify({
-      plays: window.__accAudioPlays ?? 0,
-      lastAudio: window.__accLastAudio ? { paused: window.__accLastAudio.paused, readyState: window.__accLastAudio.readyState, errCode: window.__accLastAudio.error?.code ?? null } : null,
-      bodyLen: document.body.innerText.length,
-      tail: document.body.innerText.slice(-200).replace(/[\\s]+/g, ' '),
-    }))()`, 8_000).catch(() => '(sin diag)')
-    throw new Error(`${String(e).slice(0, 100)} — diag: ${diag}`)
+  let audioReady = false
+  for (let attempt = 1; attempt <= 3 && !audioReady; attempt++) {
+    await cdp.eval(typeInto(TEXTAREA, 'Di exactamente: prueba de audio. Y luego escribe un ensayo muy largo de más de 900 palabras sobre la historia de la computación, sin parar.'))
+    await cdp.eval(pressEnter(TEXTAREA))
+    try {
+      await cdp.waitFor('botón STOP visible (stream en curso)', stopVisible, 30_000)
+      // una oración SONANDO de verdad: play() llamado Y el último audio
+      // activo (paused:false). El ensayo encadena clips, así que el poll
+      // siempre alcanza un momento de reproducción real.
+      await cdp.waitFor('reproducción TTS real (audio activo, no pausado)', `(() => {
+        const a = window.__accLastAudio
+        return a && ${audioPlays} > ${playsBefore} && a.paused === false
+      })()`, 180_000)
+      audioReady = true
+    } catch (e) {
+      const diag = await cdp.eval(`(() => JSON.stringify({
+        plays: window.__accAudioPlays ?? 0,
+        lastAudio: window.__accLastAudio ? { paused: window.__accLastAudio.paused, readyState: window.__accLastAudio.readyState, errCode: window.__accLastAudio.error?.code ?? null } : null,
+        tail: document.body.innerText.slice(-200).replace(/[\\s]+/g, ' '),
+      }))()`, 8_000).catch(() => '(sin diag)')
+      const proxyDied = /No pude responder|idle timeout/i.test(String(diag))
+      if (attempt === 3 || !proxyDied) {
+        throw new Error(`${String(e).slice(0, 100)} — diag: ${diag}`)
+      }
+      console.log(`[acceptance] turno mudo del proxy (intento ${attempt}) — reintentando`)
+      await calmDown(cdp)
+    }
   }
   const playingRaw = await cdp.eval(lastAudioState)
   const playing = JSON.parse(playingRaw)
@@ -388,6 +404,56 @@ async function scenarioVoiceAndInterrupt(cdp) {
   if (!postStop.ok) throw new Error(`síntesis tras STOP falló (${elapsed}ms): ${postStopRaw}`)
   if (elapsed > 30_000) throw new Error(`la síntesis tras STOP tardó ${elapsed}ms — el lock siguió ocupado demasiado`)
   report('3c. Cancelación TTS: lock liberado tras STOP', true, `síntesis nueva OK en ${elapsed}ms`)
+
+  // 3d: regresión del lock con referencia inválida — el error de refAudio
+  // no debe dejar voiceSynthJob tomado (si no, TODAS las síntesis siguientes
+  // quedan rechazadas con "en curso" para siempre).
+  const refSnapshot = await cdp.eval(`(async () => {
+    const c = await window.ariaDesktop.getRuntimeConfig()
+    return JSON.stringify({ ok: true, ref: c.voice?.refAudio ?? '' })
+  })()`).then((r) => JSON.parse(r).ref).catch(() => '')
+  try {
+    const badRaw = await cdp.eval(`(async () => {
+      await window.ariaDesktop.saveRuntimeConfig({ voice: { refAudio: 'no-existe-aceptacion.WAV' } })
+      const r1 = await window.ariaDesktop.voiceSynthesize({ text: 'Prueba con referencia inválida.', engine: 'Kokoro' })
+      const r2 = await window.ariaDesktop.voiceSynthesize({ text: 'Segunda síntesis tras el error de referencia.', engine: 'Kokoro' })
+      return JSON.stringify({ e1: r1?.error ?? (r1?.ok !== false ? 'OK' : 'ok:false'), e2: r2?.error ?? (r2?.ok !== false ? 'OK' : 'ok:false') })
+    })()`, 60_000)
+    const bad = JSON.parse(badRaw)
+    if (!/no encontrado/i.test(bad.e1)) throw new Error(`síntesis con ref inválida debía fallar con 'no encontrado', dio: ${bad.e1}`)
+    if (/en curso/i.test(bad.e2)) throw new Error('LOCK ATASCADO: la segunda síntesis sigue rechazada por "síntesis en curso" tras el error de referencia')
+    if (!/no encontrado/i.test(bad.e2)) throw new Error(`la segunda síntesis dio un error inesperado: ${bad.e2}`)
+    report('3d. Lock liberado tras error de referencia inválida', true, 'error reproducible, sin "síntesis en curso" posterior')
+  } finally {
+    if (refSnapshot) {
+      await cdp.eval(`(async () => {
+        await window.ariaDesktop.saveRuntimeConfig({ voice: { refAudio: ${JSON.stringify(refSnapshot)} } })
+        return true
+      })()`, 15_000).catch(() => {})
+    }
+  }
+
+  // 3e: estabilidad — ciclos interrumpir→sintetizar SIN reiniciar el server.
+  // Cada abort deja un thread zombie computando en Kokoro: la app debe seguir
+  // respondiendo a pesar de la contención de CPU acumulada.
+  const latencies = []
+  for (let cycle = 1; cycle <= 4; cycle++) {
+    const cycleRaw = await cdp.eval(`(async () => {
+      const longText = 'Ensayo de estabilidad de la cancelación de trabajos de voz, con texto suficiente para computar varios segundos en CPU. '.repeat(20)
+      const pending = window.ariaDesktop.voiceSynthesize({ text: longText, engine: 'Kokoro' }).catch(() => 'aborted')
+      await new Promise((r) => setTimeout(r, 4_000))
+      const stop = await window.ariaDesktop.voiceStop()
+      await pending
+      const t0 = Date.now()
+      const r = await window.ariaDesktop.voiceSynthesize({ text: 'Ciclo de verificación de estabilidad.', engine: 'Kokoro' })
+      return JSON.stringify({ cancelled: stop?.cancelled === true, ok: r?.ok !== false, error: r?.error ?? null, ms: Date.now() - t0 })
+    })()`, 240_000)
+    const c = JSON.parse(cycleRaw)
+    if (!c.cancelled) throw new Error(`ciclo ${cycle}: voiceStop no canceló ningún job activo`)
+    if (!c.ok) throw new Error(`ciclo ${cycle}: la síntesis post-interrupción falló (${c.ms}ms): ${c.error}`)
+    latencies.push(c.ms)
+  }
+  report('3e. Estabilidad: 4 ciclos interrumpir→sintetizar sin reiniciar', true, `latencias post-stop: ${latencies.join(' / ')} ms (zombies acumulados en el server: ${latencies.length})`)
   report('3b. Interrupción: STOP detiene stream + TTS', true, `audio pausado ✓, plays estables ${playsAtStop}→${playsAfter}, texto estable (${lenAfter} chars)`)
 }
 

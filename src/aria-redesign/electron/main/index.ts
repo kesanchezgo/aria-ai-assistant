@@ -786,24 +786,28 @@ const synthesizeVoiceWithService = async (
   const job = new AbortController()
   voiceSynthJob = job
 
-  // El estilo elige el clip en el servidor (style -> ref_*.WAV). Solo se
-  // manda ref_audio explicito si el usuario configuro uno fuera del pack.
-  // 'auto' = deteccion por contenido emocional; cualquier otro valor es override.
-  const style = request.style?.trim() || options.style || 'auto'
-  let refAudio = ''
-  const configured = (options.refAudio || '').trim()
-  if (configured && !/ref_(neutral|calmo|espontaneo|formal|irritado|riendo)\.wav$/i.test(configured.replace(/\\/g, '/'))) {
-    const resolved = await resolveVoiceRefPath(configured)
-    if (!resolved) {
-      throw new Error(
-        'Audio de referencia de voz no encontrado. Graba segun docs/GUION_GRABACION.md y configura Voz -> Ref audio.',
-      )
-    }
-    refAudio = resolved
-  }
-
   const startedAt = Date.now()
   try {
+    // TODO lo posterior a la asignación del job va dentro del try: si la
+    // validación de refAudio falla, el finally libera el lock (sin esto, una
+    // referencia inexistente dejaba el lock tomado y bloqueaba toda síntesis
+    // posterior).
+    // El estilo elige el clip en el servidor (style -> ref_*.WAV). Solo se
+    // manda ref_audio explicito si el usuario configuro uno fuera del pack.
+    // 'auto' = deteccion por contenido emocional; cualquier otro valor es override.
+    const style = request.style?.trim() || options.style || 'auto'
+    let refAudio = ''
+    const configured = (options.refAudio || '').trim()
+    if (configured && !/ref_(neutral|calmo|espontaneo|formal|irritado|riendo)\.wav$/i.test(configured.replace(/\\/g, '/'))) {
+      const resolved = await resolveVoiceRefPath(configured)
+      if (!resolved) {
+        throw new Error(
+          'Audio de referencia de voz no encontrado. Graba segun docs/GUION_GRABACION.md y configura Voz -> Ref audio.',
+        )
+      }
+      refAudio = resolved
+    }
+
     // Routing por engine: Kokoro usa su propio servidor en 8021 con /tts.
     const isKokoro = request.engine === 'Kokoro'
     const targetUrl = isKokoro
@@ -2534,9 +2538,18 @@ app.whenReady().then(async () => {
           const toolData = await toolResponse.json() as Record<string, unknown>
           clearTimeout(toolTimeoutId)
           pendingTimers.delete(toolTimeoutId)
-          const choice = (toolData.choices as Array<{ message: { tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }> } }> | undefined)?.[0]
+          const choice = (toolData.choices as Array<{ message: { tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }>; content?: unknown } }> | undefined)?.[0]
           const toolCalls = choice?.message?.tool_calls
-          if (toolCalls && toolCalls.length > 0) {
+          if (!toolCalls || toolCalls.length === 0) {
+            // El stream inicial vino vacío y el discovery NO pidió herramientas:
+            // su respuesta de TEXTO es la respuesta del turno (p. ej. modelos que
+            // no streaman con contenido multimodal). Sin esto, se descartaba y
+            // el usuario veía una respuesta vacía.
+            const discovered = typeof choice?.message?.content === 'string' ? choice.message.content : ''
+            if (discovered.trim()) {
+              pushDelta(discovered)
+            }
+          } else if (toolCalls.length > 0) {
             // ejecutar cada tool_call y construir el mensaje de resultado
             const toolMessages: Array<{ role: string; content: string; tool_call_id: string }> = []
             for (const tc of toolCalls) {
