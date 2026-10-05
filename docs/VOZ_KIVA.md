@@ -209,21 +209,26 @@ Respuesta corta a tu pregunta: si, solo se entrena la voz, y si, despues corre e
 - **Privacidad:** subir voz a nube = dato biometrico fuera de tu maquina. Mitigacion: instancia efimera, borrar dataset al terminar, conservar solo el `.safetensors` local. Alternativa gratis (Colab/Kaggle) verificada como inestable para esta carga y con riesgo anti-abuso: no recomendada.
 - **Pasos cuando lo actives:** 1) verificar transcripciones de los 9 WAV, 2) levantar RunPod con imagen PyTorch + `f5-tts_finetune-cli`, 3) entrenar con `KIVA_VOICE_HF_REPO` local, 4) descargar checkpoint a `~/.cache/huggingface`, 5) apuntar `KIVA_VOICE_CKPT_FILE` al nuevo archivo, 6) repetir A/B ECAPA y registrar en `research/results/`.
 
-## Pendiente: cancelacion de trabajos TTS (documentado 2026-10-05)
+## Cancelacion de trabajos TTS (implementado 2026-10-05, main-side)
 
 Hallado por la aceptacion integrada (`src/aria-redesign/scripts/acceptance.mjs`): al
-pulsar STOP durante un turno, el renderer detiene la reproduccion (los audios activos
-quedan pausados y no se encolan clips nuevos), PERO la sintesis en vuelo del main
-sigue corriendo hasta terminar: Kokoro en CPU tarda proporcionalmente al texto
-(una oracion larga puede bloquear el lock unico de sintesis durante minutos).
+pulsar STOP durante un turno, el renderer detenia la reproduccion PERO la sintesis
+en vuelo del main seguia generando: Kokoro en CPU tarda proporcionalmente al texto
+y el lock unico de sintesis quedaba bloqueado minutos, degradando la siguiente
+respuesta de voz.
 
-- **Sintoma:** una peticion de voz inmediatamente posterior recibe
-  "Ya hay una sintesis en curso, espera a que termine." hasta que el clip en vuelo
-  termina de generarse, aunque ya nadie lo vaya a reproducir.
-- **No confundir con:** la cancelacion del chat (esa si funciona: el stream SSE se
-  aborta via `aria:chat-stream-abort`). Este es un problema de GESTION DE TRABAJOS
-  TTS del main (`synthesizeVoiceWithService` en `electron/main/index.ts`).
-- **Solucion propuesta:** identificar cada sintesis con un jobId, mantener un
-  registro de trabajos activos, y que `aria:voice-stop` (o el stop del turno)
-  aborte el fetch HTTP hacia 8021/8020 del trabajo asociado, liberando el lock.
-  El job debe ser cancelable aunque el renderer haya muerto.
+- **Implementacion:** el single-flight del main ahora lleva un job cancelable
+  (`voiceSynthJob: AbortController`); el fetch hacia 8021/8020 usa
+  `AbortSignal.any([job.signal, timeoutSignal])`. Nuevo IPC `aria:voice-stop`
+  que lo aborta; lo invocan el STOP del turno (handleOmniSubmit), el barge-in y
+  stopKivaVoice. El lock se libera al instante.
+- **Verificado en aceptacion (3c):** tras STOP, una sintesis nueva responde OK
+  en <500 ms (antes: bloqueada hasta terminar el clip, minutos).
+- **Residual conocido (server-side):** abortar el fetch NO detiene el calculo ya
+  iniciado en el server: werkzeug/flask termina de computar ese request en su
+  thread y detecta el cliente muerto al escribir la respuesta. El CPU residual de
+  ESE clip se pierde, pero NO vuelve a bloquear la app. Cancelacion profunda
+  dentro del pipeline de Kokoro/F5 requeriria cambios en voice_server.py
+  (chequear conexion durante la generacion): pendiente solo si el CPU residual
+  molesta en CPU-only. Para corridas de aceptacion limpias, el driver reinicia
+  el server (threads zombie de corridas previas saturan CPU compartida).

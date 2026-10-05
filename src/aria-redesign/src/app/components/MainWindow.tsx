@@ -1176,6 +1176,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       abortRef.current?.abort()
       abortRef.current = null
       sentenceTTSRef.current?.stop()
+      // cancelar también la síntesis TTS en vuelo del main: si no, el clip
+      // sigue generándose (CPU) y bloquea la siguiente respuesta de voz
+      void window.ariaDesktop?.voiceStop?.()
       // cancelar el fetch en el proceso principal (streaming chat)
       const lastStreamId = (window as unknown as Record<string, unknown>).__activeChatStreamId as string | undefined
       if (lastStreamId) {
@@ -1218,6 +1221,8 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     if (audioAmplitude > bargeInRef.current.threshold) {
       stopKivaVoiceRef.current()
       sentenceTTSRef.current?.stop()
+      // el barge-in también libera la síntesis en vuelo del main
+      void window.ariaDesktop?.voiceStop?.()
     }
   }, [audioAmplitude, speakingMessageId, listening])
   // El umbral se calibra contra el ruido ambiente (3× la media móvil reciente).
@@ -2771,6 +2776,8 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     voiceAudioContextRef.current = null
     voiceMessageIdRef.current = null
     setSpeakingMessageId(null)
+    // liberar la síntesis en vuelo del main (si la hay)
+    void window.ariaDesktop?.voiceStop?.()
 
     if (audioContext) {
       void audioContext.close().catch(() => undefined)

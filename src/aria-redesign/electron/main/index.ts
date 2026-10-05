@@ -762,7 +762,10 @@ const fetchVoiceServiceJson = async <T>(
 
 // Single-flight: 1 síntesis a la vez por proceso main. Vale en cualquier
 // equipo porque el cuello es el compute (1 CPU pool o 1 GPU), no la red.
-let voiceSynthInFlight = false
+// Single-flight con job cancelable: Stop/barge-in aborta el fetch hacia el
+// servicio y libera el lock al instante; el cálculo residual de ESE request
+// sigue en el server (thread de Flask) pero ya no bloquea la app.
+let voiceSynthJob: AbortController | null = null
 
 const synthesizeVoiceWithService = async (
   options: ReturnType<typeof normalizeVoiceOptions>,
@@ -776,11 +779,12 @@ const synthesizeVoiceWithService = async (
   const engine = request.engine === 'F5' ? 'f5_spanish' : 'chatterbox_latam'
   // Single-flight en main: si ya hay una síntesis en curso, no se dispara
   // otra en paralelo (en cualquier equipo duplicaría tiempos). El renderer
-  // corta la anterior con stopKivaVoice antes de pedir la nueva.
-  if (voiceSynthInFlight) {
+  // corta la anterior con stopKivaVoice/voiceStop antes de pedir la nueva.
+  if (voiceSynthJob) {
     throw new Error('Ya hay una síntesis en curso, espera a que termine.')
   }
-  voiceSynthInFlight = true
+  const job = new AbortController()
+  voiceSynthJob = job
 
   // El estilo elige el clip en el servidor (style -> ref_*.WAV). Solo se
   // manda ref_audio explicito si el usuario configuro uno fuera del pack.
@@ -818,16 +822,26 @@ const synthesizeVoiceWithService = async (
           exaggeration: options.exaggeration,
           watermark: options.watermark,
         })
-    const response = await withTimeout(
-      async (signal) =>
-        fetch(targetUrl, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: requestBody,
-          signal,
-        }),
-      options.timeoutSeconds * 1000,
-    )
+    const timeoutSeconds = options.timeoutSeconds * 1000
+    let response: Response
+    try {
+      response = await withTimeout(
+        async (signal) =>
+          fetch(targetUrl, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: requestBody,
+            // el abort del job (voice-stop) y el timeout total comparten el fetch
+            signal: AbortSignal.any([job.signal, signal]),
+          }),
+        timeoutSeconds,
+      )
+    } catch (error) {
+      if (job.signal.aborted) {
+        throw new Error('Síntesis de voz cancelada por el usuario.')
+      }
+      throw error
+    }
 
     if (!response.ok) {
       let detail = `HTTP ${response.status}`
@@ -862,7 +876,7 @@ const synthesizeVoiceWithService = async (
       latencyMs: Date.now() - startedAt,
     }
   } finally {
-    voiceSynthInFlight = false
+    if (voiceSynthJob === job) voiceSynthJob = null
   }
 }
 
@@ -3096,6 +3110,11 @@ app.whenReady().then(async () => {
     }
   })
 
+  ipcMain.handle('aria:voice-stop', () => {
+    if (!voiceSynthJob) return { ok: true, cancelled: false }
+    voiceSynthJob.abort()
+    return { ok: true, cancelled: true }
+  })
   ipcMain.handle(
     'aria:voice-synthesize',
     async (_event, payload?: { text?: unknown; engine?: unknown; style?: unknown }) => {

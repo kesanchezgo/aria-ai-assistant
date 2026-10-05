@@ -335,10 +335,20 @@ async function scenarioVoiceAndInterrupt(cdp) {
   // esperar a que una oración esté SONANDO de verdad: play() llamado Y el
   // último audio activo (paused:false). El ensayo largo encadena clips, así
   // que el poll siempre alcanza un momento de reproducción real.
-  await cdp.waitFor('reproducción TTS real (audio activo, no pausado)', `(() => {
-    const a = window.__accLastAudio
-    return a && ${audioPlays} > ${playsBefore} && a.paused === false
-  })()`, 180_000) // el primer token del proxy puede tardar; el ensayo garantiza audio continuo después
+  try {
+    await cdp.waitFor('reproducción TTS real (audio activo, no pausado)', `(() => {
+      const a = window.__accLastAudio
+      return a && ${audioPlays} > ${playsBefore} && a.paused === false
+    })()`, 180_000)
+  } catch (e) {
+    const diag = await cdp.eval(`(() => JSON.stringify({
+      plays: window.__accAudioPlays ?? 0,
+      lastAudio: window.__accLastAudio ? { paused: window.__accLastAudio.paused, readyState: window.__accLastAudio.readyState, errCode: window.__accLastAudio.error?.code ?? null } : null,
+      bodyLen: document.body.innerText.length,
+      tail: document.body.innerText.slice(-200).replace(/[\\s]+/g, ' '),
+    }))()`, 8_000).catch(() => '(sin diag)')
+    throw new Error(`${String(e).slice(0, 100)} — diag: ${diag}`)
+  }
   const playingRaw = await cdp.eval(lastAudioState)
   const playing = JSON.parse(playingRaw)
   if (!playing || playing.paused !== false) {
@@ -365,6 +375,19 @@ async function scenarioVoiceAndInterrupt(cdp) {
   if (!audioPaused) throw new Error(`el TTS siguió sonando tras STOP — audio: ${afterAudio} — ${await dumpState(cdp)}`)
   if (playsAfter > playsAtStop) throw new Error(`nuevas reproducciones tras STOP (${playsAtStop}→${playsAfter})`)
   if (lenAfter > lenAtStop + 400) throw new Error(`el texto siguió creciendo tras STOP (+${lenAfter - lenAtStop} chars) — ${await dumpState(cdp)}`)
+  // Regresión de la cancelación de trabajos TTS: tras STOP el lock de
+  // síntesis del main debe estar LIBRE — una síntesis nueva responde al
+  // instante (antes bloqueaba minutos por el clip en vuelo).
+  const t0 = Date.now()
+  const postStopRaw = await cdp.eval(`(async () => {
+    const r = await window.ariaDesktop.voiceSynthesize({ text: 'Síntesis de verificación tras interrupción.', engine: 'Kokoro' })
+    return JSON.stringify({ ok: r?.ok !== false, error: r?.error ?? null })
+  })()`, 60_000).catch((e) => JSON.stringify({ ok: false, error: String(e).slice(0, 120) }))
+  const postStop = JSON.parse(postStopRaw)
+  const elapsed = Date.now() - t0
+  if (!postStop.ok) throw new Error(`síntesis tras STOP falló (${elapsed}ms): ${postStopRaw}`)
+  if (elapsed > 30_000) throw new Error(`la síntesis tras STOP tardó ${elapsed}ms — el lock siguió ocupado demasiado`)
+  report('3c. Cancelación TTS: lock liberado tras STOP', true, `síntesis nueva OK en ${elapsed}ms`)
   report('3b. Interrupción: STOP detiene stream + TTS', true, `audio pausado ✓, plays estables ${playsAtStop}→${playsAfter}, texto estable (${lenAfter} chars)`)
 }
 
@@ -402,6 +425,7 @@ async function scenarioVision(cdp) {
   let lastText = ''
   let read = false
   let diff = 0
+  let source = 'desktopCapturer'
   const levenshtein = (a, b) => {
     const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)])
     for (let j = 0; j <= b.length; j++) d[0][j] = j
@@ -412,15 +436,28 @@ async function scenarioVision(cdp) {
     }
     return d[a.length][b.length]
   }
-  for (let attempt = 1; attempt <= 2 && !read; attempt++) {
+  // Intentos 1-2 con desktopCapturer (el camino habitual de la app, con la
+  // ventana KIVA al frente); el viewport vía CDP es solo fallback (la captura
+  // completa puede dejar que el modelo lea un chat vecino en su lugar).
+  for (let attempt = 1; attempt <= 3 && !read; attempt++) {
     await bringToFront(cdp)
-    // La captura de pantalla COMPLETA compite con otras ventanas del usuario
-    // (el modelo puede leer un chat vecino). Para la correspondencia
-    // nonce↔imagen uso el screenshot del viewport KIVA vía CDP; desktopCapturer
-    // ya quedó validado por separado en 4a.
-    const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, 30_000)
-    const streamRes = await cdp.eval(`(async () => {
-      const imageB64 = ${JSON.stringify(shot.data)}
+    let imageB64 = null
+    if (attempt <= 2) {
+      const cap2 = await cdp.eval(`(async () => {
+        await window.ariaDesktop.armDisplayCapture()
+        const c = await window.ariaDesktop.visionCapture()
+        return JSON.stringify({ ok: c?.ok === true, imageBase64: c?.imageBase64 ?? null })
+      })()`, 60_000)
+      const capInfo2 = JSON.parse(cap2)
+      if (capInfo2.ok) imageB64 = capInfo2.imageBase64
+      else await sleep(1_000)
+    }
+    if (!imageB64) {
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, 30_000)
+      imageB64 = shot.data
+      source = 'CDP viewport (fallback)'
+    }
+    const streamRes = await cdp.eval(`(async (imageB64) => {
       const requestId = 'accvision-' + Date.now()
       let text = ''
       let done = false
@@ -441,7 +478,7 @@ async function scenarioVision(cdp) {
       while (!done && Date.now() - t0 < 120_000) await new Promise((r) => setTimeout(r, 100))
       unsub()
       return JSON.stringify({ text: text.slice(0, 500), done, err })
-    })()`)
+    })(${JSON.stringify(imageB64)})`, 180_000)
     const v = JSON.parse(streamRes)
     if (v.err) throw new Error(`stream de visión con error: ${v.err}`)
     if (!v.done || !v.text.trim()) throw new Error(`sin respuesta del modelo: ${JSON.stringify(v).slice(0, 200)}`)
@@ -459,9 +496,9 @@ async function scenarioVision(cdp) {
   if (!read) {
     throw new Error(`el modelo NO leyó el nonce ${nonce} de la captura — respondió: ${lastText.slice(0, 220)}`)
   }
-  const detail = diff === 0
+  const detail = (diff === 0
     ? `nonce ${nonce} transcrito exacto ✓`
-    : `nonce ${nonce} leído con ${diff} carácter de diferencia de OCR`
+    : `nonce ${nonce} leído con ${diff} carácter de diferencia de OCR`) + ` · fuente: ${source}`
   report('4b. Visión: el modelo lee el nonce de la captura', true, detail)
 }
 
@@ -544,8 +581,8 @@ async function scenarioOperator(cdp) {
           return JSON.stringify(r)
         })()`)
         const erase = JSON.parse(eraseRaw)
-        if (erase.ok === false) {
-          report('5z. Borrado del episodio de prueba', false, `memoryErase rechazó: ${eraseRaw.slice(0, 120)}`)
+        if (erase.ok !== true) {
+          report('5z. Borrado del episodio de prueba', false, `memoryErase sin ok:true: ${eraseRaw.slice(0, 120)}`)
         } else {
           // el operador ya está restaurado: si el episodio siguiera
           // recuperable para el owner, el erase no funcionó
@@ -585,9 +622,57 @@ async function keepDisplayAwake() {
   return child
 }
 
+/** Reinicia el server de Kokoro: los aborts dejan threads zombie computando
+ *  en el server (werkzeug no cancela el pipeline) y la contención de CPU de
+ *  varias corridas dispara los tiempos de síntesis. Un server fresco por
+ *  corrida elimina esa varianza. */
+async function ensureKokoroFresh() {
+  const { execFileSync } = await import('node:child_process')
+  const health = async (timeoutMs = 3_000) => {
+    try {
+      const r = await fetch('http://127.0.0.1:8021/health', { signal: AbortSignal.timeout(timeoutMs) })
+      return r.ok
+    } catch { return false }
+  }
+  // matar el proceso que escucha en 8021 (si lo hay)
+  try {
+    const out = execFileSync('netstat', ['-ano'], { encoding: 'utf-8', timeout: 15_000 })
+    const pids = new Set(
+      out.split('\n')
+        .filter((l) => l.includes(':8021') && l.includes('LISTENING'))
+        .map((l) => l.trim().split(/\s+/).pop())
+        .filter((pid) => /^\d+$/.test(pid ?? '')),
+    )
+    for (const pid of pids) {
+      try { execFileSync('taskkill', ['/F', '/PID', pid], { stdio: 'ignore', timeout: 10_000 }) } catch { /* ya muerto */ }
+    }
+    if (pids.size > 0) console.log(`[acceptance] Kokoro reiniciado (pids: ${[...pids].join(', ')})`)
+  } catch { /* sin server previo */ }
+  // relanzar con el venv del repo
+  const venvPython = resolve(APP_DIR, '..', '..', '.venv-voice', 'Scripts', 'python.exe')
+  const serverScript = resolve(APP_DIR, '..', '..', 'voice', 'voice_server.py')
+  const { spawn: sp } = await import('node:child_process')
+  const { openSync } = await import('node:fs')
+  const logFd = openSync(ELECTRON_LOG, 'a')
+  const server = sp(venvPython, [serverScript], {
+    cwd: resolve(APP_DIR, '..', '..'),
+    stdio: ['ignore', logFd, logFd],
+    detached: true,
+    windowsHide: true,
+  })
+  server.unref()
+  const t0 = Date.now()
+  while (!(await health(2_000))) {
+    if (Date.now() - t0 > 120_000) throw new Error('Kokoro no levantó en 120s tras el reinicio')
+    await sleep(1_000)
+  }
+  console.log(`[acceptance] Kokoro listo en 8021 (${Date.now() - t0}ms)`)
+}
+
 const main = async () => {
   console.log(`[acceptance] DB auditoría: ${DB_PATH}`)
   console.log(`[acceptance] log de electron: ${ELECTRON_LOG}`)
+  await ensureKokoroFresh()
   const awaker = process.platform === 'win32' ? await keepDisplayAwake() : null
   const child = await launchApp()
   let cdp

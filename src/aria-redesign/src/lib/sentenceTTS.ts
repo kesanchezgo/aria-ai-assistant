@@ -149,7 +149,19 @@ export class SentenceTTSScheduler {
     this.stopped = true
     this.buffer = ''
     for (const clip of this.queue) {
-      clip.audio?.pause()
+      const audio = clip.audio
+      if (audio) {
+        // pausar puede perder la carrera contra un play() aún materializándose:
+        // desconectar handlers y vaciar src garantiza el corte del clip activo
+        audio.onended = null
+        audio.onerror = null
+        try {
+          audio.pause()
+          audio.src = ''
+        } catch {
+          /* clip ya cerrado */
+        }
+      }
       if (clip.audioUrl) URL.revokeObjectURL(clip.audioUrl)
     }
     this.queue = []
