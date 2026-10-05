@@ -108,6 +108,16 @@ CREATE TABLE IF NOT EXISTS cold_forensic_store (
 CREATE INDEX IF NOT EXISTS idx_forensic_time_path ON cold_forensic_store(timestamp, file_path);
 CREATE INDEX IF NOT EXISTS idx_forensic_hash ON cold_forensic_store(sha256_hash);
 
+-- Auditoría de tool calls del agente (retención: últimas 1000 filas).
+CREATE TABLE IF NOT EXISTS tool_audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tool TEXT NOT NULL,
+    args_json TEXT,
+    result TEXT,
+    ok INTEGER NOT NULL DEFAULT 1,
+    timestamp TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS forensic_fts USING fts5(
     id UNINDEXED,
     file_path,

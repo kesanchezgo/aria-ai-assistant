@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -11,10 +11,11 @@ import { registerMemoryIpc } from '../memory/ipc'
 import { getMemoryService } from '../memory/service'
 import { buildChatRequestBody, normalizeChatResponseData, isResponsesEndpoint } from './chatCompat'
 import type { ChatInputItem } from './chatCompat'
-import { consumeSseStream } from './sseStream'
 import { registerVoiceEnvIpc } from './voice-env'
 import { startPlanner } from './planner'
 import { getAgentTools, executeAgentTool } from './tools-agent'
+import type { ToolAuditEntry } from './tools-agent'
+import { runAgentStreamLoop } from './agentLoop'
 import { DEFAULT_VOICE_ENGINE, isKnownVoiceEngine } from '../../src/shared/voiceDefaults'
 
 interface AppSettings {
@@ -449,7 +450,19 @@ const migrateLegacyTranscribeApiKey = async (
   }
 }
 
+// Cache de settings con TTL corto: loadSettings se llama varias veces por
+// request (chat, voz, memoria) y releer el disco en cada una es coste puro.
+// save-runtime-config la invalida para que el guardado sea visible al instante.
+let settingsCache: { path: string | null; settings: AppSettings | null; at: number } | null = null
+const SETTINGS_CACHE_TTL_MS = 1_000
+const invalidateSettingsCache = (): void => {
+  settingsCache = null
+}
+
 const loadSettings = async () => {
+  if (settingsCache && Date.now() - settingsCache.at < SETTINGS_CACHE_TTL_MS) {
+    return { settingsPath: settingsCache.path, settings: settingsCache.settings }
+  }
   const settingsPath = await resolveSettingsPath()
   if (!settingsPath) {
     return {
@@ -461,11 +474,15 @@ const loadSettings = async () => {
   try {
     const parsed = (await readJsonObject(settingsPath)) as AppSettings
     void migrateLegacyTranscribeApiKey(settingsPath, parsed as Record<string, unknown>)
+    settingsCache = { path: settingsPath, settings: parsed, at: Date.now() }
     return {
       settingsPath,
       settings: parsed,
     }
-  } catch {
+  } catch (error) {
+    // un parse roto no debe resetear en silencio a defaults: dejar rastro
+    // claro en el log del main para que el usuario lo vea y lo repare
+    console.error(`[settings] appsettings.json ilegible (${settingsPath}):`, error instanceof Error ? error.message : error)
     return {
       settingsPath,
       settings: null as AppSettings | null,
@@ -2505,11 +2522,12 @@ app.whenReady().then(async () => {
           delete (next as { Transcription?: { ApiKey?: unknown } }).Transcription!.ApiKey
         }
 
-        await writeFile(
-          writable.settingsPath,
-          `${JSON.stringify(next, null, 2)}\n`,
-          'utf-8',
-        )
+        // Escritura atómica: tmp + rename evita dejar un appsettings truncado
+        // (un crash a mitad de writeFile corrompe el JSON y resetea settings).
+        const tmpPath = `${writable.settingsPath}.tmp`
+        await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}\n`, 'utf-8')
+        await rename(tmpPath, writable.settingsPath)
+        invalidateSettingsCache()
         const service = await getMemoryService()
         service.setTenantContext(buildRuntimeConfig(next as AppSettings).memory)
 
@@ -2554,6 +2572,19 @@ app.whenReady().then(async () => {
 
   // Streaming chat — mismo body que chat-response pero con stream:true.
   // Los deltas viajan por el canal aria:chat-stream-event como el proxy API.
+// Auditoría de tool calls en SQLite (nunca rompe el flujo del chat).
+const auditToolEntry = async (entry: ToolAuditEntry): Promise<void> => {
+  try {
+    const svc = await getMemoryService()
+    const db = (svc as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db
+    db.prepare('CREATE TABLE IF NOT EXISTS tool_audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, tool TEXT, args_json TEXT, result TEXT, ok INTEGER, timestamp TEXT)').run()
+    db.prepare('INSERT INTO tool_audit_log (tool, args_json, result, ok, timestamp) VALUES (?, ?, ?, ?, ?)').run(
+      entry.tool, JSON.stringify(entry.args), entry.result.slice(0, 2000), entry.ok ? 1 : 0, entry.timestamp)
+    // retención: la tabla ad hoc crece sin límite — conservar solo los últimos 1000
+    db.prepare('DELETE FROM tool_audit_log WHERE id NOT IN (SELECT id FROM tool_audit_log ORDER BY id DESC LIMIT 1000)').run()
+  } catch { /* auditoría nunca rompe */ }
+}
+
   ipcMain.handle(
     'aria:chat-response-stream',
     async (event, payload: { input?: unknown[]; instructions?: string; requestId: string }) => {
@@ -2578,8 +2609,6 @@ app.whenReady().then(async () => {
         pendingTimers.add(id)
         return id
       }
-      let fullTextForStream = ''
-
       try {
         const { settings } = await loadSettings()
         const chat = getChatRuntime(settings)
@@ -2594,116 +2623,47 @@ app.whenReady().then(async () => {
         )
         const activeOperator = settings?.Memory?.ActiveOperator || 'owner'
         const tools = activeOperator === 'owner' ? getAgentTools() : []
-        const streamBody = { ...body, stream: true, tools: tools.map((t) => ({ type: 'function', function: t.function })) }
-        const timeoutMs = chat.timeoutSeconds * 1000
-        // El timeout total solo cubre hasta headers: un stream activo y largo
-        // no debe morir a mitad de generación; el estancamiento lo cubre el
-        // idle check de consumeSseStream.
-        const timeoutId = armTimer(timeoutMs)
-        const response = await fetch(new URL(chat.endpoint, chat.baseUrl), {
-          method: 'POST',
-          headers: await chatHeaders(),
-          body: JSON.stringify(streamBody),
-          signal: abortController.signal,
-        })
-        clearTimeout(timeoutId)
-        pendingTimers.delete(timeoutId)
-        if (!response.ok) {
-          await readChatError(response)
-          pushDone('Chat API error')
-          return
-        }
-        if (!response.body) {
-          pushDone('Sin body de streaming')
-          return
+        const memSearch = async (query: string) => {
+          const results = await getMemoryService().then((svc) => svc.search(query, 3))
+          return results.map((r) => `[${r.timestamp.slice(0, 10)}] ${r.summary}`).join(String.fromCharCode(10)) || 'Sin resultados.'
         }
 
-        await consumeSseStream(response.body, {
-          onDelta: (delta) => {
-            fullTextForStream += delta
-            pushDelta(delta)
+        // ── Agent loop multi-paso (ReAct): stream → tool_calls → ejecutar → repetir ──
+        await runAgentStreamLoop({
+          deps: {
+            postChat: async (requestBody) => {
+              // El timer cubre hasta headers; el estancamiento del body lo
+              // cubre el idle check de consumeSseStream.
+              const timeoutId = armTimer(chat.timeoutSeconds * 1000)
+              const response = await fetch(new URL(chat.endpoint, chat.baseUrl), {
+                method: 'POST',
+                headers: await chatHeaders(),
+                body: JSON.stringify(requestBody),
+                signal: abortController.signal,
+              })
+              pendingTimers.delete(timeoutId)
+              return response
+            },
+            assertOk: async (response) => {
+              if (!response.ok) await readChatError(response)
+            },
+            armTimer,
+            clearTimer: (id) => {
+              clearTimeout(id)
+              pendingTimers.delete(id)
+            },
+            pushDelta,
+            auditTool: auditToolEntry,
           },
+          timeoutMs: chat.timeoutSeconds * 1000,
+          requestBody: body,
+          tools,
+          activeOperator,
+          executeAgentTool,
+          memorySearch: memSearch,
           controller: abortController,
         })
 
-        // ── Agent loop: si el LLM pidió tool_calls, ejecutar + segunda llamada ──
-        // Muchos proxies no incluyen tool_calls en el stream: si el stream de
-        // texto vino vacío, reintentamos sin stream para detectarlas. Sin tools
-        // activas (operator) no hay nada que descubrir: saltarlo evita que una
-        // tool_call alucinada del modelo dispare una segunda llamada en vano.
-        if (!fullTextForStream.trim() && tools.length > 0) {
-          const memSearch = async (query: string) => {
-            const results = await getMemoryService().then((svc) => svc.search(query, 3))
-            return results.map((r) => `[${r.timestamp.slice(0, 10)}] ${r.summary}`).join(String.fromCharCode(10)) || 'Sin resultados.'
-          }
-          // El timer cubre también la lectura del body (json()): se libera
-          // hasta que la llamada completa termina.
-          const toolTimeoutId = armTimer(chat.timeoutSeconds * 1000)
-          const toolResponse = await fetch(new URL(chat.endpoint, chat.baseUrl), {
-            method: 'POST',
-            headers: await chatHeaders(),
-            body: JSON.stringify({ ...body, tools: tools.map((t) => ({ type: 'function', function: t.function })) }),
-            signal: abortController.signal,
-          })
-          if (!toolResponse.ok) await readChatError(toolResponse)
-          const toolData = await toolResponse.json() as Record<string, unknown>
-          clearTimeout(toolTimeoutId)
-          pendingTimers.delete(toolTimeoutId)
-          const choice = (toolData.choices as Array<{ message: { tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }>; content?: unknown } }> | undefined)?.[0]
-          const toolCalls = choice?.message?.tool_calls
-          if (!toolCalls || toolCalls.length === 0) {
-            // El stream inicial vino vacío y el discovery NO pidió herramientas:
-            // su respuesta de TEXTO es la respuesta del turno (p. ej. modelos que
-            // no streaman con contenido multimodal). Sin esto, se descartaba y
-            // el usuario veía una respuesta vacía.
-            const discovered = typeof choice?.message?.content === 'string' ? choice.message.content : ''
-            if (discovered.trim()) {
-              pushDelta(discovered)
-            }
-          } else if (toolCalls.length > 0) {
-            // ejecutar cada tool_call y construir el mensaje de resultado
-            const toolMessages: Array<{ role: string; content: string; tool_call_id: string }> = []
-            for (const tc of toolCalls) {
-              let args: Record<string, unknown> = {}
-              try { args = JSON.parse(tc.function.arguments || '{}') as Record<string, unknown> } catch { args = {} }
-              const entry = await executeAgentTool(tc.function.name, args, memSearch, activeOperator)
-              try {
-                const svc = await getMemoryService()
-                const db = (svc as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db
-                db.prepare('CREATE TABLE IF NOT EXISTS tool_audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, tool TEXT, args_json TEXT, result TEXT, ok INTEGER, timestamp TEXT)').run()
-                db.prepare('INSERT INTO tool_audit_log (tool, args_json, result, ok, timestamp) VALUES (?, ?, ?, ?, ?)').run(
-                  entry.tool, JSON.stringify(entry.args), entry.result.slice(0, 2000), entry.ok ? 1 : 0, entry.timestamp)
-              } catch { /* auditoría nunca rompe */ }
-              toolMessages.push({ role: 'tool', content: entry.result.slice(0, 2000), tool_call_id: tc.id || '' })
-            }
-            // segunda llamada con los resultados de las herramientas
-            const secondBody = {
-              ...body,
-              messages: [
-                ...((body as Record<string, unknown>).messages as unknown[] ?? []),
-                choice.message,
-                ...toolMessages.map((tm) => ({ role: 'tool', content: tm.content, tool_call_id: tm.tool_call_id })),
-              ],
-              stream: true,
-            }
-            const secondTimeoutId = armTimer(chat.timeoutSeconds * 1000)
-            const secondResponse = await fetch(new URL(chat.endpoint, chat.baseUrl), {
-              method: 'POST',
-              headers: await chatHeaders(),
-              body: JSON.stringify(secondBody),
-              signal: abortController.signal,
-            })
-            clearTimeout(secondTimeoutId)
-            pendingTimers.delete(secondTimeoutId)
-            if (!secondResponse.ok) await readChatError(secondResponse)
-            if (secondResponse.body) {
-              await consumeSseStream(secondResponse.body, {
-                onDelta: (delta) => pushDelta(delta),
-                controller: abortController,
-              })
-            }
-          }
-        }
         pushDone()
       } catch (error) {
         pushDone(error instanceof Error ? error.message : String(error))
@@ -2933,7 +2893,10 @@ app.whenReady().then(async () => {
         }
 
         if (!options.apiKey) {
+          // la key puede vivir cifrada en userData: cargarla ANTES de fallar
           options.apiKey = await readTranscribeApiKey()
+        }
+        if (!options.apiKey) {
           return {
             ok: false,
             engine: options.engine,
@@ -3034,6 +2997,7 @@ app.whenReady().then(async () => {
 
       void (async () => {
         let timeoutHandle: ReturnType<typeof setTimeout> | undefined
+        let idleHandle: ReturnType<typeof setInterval> | undefined
 
         try {
           const { settings } = await loadSettings()
@@ -3048,8 +3012,10 @@ app.whenReady().then(async () => {
           const headers = new Headers(payload.headers || {})
           const body = payload.body ?? ''
 
+          // El timeout cubre solo hasta headers: un stream largo no muere a
+          // mitad de lectura; el estancamiento se cubre con el idle check.
           timeoutHandle = setTimeout(() => {
-            controller.abort(new Error(`Timeout de ${timeoutSeconds}s en ${route}`))
+            controller.abort(new Error(`Timeout de ${timeoutSeconds}s alcanzando ${route}`))
           }, timeoutSeconds * 1000)
 
           const response = await fetch(url, {
@@ -3058,6 +3024,18 @@ app.whenReady().then(async () => {
             body: body && method !== 'GET' && method !== 'HEAD' ? body : undefined,
             signal: controller.signal,
           })
+
+          if (timeoutHandle) {
+            clearTimeout(timeoutHandle)
+            timeoutHandle = undefined
+          }
+          // idle guard del body: sin datos en timeoutSeconds → abort
+          let lastDataTime = Date.now()
+          idleHandle = setInterval(() => {
+            if (Date.now() - lastDataTime > timeoutSeconds * 1000) {
+              controller.abort(new Error(`Stream estancado ${timeoutSeconds}s en ${route}`))
+            }
+          }, 5000)
 
           if (!response.ok) {
             const errorBody = await readResponseBodyText(response)
@@ -3091,6 +3069,7 @@ app.whenReady().then(async () => {
               break
             }
 
+            lastDataTime = Date.now()
             const chunkText = decoder.decode(value, { stream: true })
             if (chunkText) {
               fullBody += chunkText
@@ -3121,15 +3100,21 @@ app.whenReady().then(async () => {
             body: fullBody,
           })
         } catch (error) {
-          if (controller.signal.aborted && event.sender.isDestroyed()) {
+          if (event.sender.isDestroyed()) {
             return
           }
 
           if (controller.signal.aborted) {
+            // un abort (timeout de usuario o estancamiento) NO es un done
+            // normal: se reporta el motivo para que la UI no trague cortes
+            const reason = controller.signal.reason instanceof Error
+              ? controller.signal.reason.message
+              : 'Stream cancelado'
             pushEvent({
               requestId,
-              type: 'done',
+              type: 'error',
               status: 0,
+              error: reason,
             })
             return
           }
@@ -3144,6 +3129,7 @@ app.whenReady().then(async () => {
           if (timeoutHandle) {
             clearTimeout(timeoutHandle)
           }
+          clearInterval(idleHandle)
 
           activeApiStreamRequests.delete(requestId)
         }

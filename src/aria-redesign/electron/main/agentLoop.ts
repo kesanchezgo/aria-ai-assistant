@@ -1,0 +1,141 @@
+/**
+ * Agent loop multi-paso (ReAct) del streaming chat: stream → tool_calls →
+ * ejecutar → repetir con los resultados, hasta MAX_TOOL_ROUNDS rondas.
+ * Las tool_calls llegan por stream (delta.tool_calls, formato OpenAI con
+ * índice y argumentos fragmentados) o, si el proxy no las streama, por una
+ * llamada de discovery sin stream. Aislado en módulo propio para mantener
+ * index.ts manejable y poder testearlo sin Electron.
+ */
+import { consumeSseStream } from './sseStream'
+import type { AgentToolDef, ToolAuditEntry } from './tools-agent'
+
+interface StreamToolCall {
+  id: string
+  function: { name: string; arguments: string }
+}
+
+export interface AgentLoopDeps {
+  /** POST al chat con el body dado; devuelve la Response cruda. */
+  postChat: (body: Record<string, unknown>) => Promise<Response>
+  /** Lanza Error con el detalle del cuerpo si la respuesta no es ok. */
+  assertOk: (response: Response) => Promise<void>
+  armTimer: (ms: number) => ReturnType<typeof setTimeout>
+  clearTimer: (id: ReturnType<typeof setTimeout>) => void
+  pushDelta: (delta: string) => void
+  auditTool: (entry: ToolAuditEntry) => Promise<void>
+}
+
+export interface AgentLoopParams {
+  deps: AgentLoopDeps
+  timeoutMs: number
+  /** Body base del chat (incluye messages e instructions según el wire shape). */
+  requestBody: Record<string, unknown>
+  tools: AgentToolDef[]
+  activeOperator: string
+  executeAgentTool: (name: string, args: Record<string, unknown>, memorySearch: (q: string) => Promise<string>, operator: string) => Promise<ToolAuditEntry>
+  memorySearch: (query: string) => Promise<string>
+  controller: AbortController
+}
+
+export const MAX_TOOL_ROUNDS = 6
+
+export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void> {
+  const { deps, timeoutMs, requestBody, tools, activeOperator, executeAgentTool, memorySearch, controller } = params
+  const toolDefs = tools.map((t) => ({ type: 'function', function: t.function }))
+  const conversationMessages: unknown[] = ((requestBody.messages as unknown[] | undefined) ?? []).slice()
+
+  const runStreamRound = async (): Promise<{ toolCalls: StreamToolCall[]; assistantText: string }> => {
+    const streamBody = { ...requestBody, messages: conversationMessages, stream: true, tools: toolDefs }
+    // El timeout total solo cubre hasta headers: un stream activo y largo no
+    // debe morir a mitad de generación; el estancamiento lo cubre el idle
+    // check de consumeSseStream.
+    const timeoutId = deps.armTimer(timeoutMs)
+    const response = await deps.postChat(streamBody)
+    deps.clearTimer(timeoutId)
+    if (!response.ok) await deps.assertOk(response)
+    if (!response.body) return { toolCalls: [], assistantText: '' }
+
+    // Acumulador de tool_calls por stream (delta.tool_calls, índice OpenAI)
+    const pendingCalls = new Map<number, { id: string; name: string; args: string }>()
+    let roundText = ''
+    await consumeSseStream(response.body, {
+      onDelta: (delta) => {
+        roundText += delta
+        deps.pushDelta(delta)
+      },
+      onParsed: (parsed) => {
+        const choices = parsed.choices as Array<{ delta?: { tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> } }> | undefined
+        for (const tc of choices?.[0]?.delta?.tool_calls ?? []) {
+          const idx = tc.index ?? 0
+          const slot = pendingCalls.get(idx) ?? { id: '', name: '', args: '' }
+          if (tc.id) slot.id = tc.id
+          if (tc.function?.name) slot.name = tc.function.name
+          if (tc.function?.arguments) slot.args += tc.function.arguments
+          pendingCalls.set(idx, slot)
+        }
+      },
+      controller,
+    })
+    const toolCalls: StreamToolCall[] = [...pendingCalls.values()]
+      .filter((c) => c.name)
+      .map((c) => ({ id: c.id || `call_${c.name}_${Math.random().toString(36).slice(2, 8)}`, function: { name: c.name, arguments: c.args || '{}' } }))
+    return { toolCalls, assistantText: roundText }
+  }
+
+  const executeToolCalls = async (toolCalls: StreamToolCall[], assistantMessage: unknown): Promise<void> => {
+    const toolMessages: Array<{ role: string; content: string; tool_call_id: string }> = []
+    for (const tc of toolCalls) {
+      let args: Record<string, unknown> = {}
+      try { args = JSON.parse(tc.function.arguments || '{}') as Record<string, unknown> } catch { args = {} }
+      const entry = await executeAgentTool(tc.function.name, args, memorySearch, activeOperator)
+      await deps.auditTool(entry)
+      toolMessages.push({ role: 'tool', content: entry.result.slice(0, 2000), tool_call_id: tc.id || '' })
+    }
+    conversationMessages.push(assistantMessage, ...toolMessages)
+  }
+
+  for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+    const { toolCalls, assistantText } = await runStreamRound()
+
+    if (toolCalls.length > 0) {
+      const assistantMessage = {
+        role: 'assistant',
+        content: assistantText || null,
+        tool_calls: toolCalls.map((tc) => ({ id: tc.id, type: 'function', function: tc.function })),
+      }
+      await executeToolCalls(toolCalls, assistantMessage)
+      continue
+    }
+
+    if (assistantText.trim()) break // respuesta final del modelo
+
+    // El stream no produjo texto ni tool_calls: discovery sin stream (muchos
+    // proxies no streaman tool_calls, o no streaman contenido multimodal).
+    if (tools.length === 0) break
+    if (round === MAX_TOOL_ROUNDS) break
+
+    const toolTimeoutId = deps.armTimer(timeoutMs)
+    const toolResponse = await deps.postChat({ ...requestBody, messages: conversationMessages, tools: toolDefs })
+    deps.clearTimer(toolTimeoutId)
+    if (!toolResponse.ok) await deps.assertOk(toolResponse)
+    const toolData = await toolResponse.json() as Record<string, unknown>
+    const choice = (toolData.choices as Array<{ message: { tool_calls?: StreamToolCall[]; content?: unknown } }> | undefined)?.[0]
+    const discoveredCalls = choice?.message?.tool_calls
+    if (discoveredCalls && discoveredCalls.length > 0) {
+      const assistantMessage = {
+        role: 'assistant',
+        content: typeof choice?.message?.content === 'string' ? choice.message.content : null,
+        tool_calls: discoveredCalls.map((tc) => ({ id: tc.id, type: 'function', function: tc.function })),
+      }
+      await executeToolCalls(discoveredCalls, assistantMessage)
+      continue
+    }
+    const discovered = typeof choice?.message?.content === 'string' ? choice.message.content : ''
+    if (discovered.trim()) {
+      // Respuesta de TEXTO del discovery: es la respuesta del turno (modelos
+      // que no streaman contenido multimodal) — sin esto se descartaba.
+      deps.pushDelta(discovered)
+    }
+    break
+  }
+}

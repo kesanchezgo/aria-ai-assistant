@@ -458,9 +458,19 @@ async function scenarioVoiceAndInterrupt(cdp) {
       await new Promise((r) => setTimeout(r, 4_000))
       const stop = await window.ariaDesktop.voiceStop()
       await pending
+      // El thread del server sigue computando el request abortado y sostiene
+      // SU lock: la síntesis de verificación puede chocar con 429 mientras el
+      // zombie termina. Reintentar hasta que el server respire (techo abajo).
       const t0 = Date.now()
-      const r = await window.ariaDesktop.voiceSynthesize({ text: 'Ciclo de verificación de estabilidad.', engine: 'Kokoro' })
-      return JSON.stringify({ cancelled: stop?.cancelled === true, ok: r?.ok !== false, error: r?.error ?? null, ms: Date.now() - t0 })
+      let last = null
+      for (;;) {
+        last = await window.ariaDesktop.voiceSynthesize({ text: 'Ciclo de verificación de estabilidad.', engine: 'Kokoro' })
+        if (last?.ok !== false) break
+        if (!/ocupada/i.test(String(last?.error ?? ''))) break
+        if (Date.now() - t0 > 90_000) break
+        await new Promise((r) => setTimeout(r, 2_000))
+      }
+      return JSON.stringify({ cancelled: stop?.cancelled === true, ok: last?.ok !== false, error: last?.error ?? null, ms: Date.now() - t0 })
     })()`, 240_000)
     const c = JSON.parse(cycleRaw)
     if (!c.cancelled) throw new Error(`ciclo ${cycle}: voiceStop no canceló ningún job activo`)

@@ -1,0 +1,53 @@
+name: aria-ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: src/aria-redesign
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: src/aria-redesign/package-lock.json
+      - name: Install dependencies (npm ci, node ABI)
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck (app + electron)
+        run: npx tsc -b
+      - name: Memory suite (all files, node ABI)
+        run: npm run test:memory:all
+      - name: Unit tests (planner, sse-stream, tools-security)
+        run: npm run test:unit
+      - name: Lint
+        run: npm run lint
+      - name: Build renderer
+        run: npm run build
+      - name: Build electron main/preload
+        run: npm run build:electron
+      - name: npm audit (informativo)
+        run: npm audit --omit=dev
+        continue-on-error: true
+
+  dotnet-legacy:
+    # El backend legacy .NET sigue en el repo: mantener su build sin bloquear.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build legacy solution
+        run: dotnet build AIAssistant.sln -c Release --nologo

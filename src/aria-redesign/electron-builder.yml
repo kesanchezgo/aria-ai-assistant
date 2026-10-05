@@ -1,0 +1,37 @@
+# Empaquetado KIVA (electron-builder).
+#   npm run dist        → instalador NSIS Windows (sin firma: requiere certificado)
+#   npm run dist:dir    → carpeta win-unpacked para prueba rápida
+appId: com.kiva.assistant
+productName: KIVA
+copyright: KIVA
+
+directories:
+  output: release/${version}
+  buildResources: build
+
+files:
+  - out/**
+  - package.json
+
+# better-sqlite3 (nativo) y los pesos/ONNX no pueden vivir dentro del asar
+asarUnpack:
+  - "**/node_modules/better-sqlite3/**"
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  # firma: configurar cuando exista el certificado (EV recomendado para auto-update)
+  # certificateFile: build/cert.pfx
+  # certificatePassword: ${env.CSC_KEY_PASSWORD}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  shortcutName: KIVA
+
+# auto-update: desplegar el instalador + latest.yml en un feed (GitHub Releases)
+# y configurar app.setFeedURL / electron-updater cuando se active la firma.
+publish: null

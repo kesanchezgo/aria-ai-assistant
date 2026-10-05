@@ -9,6 +9,8 @@
 export interface SseConsumeOptions {
   onDelta: (delta: string) => void
   controller: AbortController
+  /** Cada evento data: parseado (para acumular tool_calls del stream). */
+  onParsed?: (parsed: Record<string, unknown>) => void
   /** Sin datos nuevos en este lapso → abort. Default 15s. */
   idleTimeoutMs?: number
   /** Frecuencia de chequeo del idle. Default 5s; los tests la bajan. */
@@ -108,6 +110,7 @@ export async function consumeSseStream(
             }
             try {
               const parsed = JSON.parse(data) as Record<string, unknown>
+              opts.onParsed?.(parsed)
               const delta = extractSseDelta(parsed)
               if (delta) {
                 text += delta

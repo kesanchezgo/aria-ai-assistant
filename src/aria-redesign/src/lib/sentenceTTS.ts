@@ -75,6 +75,7 @@ export class SentenceTTSScheduler {
     if (this.stopped) return
     const final = (this.buffer + remainingText).trim()
     this.buffer = ''
+    this.flushed = true
     if (final.length > 2) {
       this.queue.push({ text: final, audioUrl: null, audio: null, generating: false })
       void this.generateNext()
@@ -83,10 +84,13 @@ export class SentenceTTSScheduler {
   }
 
   private buffer = ''
+  private flushed = false
 
   /** Generate TTS for the next ungenerated clip in the queue. */
   private async generateNext(): Promise<void> {
-    const clip = this.queue.find((c) => !c.generating && !c.audioUrl)
+    // failed excluye el clip: sin esto, un clip cuyo synth falló re-entra
+    // en la cola y se reintenta infinitamente
+    const clip = this.queue.find((c) => !c.generating && !c.audioUrl && !c.failed)
     if (!clip || this.stopped) return
     clip.generating = true
     try {
@@ -116,8 +120,10 @@ export class SentenceTTSScheduler {
     if (this.playing || this.stopped) return
     const clip = this.queue.find((c) => c.audioUrl && !c.audio && !c.played && !c.failed)
     if (!clip) {
-      // All clips played or still generating — check if done
-      if (this.queue.every((c) => c.audio || c.played || c.failed || (!c.generating && !c.audioUrl))) {
+      // 'done' solo tras flush() y con todo reproducido/fallido: antes podía
+      // dispararse con clips aún sin generar o con texto en el buffer
+      if (this.flushed && !this.buffer
+        && this.queue.every((c) => c.played || c.failed || (c.audio && c.played))) {
         this.onStateChange('done', '')
       }
       return

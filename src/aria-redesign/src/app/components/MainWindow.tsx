@@ -1998,15 +1998,21 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
       // Sentence-level TTS — genera audio por oración durante el streaming.
       // La primera oración suena mientras el resto del texto sigue llegando.
+      // Solo con la voz HABILITADA: sin gate, el scheduler pedía síntesis
+      // aunque la voz estuviera apagada.
       sentenceTTSRef.current?.stop()
-      sentenceTTSRef.current = new SentenceTTSScheduler(
-        voiceSynth,
-        Math.min(1, Math.max(0.1, runtime.voice?.volume || 1.0)),
-        (state) => {
-          if (state === 'speaking') setSpeakingMessageId(streamMessageId ?? -1)
-          else setSpeakingMessageId(null)
-        },
-      )
+      if (runtime.voice?.enabled) {
+        sentenceTTSRef.current = new SentenceTTSScheduler(
+          voiceSynth,
+          Math.min(1, Math.max(0.1, runtime.voice?.volume || 1.0)),
+          (state) => {
+            if (state === 'speaking') setSpeakingMessageId(streamMessageId ?? -1)
+            else setSpeakingMessageId(null)
+          },
+        )
+      } else {
+        sentenceTTSRef.current = null
+      }
       const sentenceTTS = sentenceTTSRef.current
 
       const response = await client.sendMessageStreaming(
@@ -2031,7 +2037,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
             streamedText += deltaText
             appendMessageDelta(streamMessageId, deltaText)
-            sentenceTTS.feed(deltaText)
+            sentenceTTS?.feed(deltaText)
             const elapsedSeconds = Math.max((performance.now() - streamStartedAt) / 1000, 0.001)
             setLiveThroughput(Math.round(messageTokens(streamedText) / elapsedSeconds))
           },
@@ -2107,7 +2113,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       if (!streamMessageId) {
         const createdId = addMessage({ role: 'ai', content: finalText, time: nowClock(), focus: turnFocusRef.current ?? undefined })
         play('seal')
-        void speakWithKivaVoice(finalText, createdId)
+        if (runtime.voice?.enabled) {
+          void speakWithKivaVoice(finalText, createdId)
+        }
       } else if (!streamedText) {
         replaceMessageContent(streamMessageId, finalText)
       } else if (finalText.startsWith(streamedText) && finalText.length > streamedText.length) {

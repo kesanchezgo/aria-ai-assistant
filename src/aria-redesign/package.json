@@ -20,7 +20,12 @@
     "smoke:embeddings": "tsx ../../scripts/smoke-embeddings.ts",
     "membench": "node ../../scripts/run-electron-ts.js run-membench.ts",
     "postinstall": "node ../../scripts/fix-electron-native.js",
-    "test:memory:node": "node --import tsx --test ../../tests/memory-engine.test.ts ../../tests/memory-service.test.ts ../../tests/chat-compat.test.ts"
+    "test:memory:node": "node --import tsx --test ../../tests/memory-engine.test.ts ../../tests/memory-service.test.ts ../../tests/chat-compat.test.ts",
+    "test:memory:all": "node --import tsx --test ../../tests/memory-engine.test.ts ../../tests/memory-service.test.ts ../../tests/memory-forensic-regression.test.ts ../../tests/memory-l1-regression.test.ts ../../tests/memory-chat-l1-regression.test.ts ../../tests/memory-style-regression.test.ts ../../tests/legacy-mode-regression.test.ts ../../tests/memory-reset-regression.test.ts ../../tests/chat-compat.test.ts ../../tests/memory-tenant.test.ts",
+    "test:unit": "tsx ../../tests/planner.test.ts && tsx ../../tests/sse-stream.test.ts && tsx ../../tests/tools-security.test.ts",
+    "test": "npm run test:memory:all && npm run test:unit",
+    "dist:dir": "npm run build:electron && npx electron-builder --dir --config electron-builder.yml",
+    "dist": "npm run build:electron && npx electron-builder --config electron-builder.yml"
   },
   "dependencies": {
     "@huggingface/transformers": "^3.7.5",
@@ -43,6 +48,7 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.0",
     "electron": "^41.2.0",
+    "electron-builder": "^26.15.3",
     "electron-vite": "^5.0.0",
     "eslint": "^9.39.4",
     "eslint-plugin-react-hooks": "^7.0.1",
@@ -52,5 +58,8 @@
     "typescript": "~6.0.2",
     "typescript-eslint": "^8.58.0",
     "vite": "^7.3.2"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

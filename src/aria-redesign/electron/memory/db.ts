@@ -77,6 +77,7 @@ export const MEMORY_DATA_TABLES = [
   'stylometry_ledger',
   'interlocutor_graph',
   'aspirations_ledger',
+  'tool_audit_log',
 ] as const
 
 export const MEMORY_INDEX_TABLES = [

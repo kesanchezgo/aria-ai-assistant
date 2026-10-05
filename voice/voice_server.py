@@ -16,6 +16,7 @@ Voces disponibles (español latino):
 
 from flask import Flask, request, send_file, jsonify
 import io
+import threading
 import numpy as np
 
 try:
@@ -23,10 +24,14 @@ try:
     pipeline = KPipeline(lang_code='es')  # español
     KOKORO_READY = True
 except ImportError:
+    pipeline = None  # sin esto, /health lanza NameError cuando kokoro falta
     KOKORO_READY = False
     print("ERROR: pip install kokoro soundfile")
 
 app = Flask(__name__)
+
+# Lock unitario: dos /tts en paralelo duplican el tiempo de ambos (CPU).
+_SYNTH_LOCK = threading.Lock()
 
 # CORS restringido: solo los orígenes de la app KIVA (dev + build file://).
 ALLOWED_ORIGINS = {
@@ -54,15 +59,19 @@ def tts():
     if not KOKORO_READY:
         return jsonify({'ok': False, 'error': 'Kokoro not installed. pip install kokoro'}), 500
 
-    data = request.json or {}
-    text = data.get('text', '').strip()
-    voice = data.get('voice', 'ef_dora')
-    speed = data.get('speed', 1.0)
-
-    if not text:
-        return jsonify({'ok': False, 'error': 'text is required'}), 400
+    # Lock unitario: dos /tts en paralelo duplican el tiempo de ambos (CPU).
+    if not _SYNTH_LOCK.acquire(blocking=False):
+        return jsonify({'ok': False, 'error': 'Sintesis ocupada, reintenta en unos segundos.'}), 429
 
     try:
+        data = request.json or {}
+        text = data.get('text', '').strip()
+        voice = data.get('voice', 'ef_dora')
+        speed = data.get('speed', 1.0)
+
+        if not text:
+            return jsonify({'ok': False, 'error': 'text is required'}), 400
+
         generator = pipeline(text, voice=voice, speed=speed)
         audio_chunks = []
         for result in generator:
@@ -87,6 +96,9 @@ def tts():
         return send_file(buf, mimetype='audio/wav')
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        _SYNTH_LOCK.release()
+
 
 @app.route('/health', methods=['GET'])
 def health():

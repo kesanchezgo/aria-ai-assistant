@@ -88,3 +88,6 @@ venv/
 
 # Artefactos de verificación visual (pipeline local)
 .visual-compare/
+
+# referencia de diseño Figma (local, no pertenece al repo de producción)
+.mock/

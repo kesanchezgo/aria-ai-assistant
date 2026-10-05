@@ -3,10 +3,30 @@
  * envía recordatorios REALES al renderer vía IPC (el renderer los suma
  * al log proactivo y al centro).
  */
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
 import { getMemoryService } from '../memory/service'
 
 let plannerInterval: ReturnType<typeof setInterval> | null = null
 const notifiedIds = new Set<string>()
+
+// Persistencia de IDs notificados: sin esto, un reinicio de la app re-dispara
+// recordatorios ya vistos. Se guarda junto a la DB de memoria (~/.aria/data).
+const NOTIFIED_FILE = join(homedir(), '.aria', 'data', 'planner-notified.json')
+const loadNotified = (): void => {
+  try {
+    const raw = JSON.parse(readFileSync(NOTIFIED_FILE, 'utf-8')) as string[]
+    for (const id of raw) notifiedIds.add(id)
+  } catch { /* sin archivo previo: empezar limpio */ }
+}
+const persistNotified = (): void => {
+  try {
+    mkdirSync(dirname(NOTIFIED_FILE), { recursive: true })
+    // tope de retención: los últimos 500 IDs alcanzan de sobra
+    writeFileSync(NOTIFIED_FILE, JSON.stringify([...notifiedIds].slice(-500)), 'utf-8')
+  } catch { /* la persistencia nunca rompe el planner */ }
+}
 
 interface CommitmentRow {
   id: string
@@ -79,6 +99,7 @@ async function runPlannerCheck(mainWindow: () => import('electron').BrowserWindo
       if (!due) continue
       if (due.dueIn <= DAY_MS * 2) {
         notifiedIds.add(row.id)
+        persistNotified()
         win.webContents.send('aria:planner-reminder', {
           text: 'Compromiso ' + due.label + ': ' + row.summary.slice(0, 120),
           seed: 'Dame un plan concreto para cumplir: ' + row.summary.slice(0, 100),
@@ -92,6 +113,7 @@ async function runPlannerCheck(mainWindow: () => import('electron').BrowserWindo
 }
 
 export function startPlanner(mainWindow: () => import('electron').BrowserWindow | null): void {
+  loadNotified()
   if (plannerInterval) return
   setTimeout(() => void runPlannerCheck(mainWindow), 30_000)
   plannerInterval = setInterval(() => void runPlannerCheck(mainWindow), 5 * 60_000)
