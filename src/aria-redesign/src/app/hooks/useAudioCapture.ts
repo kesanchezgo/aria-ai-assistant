@@ -156,6 +156,10 @@ export interface UseAudioCaptureParams {
   setAudioAmplitude: (value: number) => void
   /** Llamado cuando el VAD cierra un turno de voz con audio utilizable. */
   onTurnCaptured: (turnBlob: Blob, signal: AbortSignal) => void
+  /** ¿Está Kiva reproduciendo TTS en este instante? (barge-in) */
+  isKivaSpeaking?: () => boolean
+  /** Barge-in instantáneo: hablar mientras Kiva habla la calla en <100ms. */
+  onVoiceBargeIn?: () => void
 }
 
 export function useAudioCapture(params: UseAudioCaptureParams) {
@@ -281,6 +285,12 @@ export function useAudioCapture(params: UseAudioCaptureParams) {
       (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
 
     if (!AudioContextCtor) {
+      // no dejar tracks vivos: el mic ya fue adquirido
+      for (const stream of streams) {
+        for (const track of stream.getTracks()) {
+          track.stop()
+        }
+      }
       setApiStatusText('AudioContext no disponible para captura real.')
       return false
     }
@@ -322,6 +332,8 @@ export function useAudioCapture(params: UseAudioCaptureParams) {
     const maxTurnDurationMs = audioRuntime.maxTurnSeconds * 1000
     const mimeType = chooseRecorderMimeType()
     const levelBuffer = new Float32Array(analyser.fftSize)
+    // barge-in por flanco: armado en silencio, disparo al cruzar el umbral
+    let bargeInArmed = true
 
     const beginTurnCapture = () => {
       if (runtime.recorder && runtime.recorder.state !== 'inactive') {
@@ -356,6 +368,10 @@ export function useAudioCapture(params: UseAudioCaptureParams) {
         if (turnDurationMs < minTurnDurationMs || turnBlob.size < 1024) {
           return
         }
+        // un turno capturado tras abortar no debe disparar el pipeline STT
+        if (signal.aborted) {
+          return
+        }
 
         paramsRef.current.onTurnCaptured(turnBlob, signal)
       }
@@ -380,7 +396,27 @@ export function useAudioCapture(params: UseAudioCaptureParams) {
       paramsRef.current.setAudioAmplitude(Math.min(1, rms * 6))
       const now = performance.now()
 
+      // máximo de duración del turno: se comprueba ANTES del flanco de voz
+      // (con voz continua, el early-return anterior impedía cortar nunca)
+      const turnElapsedTotal = now - runtime.turnStartedAt
+      if (runtime.speaking && runtime.recorder && turnElapsedTotal >= maxTurnDurationMs) {
+        try {
+          runtime.recorder.stop()
+        } catch {
+          runtime.speaking = false
+          runtime.recorder = null
+        }
+      }
+
       if (rms >= thresholdAmplitude) {
+        // BARGE-IN instantáneo (<100ms): voz del usuario por encima del
+        // umbral mientras Kiva habla → cortar TTS ya, sin esperar al state
+        if (paramsRef.current.isKivaSpeaking?.() === true) {
+          if (bargeInArmed) {
+            bargeInArmed = false
+            paramsRef.current.onVoiceBargeIn?.()
+          }
+        }
         if (!runtime.speaking) {
           beginTurnCapture()
         }
@@ -388,6 +424,8 @@ export function useAudioCapture(params: UseAudioCaptureParams) {
         runtime.lastSpeechAt = now
         return
       }
+
+      bargeInArmed = true
 
       if (!runtime.speaking || !runtime.recorder) {
         return

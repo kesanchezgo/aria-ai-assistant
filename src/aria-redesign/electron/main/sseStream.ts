@@ -121,6 +121,15 @@ export async function consumeSseStream(
                 text += delta
                 opts.onDelta(delta)
               }
+              if (parsed.type === 'response.failed' || parsed.type === 'error') {
+                // un fallo del upstream NO es un done normal con texto vacío:
+                // propagar el motivo para que el usuario vea por qué falló
+                const detail = (parsed.response as { error?: { message?: string } } | undefined)?.error?.message
+                  ?? (typeof parsed.error === 'string' ? parsed.error : undefined)
+                  ?? 'El proveedor reportó un fallo del stream.'
+                finish(() => reject(new Error(detail)))
+                return
+              }
               if (parsed.type === 'response.completed') {
                 finish(() => resolve({ text, idleTimedOut }))
                 return

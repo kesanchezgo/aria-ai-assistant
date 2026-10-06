@@ -12,6 +12,7 @@ export interface AgentToolDef {
     description: string
     parameters: Record<string, unknown>
   }
+  riskTier: ToolRiskTier
 }
 
 export interface ToolAuditEntry {
@@ -20,7 +21,13 @@ export interface ToolAuditEntry {
   result: string
   ok: boolean
   timestamp: string
+  /** Micro-evento táctico para el stream (Tier 1: `[L1: Context Updated]`). */
+  microEvent?: string
 }
+
+/** Matriz de riesgo: 0=read-only auto, 1=mutación con micro-evento,
+ *  2=destructivo con confirmación nativa (doble autorización). */
+export type ToolRiskTier = 0 | 1 | 2
 
 /** Directorios permitidos para operaciones de archivos. */
 async function isPathAllowed(path: string): Promise<boolean> {
@@ -51,6 +58,7 @@ export function getAgentTools(): AgentToolDef[] {
           required: ['path'],
         },
       },
+      riskTier: 0 as const,
     },
     {
       type: 'function',
@@ -65,6 +73,7 @@ export function getAgentTools(): AgentToolDef[] {
           required: ['path'],
         },
       },
+      riskTier: 0 as const,
     },
     {
       type: 'function',
@@ -79,6 +88,38 @@ export function getAgentTools(): AgentToolDef[] {
           required: ['query'],
         },
       },
+      riskTier: 0 as const,
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'log_episodic_memory',
+        description: 'Registra un episodio en la memoria L2 del usuario (decisiones, compromisos, preferencias). La memoria de un operador secundario nace confidencial.',
+        parameters: {
+          type: 'object',
+          properties: {
+            category: { type: 'string', description: 'architecture | bugfix | decision | commitment | preference | event' },
+            summary: { type: 'string', description: 'Resumen del episodio en una frase' },
+          },
+          required: ['category', 'summary'],
+        },
+      },
+      riskTier: 1 as const,
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'erase_episodic_memory',
+        description: 'Borra UN episodio de memoria por id. Requiere confirmación explícita del usuario mediante diálogo nativo.',
+        parameters: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: 'Id del episodio a borrar' },
+          },
+          required: ['id'],
+        },
+      },
+      riskTier: 2 as const,
     },
   ]
 }
@@ -120,6 +161,7 @@ export async function executeAgentTool(
   }
   let result = ''
   let ok = true
+  let microEvent: string | undefined
 
   try {
     switch (name) {
@@ -178,6 +220,43 @@ export async function executeAgentTool(
         result = await memorySearch(query)
         break
       }
+      case 'log_episodic_memory': {
+        // Tier 1: mutación de memoria con micro-evento al stream
+        const { getMemoryService } = await import('../memory/service')
+        const service = await getMemoryService()
+        const logged = await service.log({
+          category: String(args.category || 'event'),
+          summary: String(args.summary || ''),
+        })
+        const loggedId = (logged as { data?: { id?: string } }).data?.id
+        result = `[L1: Context Updated] Episodio registrado (${loggedId ?? 'sin id'})`
+        microEvent = '[L1: Context Updated]'
+        break
+      }
+      case 'erase_episodic_memory': {
+        // Tier 2: destructivo — doble autorización física (diálogo nativo)
+        const { dialog } = await import('electron')
+        const { response } = await dialog.showMessageBox({
+          type: 'warning',
+          buttons: ['Borrar', 'Cancelar'],
+          defaultId: 1,
+          cancelId: 1,
+          title: 'KIVA — El agente pide borrar memoria',
+          message: 'El agente solicitó borrar un episodio de memoria',
+          detail: `Id: ${String(args.id || '')}. ¿Autorizas el borrado?`,
+          noLink: true,
+        })
+        if (response !== 0) {
+          result = 'Borrado cancelado por el usuario.'
+          ok = false
+          break
+        }
+        const { getMemoryService: getService } = await import('../memory/service')
+        const erased = await (await getService()).eraseEpisodic(String(args.id || ''), 'agent-confirmed')
+        result = erased.erased ? 'Episodio borrado con autorización del usuario.' : 'El episodio no existía.'
+        ok = erased.erased
+        break
+      }
       default:
         result = `Herramienta desconocida: ${name}`
         ok = false
@@ -187,5 +266,5 @@ export async function executeAgentTool(
     ok = false
   }
 
-  return { tool: name, args, result, ok, timestamp }
+  return { tool: name, args, result, ok, timestamp, microEvent }
 }

@@ -485,10 +485,16 @@ export class MemoryService {
   private assertTenantMayMutateMemory(id: string): void {
     if (this.tenant.active_operator === 'owner') return
     const row = this.db.prepare(
-      'SELECT subject_type, is_immutable FROM episodic_memory WHERE id = ?',
-    ).get(id) as { subject_type: string; is_immutable: number } | undefined
-    if (row && (row.is_immutable === 1 || row.subject_type === 'CREATOR')) {
+      'SELECT subject_type, is_immutable, operator_id FROM episodic_memory WHERE id = ?',
+    ).get(id) as { subject_type: string; is_immutable: number; operator_id: string } | undefined
+    if (!row) return
+
+    if (row.is_immutable === 1 || row.subject_type === 'CREATOR') {
       throw new Error(`creator memory ${id} is immutable for secondary operator ${this.tenant.active_operator}`)
+    }
+    // aislamiento entre operadores: bob no puede invalidar/borrar memorias de alice
+    if (row.subject_type === 'OPERATOR' && row.operator_id !== this.tenant.active_operator) {
+      throw new Error(`operator ${this.tenant.active_operator} cannot mutate memory belonging to ${row.operator_id}`)
     }
   }
 

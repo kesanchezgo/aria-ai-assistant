@@ -102,6 +102,11 @@ export interface ScoredMemory {
   lexicalRank: number | null
   vectorRank: number | null
   vectorDistance: number | null
+  /** Columnas de tenant que viajan en el SELECT (aislamiento estricto). */
+  subject_type: string
+  operator_id: string
+  privacy_tier: string
+  is_immutable: number
 }
 
 interface EpisodicRow {
@@ -231,12 +236,13 @@ export class HybridRetriever {
       return (row.subject_type === 'CREATOR' && ['PUBLIC_LEGACY', 'FAMILY_ONLY', 'CONFIDENTIAL_VAULT'].includes(row.privacy_tier))
         || (row.subject_type === 'OPERATOR' && row.operator_id === 'owner')
     }
+    // La elevación family por interlocutor SOLO aplica al owner (diseño):
+    // el nombre de una consulta de un operador no concede privilegios.
     let familyTrusted = false
-    const interlocutorName = filters.interlocutorName ?? activeOperator
-    if (interlocutorName) {
+    if (filters.interlocutorName) {
       const rows = this.db.prepare(
         'SELECT relation_type, trust_score FROM interlocutor_graph WHERE name = ?',
-      ).all(interlocutorName) as Array<{ relation_type: string; trust_score: number }>
+      ).all(filters.interlocutorName) as Array<{ relation_type: string; trust_score: number }>
       familyTrusted = rows.length === 1 && rows[0].relation_type === 'family' && rows[0].trust_score >= 0.8
     }
     // Aislamiento estricto: los tiers de legado solo alcanzan al Creador;
@@ -500,6 +506,10 @@ export class HybridRetriever {
         summary: entry.row.summary,
         rationale: entry.row.rationale,
         status: entry.row.status,
+        subject_type: entry.row.subject_type,
+        operator_id: entry.row.operator_id,
+        privacy_tier: entry.row.privacy_tier,
+        is_immutable: entry.row.is_immutable,
         score: entry.score,
         lexicalRank: entry.lexicalRank,
         vectorRank: entry.vectorRank,

@@ -1492,6 +1492,14 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     audioRuntime,
     setApiStatusText,
     setAudioAmplitude,
+    isKivaSpeaking: () => speakingMessageId !== null,
+    onVoiceBargeIn: () => {
+      // Barge-in: cortar TTS (activo + pendientes + síntesis en vuelo) y
+      // pasar el CognitiveCore a LISTENING al instante.
+      sentenceTTSRef.current?.stop()
+      setSpeakingMessageId(null)
+      setListening(true)
+    },
     onTurnCaptured: (turnBlob, signal) => {
   turnProcessingQueueRef.current = turnProcessingQueueRef.current
     .then(async () => {

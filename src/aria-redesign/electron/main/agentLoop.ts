@@ -128,6 +128,11 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
     }
     const toolMessages: Array<{ role: string; content: string; tool_call_id: string }> = []
     for (const tc of toolCalls) {
+      // cancelación del usuario: sin este chequeo, una tool_call ya iniciada
+      // se ejecuta aunque el stream estuviera abortado (review 2026-10-05)
+      if (controller.signal.aborted) {
+        throw new Error('Turno cancelado por el usuario antes de ejecutar la herramienta.')
+      }
       if (Date.now() > loopDeadline) {
         toolMessages.push({ role: 'tool', content: 'Error: presupuesto del agente agotado; herramienta no ejecutada.', tool_call_id: tc.id || '' })
         continue
@@ -145,6 +150,8 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
       try { args = JSON.parse(rawArgs) as Record<string, unknown> } catch { args = {} }
       const entry = await executeAgentTool(tc.function.name, args, memorySearch, activeOperator)
       await deps.auditTool(entry)
+      // micro-evento táctico (Tier 1): visible en el stream del turno
+      if (entry.microEvent) deps.pushDelta(entry.microEvent)
       toolMessages.push({ role: 'tool', content: entry.result.slice(0, 2000), tool_call_id: tc.id || '' })
     }
     conversationMessages.push(assistantMessage, ...toolMessages)

@@ -78,7 +78,11 @@ export function useWorkspaceSessions(params: UseWorkspaceSessionsParams) {
     const client = current.apiClientRef.current
     const sessionId = current.sessionIdRef.current
     if (!client || !sessionId) {
+      // sin backend: L0/L1 locales también se limpian — el contrato de
+      // 'Nueva línea de tiempo' no queda a medias
       current.setMessages([])
+      void clearTaskContext({ operatorId: current.operatorLabel })
+      current.setApiStatusText('Nueva sesión local lista · L1 limpiado')
       return
     }
 

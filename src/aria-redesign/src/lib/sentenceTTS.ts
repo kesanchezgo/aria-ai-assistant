@@ -8,6 +8,8 @@
  * (first_sentence_time + first_tts_time) ≈ 3x faster voice conversation.
  */
 
+import { AudioPlaybackQueue } from './audioPlaybackQueue'
+
 export type SentenceTTSState = 'idle' | 'speaking' | 'done'
 
 type QueuedClip = {
@@ -49,6 +51,8 @@ export class SentenceTTSScheduler {
   private onStateChange: (state: SentenceTTSState, currentText: string) => void
   private stopped = false
 
+  private readonly playback: AudioPlaybackQueue
+
   constructor(
     synth: (text: string) => Promise<{ ok: boolean; audioBase64?: string }>,
     volume: number,
@@ -57,6 +61,14 @@ export class SentenceTTSScheduler {
     this.synth = synth
     this.volume = volume
     this.onStateChange = onStateChange
+    // FIFO propio: la oración 2 espera en buffer hasta que la 1 haya sonado.
+    // abortPlayback corta el clip activo Y dispara voiceStop (síntesis en vuelo).
+    this.playback = new AudioPlaybackQueue({
+      createAudio: (src) => new Audio(src),
+      onAbortInFlight: () => {
+        void window.ariaDesktop?.voiceStop?.()
+      },
+    })
   }
 
   /** Feed a chunk of streaming text. Detects sentence boundaries and queues TTS. */
@@ -131,13 +143,11 @@ export class SentenceTTSScheduler {
     this.playing = true
     this.onStateChange('speaking', clip.text)
     try {
-      const audio = new Audio(clip.audioUrl!)
-      // HTMLAudioElement lanza IndexSizeError con volumen > 1: clamp duro.
-      audio.volume = Math.min(1, Math.max(0.1, this.volume))
-      clip.audio = audio
+      // FIFO vía AudioPlaybackQueue: el elemento queda registrado como activo
+      // para que el barge-in pueda cortarlo en <100ms
       await new Promise<void>((resolve) => {
-        audio.onended = () => resolve()
-        audio.onerror = () => resolve()
+        const audio = this.playback.enqueueActive(clip.audioUrl!, Math.min(1, Math.max(0.1, this.volume)), resolve)
+        clip.audio = audio
         audio.play().catch(() => resolve())
       })
       URL.revokeObjectURL(clip.audioUrl!)
@@ -154,6 +164,9 @@ export class SentenceTTSScheduler {
   stop() {
     this.stopped = true
     this.buffer = ''
+    // abort FIFO: corta el clip activo al instante, limpia pendientes y
+    // dispara onAbortInFlight (voiceStop) para la síntesis en vuelo
+    this.playback.abortPlayback()
     for (const clip of this.queue) {
       const audio = clip.audio
       if (audio) {
