@@ -31,15 +31,6 @@ test('aislamiento estricto: bob no recupera ni muta memorias de alice', async ()
 
   const tenant = (operator: string): Partial<MemoryTenantConfig> => ({ active_operator: operator })
 
-  // ── alice inserta un recuerdo personal episódico ──
-  service.setTenantContext(tenant('alice'))
-  const logged = (await service.log({
-    category: 'decision',
-    summary: `Decisión personal de alice: ${MARKER}`,
-    privacyTier: 'PUBLIC_LEGACY', // explícitamente público: el fix de escritura debe forzar CONFIDENTIAL
-  })) as { data?: { id?: string } } | { id?: string }
-  const aliceEpisodeId = ('data' in logged ? logged.data?.id : (logged as { id?: string }).id) ?? ''
-
   // fila LEGADA simulada: alice con PUBLIC_LEGACY directamente en la DB
   // (datos previos al fix de escritura — la corrección de VISIBILIDAD debe
   // ocultarlos igualmente)
@@ -47,6 +38,18 @@ test('aislamiento estricto: bob no recupera ni muta memorias de alice', async ()
     `INSERT INTO episodic_memory (id, scope, project_id, session_id, author, category, summary, rationale, status, subject_type, operator_id, privacy_tier, is_immutable, timestamp)
      VALUES (?, 'personal', NULL, 'legacy', 'user', 'decision', ?, NULL, 'active', 'OPERATOR', 'alice', 'PUBLIC_LEGACY', 0, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
   ).run(`legacy-alice-${Date.now()}`, `Memoria legada pública de alice: ${MARKER}`)
+
+  // ── alice inserta un recuerdo personal episódico SIMILAR al legado ──
+  // (misma categoría + similitud semántica alta → el supersede semántico
+  // marca el legado como superseded/invalidated_by, auditable sin borrado)
+  service.setTenantContext(tenant('alice'))
+  const logged = (await service.log({
+    category: 'decision',
+    summary: `Memoria legada pública de alice: ${MARKER}`,
+    privacyTier: 'PUBLIC_LEGACY',
+    semanticSupersede: true, // explícitamente público: el fix de escritura debe forzar CONFIDENTIAL
+  })) as { data?: { id?: string } } | { id?: string }
+  const aliceEpisodeId = ('data' in logged ? logged.data?.id : (logged as { id?: string }).id) ?? ''
 
   // fila LEGADA del CREADOR pública: esta SÍ es visible para operadores
   // (diseño) — el fix no debe sobre-aislar el contexto del dueño
@@ -78,6 +81,7 @@ test('aislamiento estricto: bob no recupera ni muta memorias de alice', async ()
   ).get(aliceEpisodeId) as { privacy_tier: string } | undefined
   assert.equal(stored?.privacy_tier, 'CONFIDENTIAL_VAULT', 'la escritura de un operador secundario nunca hereda PUBLIC_LEGACY')
 
+  // ── supersede semántico: la misma decisión reformada supera a la anterior ──
   // ── mutación/borrado/supersede cruzado entre operadores: SIEMPRE lanza ──
   assert.throws(
     () => service.invalidateEpisodic(aliceEpisodeId),
