@@ -222,6 +222,16 @@ async function dumpState(cdp) {
 
 /* ── lanzamiento y conexión ───────────────────────────────────────────────── */
 
+function isPortFree(port) {
+  return new Promise((resolve) => {
+    const socket = new net.Socket()
+    const done = (free) => { socket.destroy(); resolve(free) }
+    socket.once('connect', () => done(false))
+    socket.once('error', () => done(true))
+    socket.connect(port, '127.0.0.1')
+  })
+}
+
 async function launchApp() {
   // electron.exe directo: spawn de .cmd requiere shell en node moderno
   const electronBin = resolve(APP_DIR, 'node_modules', 'electron', 'dist', 'electron.exe')
@@ -911,7 +921,7 @@ async function ensureKokoroFresh() {
 }
 
 const main = async () => {
-  let originalModel = null
+  let originalModel = null // se fija tras conectar
   console.log(`[acceptance] DB auditoría: ${DB_PATH}`)
   {
     const { mkdirSync, copyFileSync } = await import('node:fs')

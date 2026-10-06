@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
     ipcRenderer.invoke('aria:set-overlay-mouse-passthrough', enabled),
   openProactiveCenter: () => ipcRenderer.invoke('aria:open-proactive-center'),
   armDisplayCapture: () => ipcRenderer.invoke('aria:arm-display-capture'),
+  acceptanceIdentity: () => ipcRenderer.invoke('aria:acceptance-identity') as Promise<{ runId: string | null; dbPath: string | null; acceptance: boolean }>,
   selectWhisperFile: (kind: 'executable' | 'model') =>
     ipcRenderer.invoke('aria:select-whisper-file', kind) as Promise<{ ok: boolean; path?: string; error?: string }>,
   visionCapture: () => ipcRenderer.invoke('aria:vision-capture'),

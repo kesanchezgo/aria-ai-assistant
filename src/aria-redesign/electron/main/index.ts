@@ -2389,6 +2389,13 @@ app.whenReady().then(async () => {
     chatStreamAbortControllers.get(requestId)?.abort()
     chatStreamAbortControllers.delete(requestId)
   })
+  // Identidad de la corrida de aceptación: el driver verifica que la
+  // instancia a la que se conecta por CDP es la que él mismo lanzó.
+  ipcMain.handle('aria:acceptance-identity', () => ({
+    runId: process.env.KIVA_RUN_ID ?? null,
+    dbPath: process.env.ARIA_DB_PATH ?? null,
+    acceptance: process.env.KIVA_ACCEPTANCE === '1',
+  }))
   ipcMain.handle('aria:arm-display-capture', async (event) => {
     if (!assertMainSender(event)) {
       return { ok: false, error: 'Canal no autorizado para esta ventana.' }
