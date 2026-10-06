@@ -411,7 +411,9 @@ export function useAudioCapture(params: UseAudioCaptureParams) {
       if (rms >= thresholdAmplitude) {
         // BARGE-IN instantáneo (<100ms): voz del usuario por encima del
         // umbral mientras Kiva habla → cortar TTS ya, sin esperar al state
-        if (paramsRef.current.isKivaSpeaking?.() === true) {
+        // barge-in SOLO con mic: el analizador mezcla MIC+SYS y sin este
+        // filtro KIVA se interrumpe por su propio loopback
+        if (paramsRef.current.micOn && paramsRef.current.isKivaSpeaking?.() === true) {
           if (bargeInArmed) {
             bargeInArmed = false
             paramsRef.current.onVoiceBargeIn?.()

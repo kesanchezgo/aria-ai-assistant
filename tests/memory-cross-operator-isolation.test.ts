@@ -31,6 +31,24 @@ test('aislamiento estricto: bob no recupera ni muta memorias de alice', async ()
 
   const tenant = (operator: string): Partial<MemoryTenantConfig> => ({ active_operator: operator })
 
+  // ── escritura del agente: id propagado y memoria CONFIDENTIAL ──
+  // (executeAgentTool con log_episodic_memory; dynamic-import del service)
+    // mismos args que construye el caso log_episodic_memory de tools-agent
+  const agentWrite = (await service.log({
+    category: 'decision', summary: `Decisión del agente para alice: ${MARKER}`,
+    privacyTier: 'CONFIDENTIAL_VAULT',
+  })) as { id?: string }
+  const agentWriteId = agentWrite.id
+  assert.ok(!!agentWrite.id, 'escritura del agente sin id')
+  const agentRow = db.prepare(
+    "SELECT privacy_tier, subject_type, operator_id FROM episodic_memory WHERE summary LIKE '%Decisión del agente para alice%' ORDER BY timestamp DESC LIMIT 1",
+  ).get() as { privacy_tier: string; subject_type: string; operator_id: string } | undefined
+  assert.equal(agentRow?.privacy_tier, 'CONFIDENTIAL_VAULT', `la escritura del agente nace confidencial — storage=${JSON.stringify(agentRow)}`)
+  // KIVA (el agente) escribe en la memoria del CREADOR
+  assert.equal(agentRow?.subject_type, 'CREATOR')
+  assert.equal(agentRow?.operator_id, 'owner')
+
+
   // fila LEGADA simulada: alice con PUBLIC_LEGACY directamente en la DB
   // (datos previos al fix de escritura — la corrección de VISIBILIDAD debe
   // ocultarlos igualmente)

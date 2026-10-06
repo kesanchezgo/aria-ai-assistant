@@ -210,15 +210,15 @@ export class HybridRetriever {
       }
     }
 
+    // Elevación family desde la IDENTIDAD del operador autenticado (grafo
+    // social), nunca desde el nombre adjunto a la consulta: un operador
+    // familiar ve FAMILY_ONLY del creador; el resto solo PUBLIC.
     let familyTrusted = false
-    const interlocutorName = filters.interlocutorName ?? activeOperator
-    if (interlocutorName) {
-      const rows = this.db.prepare(
-        'SELECT relation_type, trust_score FROM interlocutor_graph WHERE name = ?',
-      ).all(interlocutorName) as Array<{ relation_type: string; trust_score: number }>
-      // Ambiguous names are intentionally treated as strangers.
-      familyTrusted = rows.length === 1 && rows[0].relation_type === 'family' && rows[0].trust_score >= 0.8
-    }
+    const identityRows = this.db.prepare(
+      'SELECT relation_type, trust_score FROM interlocutor_graph WHERE name = ?',
+    ).all(activeOperator) as Array<{ relation_type: string; trust_score: number }>
+    // Nombres ambiguos se tratan como desconocidos, a propósito.
+    familyTrusted = identityRows.length === 1 && identityRows[0].relation_type === 'family' && identityRows[0].trust_score >= 0.8
     const tiers = familyTrusted ? ['PUBLIC_LEGACY', 'FAMILY_ONLY'] : ['PUBLIC_LEGACY']
     const placeholders = tiers.map(() => '?').join(', ')
     // Aislamiento estricto: los tiers de legado aplican ÚNICAMENTE a registros
@@ -236,15 +236,13 @@ export class HybridRetriever {
       return (row.subject_type === 'CREATOR' && ['PUBLIC_LEGACY', 'FAMILY_ONLY', 'CONFIDENTIAL_VAULT'].includes(row.privacy_tier))
         || (row.subject_type === 'OPERATOR' && row.operator_id === 'owner')
     }
-    // La elevación family por interlocutor SOLO aplica al owner (diseño):
-    // el nombre de una consulta de un operador no concede privilegios.
+    // Elevación family desde la IDENTIDAD del operador autenticado (grafo
+    // social), nunca desde el nombre adjunto a la consulta.
     let familyTrusted = false
-    if (filters.interlocutorName) {
-      const rows = this.db.prepare(
-        'SELECT relation_type, trust_score FROM interlocutor_graph WHERE name = ?',
-      ).all(filters.interlocutorName) as Array<{ relation_type: string; trust_score: number }>
-      familyTrusted = rows.length === 1 && rows[0].relation_type === 'family' && rows[0].trust_score >= 0.8
-    }
+    const identityRows = this.db.prepare(
+      'SELECT relation_type, trust_score FROM interlocutor_graph WHERE name = ?',
+    ).all(activeOperator) as Array<{ relation_type: string; trust_score: number }>
+    familyTrusted = identityRows.length === 1 && identityRows[0].relation_type === 'family' && identityRows[0].trust_score >= 0.8
     // Aislamiento estricto: los tiers de legado solo alcanzan al Creador;
     // las memorias de otro operador nunca son visibles aunque sean PUBLIC.
     const isCreatorTierAllowed = row.subject_type === 'CREATOR' && (

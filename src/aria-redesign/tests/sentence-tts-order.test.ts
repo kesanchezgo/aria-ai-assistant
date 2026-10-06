@@ -45,12 +45,13 @@ test('FIFO estricto: la oración 2 lista antes no salta delante de la 1', async 
   scheduler.feed('Primera oración. Segunda oración. ')
   // la 2 ya está sintetizada y lista; la 1 sigue en el gate
   await new Promise((r) => setTimeout(r, 50))
-  playOrder.length = 0 // descartar lo que sonara antes del gate
+  // CRÍTICO: mientras la cabeza esté bloqueada, NADA debe sonar (el bug
+  // original sonaba la 2 aquí — este assert es el que detecta la regresión)
+  assert.deepEqual(playOrder, [], `la 2 sonó mientras la 1 estaba bloqueada: ${JSON.stringify(playOrder)}`)
   // liberar la síntesis de la 1
   for (const gate of synthGates) gate()
   await new Promise((r) => setTimeout(r, 400))
   scheduler.stop()
-
-  const first = playOrder[0]
-  assert.equal(first, '1', `orden de reproducción: ${playOrder.join(' → ')} — la 1 debía sonar primero`)
+  // la secuencia COMPLETA debe ser exactamente 1 → 2
+  assert.deepEqual(playOrder, ['1', '2'], `orden completo: ${JSON.stringify(playOrder)}`)
 })
