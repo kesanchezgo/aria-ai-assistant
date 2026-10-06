@@ -154,6 +154,7 @@ export async function executeAgentTool(
   args: Record<string, unknown>,
   memorySearch: (query: string) => Promise<string>,
   activeOperator = 'owner',
+  signal?: AbortSignal,
 ): Promise<ToolAuditEntry> {
   const timestamp = new Date().toISOString()
   if (activeOperator !== 'owner') {
@@ -221,38 +222,57 @@ export async function executeAgentTool(
         break
       }
       case 'log_episodic_memory': {
-        // Tier 1: mutación de memoria con micro-evento al stream
+        // Tier 1: escritura en L2 (episódico) con micro-evento al stream.
+        // Escritura del agente → SIEMPRE confidencial (decisión explícita
+        // del dueño requerida para compartir algo con otros operadores).
         const { getMemoryService } = await import('../memory/service')
         const service = await getMemoryService()
         const logged = await service.log({
           category: String(args.category || 'event'),
           summary: String(args.summary || ''),
+          privacyTier: 'CONFIDENTIAL_VAULT',
         })
-        const loggedId = (logged as { data?: { id?: string } }).data?.id
-        result = `[L1: Context Updated] Episodio registrado (${loggedId ?? 'sin id'})`
-        microEvent = '[L1: Context Updated]'
+        const loggedId = (logged as { id?: string }).id
+          ?? (logged as { data?: { id?: string } }).data?.id
+        result = `[L2: Memoria actualizada] Episodio registrado (${loggedId ?? 'sin id'})`
+        microEvent = '[L2: Memoria actualizada]'
         break
       }
       case 'erase_episodic_memory': {
         // Tier 2: destructivo — doble autorización física (diálogo nativo)
         const { dialog } = await import('electron')
-        const { response } = await dialog.showMessageBox({
+        const { getMemoryService: getService } = await import('../memory/service')
+        const service = await getService()
+        // mostrar CONTENIDO y propietario en el diálogo, no solo el id
+        const db = (service as unknown as { db: { prepare: (sql: string) => { get: (...a: unknown[]) => { summary: string; operator_id: string; subject_type: string } | undefined } } }).db
+        const row = db.prepare('SELECT summary, operator_id, subject_type FROM episodic_memory WHERE id = ?').get(String(args.id || ''))
+        if (!row) {
+          result = 'El episodio no existe.'
+          ok = false
+          break
+        }
+        const dialogResult = await dialog.showMessageBox({
           type: 'warning',
           buttons: ['Borrar', 'Cancelar'],
           defaultId: 1,
           cancelId: 1,
           title: 'KIVA — El agente pide borrar memoria',
-          message: 'El agente solicitó borrar un episodio de memoria',
-          detail: `Id: ${String(args.id || '')}. ¿Autorizas el borrado?`,
+          message: `El agente solicitó borrar memoria de ${row.subject_type === 'OPERATOR' ? row.operator_id : 'el creador'}`,
+          detail: `Contenido: "${row.summary}". ¿Autorizas el borrado?`,
           noLink: true,
         })
-        if (response !== 0) {
+        if (dialogResult.response !== 0) {
           result = 'Borrado cancelado por el usuario.'
           ok = false
           break
         }
-        const { getMemoryService: getService } = await import('../memory/service')
-        const erased = await (await getService()).eraseEpisodic(String(args.id || ''), 'agent-confirmed')
+        // re-chequeo tras el diálogo: el turno pudo cancelarse mientras esperaba
+        if (typeof signal === 'object' && signal !== null && 'aborted' in signal && (signal as AbortSignal).aborted) {
+          result = 'Turno cancelado mientras se esperaba la autorización; nada se borró.'
+          ok = false
+          break
+        }
+        const erased = await service.eraseEpisodic(String(args.id || ''), 'agent-confirmed')
         result = erased.erased ? 'Episodio borrado con autorización del usuario.' : 'El episodio no existía.'
         ok = erased.erased
         break

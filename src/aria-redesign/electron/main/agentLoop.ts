@@ -34,7 +34,7 @@ export interface AgentLoopParams {
   requestBody: Record<string, unknown>
   tools: AgentToolDef[]
   activeOperator: string
-  executeAgentTool: (name: string, args: Record<string, unknown>, memorySearch: (q: string) => Promise<string>, operator: string) => Promise<ToolAuditEntry>
+  executeAgentTool: (name: string, args: Record<string, unknown>, memorySearch: (q: string) => Promise<string>, operator: string, signal?: AbortSignal) => Promise<ToolAuditEntry>
   memorySearch: (query: string) => Promise<string>
   controller: AbortController
 }
@@ -148,7 +148,7 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
         continue
       }
       try { args = JSON.parse(rawArgs) as Record<string, unknown> } catch { args = {} }
-      const entry = await executeAgentTool(tc.function.name, args, memorySearch, activeOperator)
+      const entry = await executeAgentTool(tc.function.name, args, memorySearch, activeOperator, controller.signal)
       await deps.auditTool(entry)
       // micro-evento táctico (Tier 1): visible en el stream del turno
       if (entry.microEvent) deps.pushDelta(entry.microEvent)

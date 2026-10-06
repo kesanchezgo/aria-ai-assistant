@@ -57,6 +57,7 @@ export class SentenceTTSScheduler {
     synth: (text: string) => Promise<{ ok: boolean; audioBase64?: string }>,
     volume: number,
     onStateChange: (state: SentenceTTSState, currentText: string) => void,
+    playbackDeps?: { createAudio: (src: string) => HTMLAudioElement; onAbortInFlight?: () => void },
   ) {
     this.synth = synth
     this.volume = volume
@@ -64,8 +65,9 @@ export class SentenceTTSScheduler {
     // FIFO propio: la oración 2 espera en buffer hasta que la 1 haya sonado.
     // abortPlayback corta el clip activo Y dispara voiceStop (síntesis en vuelo).
     this.playback = new AudioPlaybackQueue({
-      createAudio: (src) => new Audio(src),
+      createAudio: playbackDeps?.createAudio ?? ((src) => new Audio(src)),
       onAbortInFlight: () => {
+        if (typeof window === 'undefined') return // tests en node
         void window.ariaDesktop?.voiceStop?.()
       },
     })
@@ -115,7 +117,7 @@ export class SentenceTTSScheduler {
         clip.audioUrl = URL.createObjectURL(blob)
         if (!this.playing) void this.playNext()
       } else if (!this.stopped) {
-        // síntesis sin audio: marcar fallido para no trabar la cola ni el estado
+        // síntesis sin audio: marcar fallido explícitamente ANTES de avanzar
         clip.generating = false
         clip.failed = true
         if (!this.playing) void this.playNext()
@@ -130,7 +132,11 @@ export class SentenceTTSScheduler {
   /** Play queued clips in order. Waits for each clip's audio to be ready. */
   private async playNext(): Promise<void> {
     if (this.playing || this.stopped) return
-    const clip = this.queue.find((c) => c.audioUrl && !c.audio && !c.played && !c.failed)
+    // ORDEN ESTRICTO: reproducir siempre la PRIMERA oración pendiente (orden
+    // de llegada). Si su audio aún se está sintetizando, esperar: nunca
+    // saltar a una oración posterior aunque ya esté lista (review: podía
+    // sonar 2→1 cuando la 2 terminaba de sintetizarse antes).
+    const clip = this.queue.find((c) => !c.played && !c.failed)
     if (!clip) {
       // 'done' solo tras flush() y con todo reproducido/fallido: antes podía
       // dispararse con clips aún sin generar o con texto en el buffer
@@ -140,13 +146,18 @@ export class SentenceTTSScheduler {
       }
       return
     }
+    if (!clip.audioUrl) {
+      // la cabeza de la cola sigue sintetizándose: generateNext relanzará
+      // playNext cuando su audio esté listo
+      return
+    }
     this.playing = true
     this.onStateChange('speaking', clip.text)
     try {
       // FIFO vía AudioPlaybackQueue: el elemento queda registrado como activo
       // para que el barge-in pueda cortarlo en <100ms
       await new Promise<void>((resolve) => {
-        const audio = this.playback.enqueueActive(clip.audioUrl!, Math.min(1, Math.max(0.1, this.volume)), resolve)
+        const audio = this.playback.enqueueActive(clip.audioUrl!, Math.min(1, Math.max(0.1, this.volume)), resolve, clip.text)
         clip.audio = audio
         audio.play().catch(() => resolve())
       })

@@ -13,7 +13,7 @@
  */
 
 export interface AudioPlaybackQueueDeps {
-  createAudio: (src: string) => HTMLAudioElement
+  createAudio: (src: string, tag?: string) => HTMLAudioElement
   /** Aborta las solicitudes de síntesis TTS en vuelo (ej. voiceStop IPC). */
   onAbortInFlight?: () => void
 }
@@ -93,8 +93,8 @@ export class AudioPlaybackQueue {
    * El llamador reproduce el elemento y resuelve su propia promesa vía
    * onSettled (invocado tanto al terminar naturalmente como al abortar).
    */
-  enqueueActive(src: string, volume: number, onSettled: () => void): HTMLAudioElement {
-    const el = this.deps.createAudio(src)
+  enqueueActive(src: string, volume: number, onSettled: () => void, tag?: string): HTMLAudioElement {
+    const el = this.deps.createAudio(src, tag)
     el.volume = Math.min(1, Math.max(0.1, volume))
     let settled = false
     const finish = () => {
