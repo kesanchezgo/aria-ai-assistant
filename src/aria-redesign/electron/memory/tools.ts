@@ -245,11 +245,15 @@ export class MemoryTools {
     const insert = this.db.transaction(() => {
       if (input.supersedesId && activeOperator !== 'owner') {
         const target = this.db.prepare(
-          'SELECT subject_type, is_immutable FROM episodic_memory WHERE id = ?',
-        ).get(input.supersedesId) as { subject_type: string; is_immutable: number } | undefined
+          'SELECT subject_type, is_immutable, operator_id FROM episodic_memory WHERE id = ?',
+        ).get(input.supersedesId) as { subject_type: string; is_immutable: number; operator_id: string } | undefined
         if (!target) throw new Error(`supersedes_id target not found: ${String(input.supersedesId)}`)
         if (target.is_immutable === 1 || target.subject_type === 'CREATOR') {
           throw new Error(`immutable creator memory cannot be superseded by operator ${activeOperator}`)
+        }
+        // aislamiento entre operadores: bob no puede supersedear memorias de alice
+        if (target.subject_type === 'OPERATOR' && target.operator_id !== activeOperator) {
+          throw new Error(`operator ${activeOperator} cannot supersede memory belonging to ${target.operator_id}`)
         }
       }
       this.db
