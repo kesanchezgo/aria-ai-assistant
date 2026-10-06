@@ -30,7 +30,7 @@
   "dependencies": {
     "@huggingface/transformers": "^3.7.5",
     "@tailwindcss/vite": "^4.2.2",
-    "better-sqlite3": "^12.4.1",
+    "better-sqlite3": "^13.0.3",
     "gpt-tokenizer": "^2.9.0",
     "lucide-react": "^1.8.0",
     "motion": "^12.38.0",
