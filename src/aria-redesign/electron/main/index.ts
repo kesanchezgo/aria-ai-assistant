@@ -6,6 +6,12 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve , sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, safeStorage, screen, session } from 'electron'
+
+// Sandbox de pruebas: userData aislado cuando el runner de aceptación lo
+// pide (nunca en producción: solo el driver define KIVA_USER_DATA_DIR).
+if (process.env.KIVA_USER_DATA_DIR) {
+  app.setPath('userData', process.env.KIVA_USER_DATA_DIR)
+}
 import { normalizeTranscript } from '../../src/lib/transcriptNormalizer'
 import { registerMemoryIpc } from '../memory/ipc'
 import { getMemoryService } from '../memory/service'

@@ -23,13 +23,13 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readFileSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
 
 const CDP_PORT = 9333
 const CDP_BASE = `http://127.0.0.1:${CDP_PORT}`
 const HERE = resolve(fileURLToPath(new URL('.', import.meta.url)))
 const APP_DIR = resolve(HERE, '..') // src/aria-redesign
-const DB_PATH = join(homedir(), '.aria', 'data', 'aria.db')
+const DB_PATH = join(tmpdir(), `kiva-acceptance-${Date.now()}.db`) // SANDBOX: nunca la DB real
 const ELECTRON_LOG = resolve(APP_DIR, '.acceptance-electron.log')
 
 const results = []
@@ -223,7 +223,7 @@ async function launchApp() {
   const logFd = openSync(ELECTRON_LOG, 'a')
   const child = spawn(electronBin, ['.', `--remote-debugging-port=${CDP_PORT}`], {
     cwd: APP_DIR,
-    env: { ...process.env, KIVA_ACCEPTANCE: '1' },
+    env: { ...process.env, KIVA_ACCEPTANCE: '1', ARIA_DB_PATH: DB_PATH, KIVA_USER_DATA_DIR: join(tmpdir(), `kiva-acceptance-profile-${Date.now()}`) },
     stdio: ['ignore', logFd, logFd],
     detached: false,
     windowsHide: true,
@@ -992,6 +992,11 @@ const main = async () => {
       results.push({ scenario: 'Z. Sin procesos huérfanos', ok: false, detail: 'CDP seguía respondiendo tras cerrar electron' })
       console.log('FAIL  Z. Sin procesos huérfanos — CDP seguía respondiendo tras cerrar electron')
     }
+    try {
+      rmSync(DB_PATH, { force: true })
+      rmSync(`${DB_PATH}-wal`, { force: true })
+      rmSync(`${DB_PATH}-shm`, { force: true })
+    } catch { /* best-effort */ }
   }
   const pass = results.filter((r) => r.ok).length
   console.log(`\n=== ${pass}/${results.length} escenarios PASS ===`)

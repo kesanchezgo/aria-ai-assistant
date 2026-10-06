@@ -673,6 +673,12 @@ export class MemoryService {
   }
 
   upsertInterlocutor(raw: unknown): Interlocutor {
+    // Solo una sesión de OWNER autorizada puede crear/modificar relaciones y
+    // niveles de confianza del grafo: sin este gate, un operador secundario
+    // se concede trust familiar a sí mismo y escala su acceso (reproducido).
+    if (this.tenant.active_operator !== 'owner') {
+      throw new Error(`operator ${this.tenant.active_operator} cannot modify the interlocutor trust graph`)
+    }
     const saved = this.social.upsert(raw)
     // La policy deriva de relacion+confianza, no de lo que mande el caller.
     const policy = policyFor(saved.relationType, saved.trustScore)

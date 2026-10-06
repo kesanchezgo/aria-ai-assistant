@@ -100,7 +100,22 @@ test('aislamiento estricto: bob no recupera ni muta memorias de alice', async ()
   assert.equal(stored?.privacy_tier, 'CONFIDENTIAL_VAULT', 'la escritura de un operador secundario nunca hereda PUBLIC_LEGACY')
 
   // ── supersede semántico: la misma decisión reformada supera a la anterior ──
+  // ── auto-elevación por grafo de interlocutores: bloqueada ──
+  service.setTenantContext(tenant('bob'))
+  assert.throws(
+    () => service.upsertInterlocutor({ name: 'bob', relationType: 'family', trustScore: 0.95 }),
+    /cannot modify the interlocutor trust graph/,
+    'bob NO puede concederse trust familiar a sí mismo',
+  )
+  service.setTenantContext(tenant('alice'))
+  assert.throws(
+    () => service.upsertInterlocutor({ name: 'bob', relationType: 'family', trustScore: 0.95 }),
+    /cannot modify the interlocutor trust graph/,
+    'alice (operadora secundaria) tampoco puede modificar el grafo',
+  )
+
   // ── mutación/borrado/supersede cruzado entre operadores: SIEMPRE lanza ──
+  service.setTenantContext(tenant('bob')) // volver a bob tras las pruebas de elevación
   assert.throws(
     () => service.invalidateEpisodic(aliceEpisodeId),
     /cannot mutate memory belonging to/,
