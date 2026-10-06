@@ -216,8 +216,11 @@ export class HybridRetriever {
     }
     const tiers = familyTrusted ? ['PUBLIC_LEGACY', 'FAMILY_ONLY'] : ['PUBLIC_LEGACY']
     const placeholders = tiers.map(() => '?').join(', ')
+    // Aislamiento estricto: los tiers de legado aplican ÚNICAMENTE a registros
+    // del Creador. Sin el filtro de subject_type, un operador secundario
+    // recuperaría memorias PUBLIC_LEGACY de OTROS operadores (fuga bob<-alice).
     return {
-      sql: `(em.privacy_tier IN (${placeholders}) OR (em.subject_type = 'OPERATOR' AND em.operator_id = ?))`,
+      sql: `((em.subject_type = 'CREATOR' AND em.privacy_tier IN (${placeholders})) OR (em.subject_type = 'OPERATOR' AND em.operator_id = ?))`,
       params: [...tiers, activeOperator],
     }
   }
@@ -236,8 +239,12 @@ export class HybridRetriever {
       ).all(interlocutorName) as Array<{ relation_type: string; trust_score: number }>
       familyTrusted = rows.length === 1 && rows[0].relation_type === 'family' && rows[0].trust_score >= 0.8
     }
-    const tierAllowed = row.privacy_tier === 'PUBLIC_LEGACY' || (familyTrusted && row.privacy_tier === 'FAMILY_ONLY')
-    return tierAllowed || (row.subject_type === 'OPERATOR' && row.operator_id === activeOperator)
+    // Aislamiento estricto: los tiers de legado solo alcanzan al Creador;
+    // las memorias de otro operador nunca son visibles aunque sean PUBLIC.
+    const isCreatorTierAllowed = row.subject_type === 'CREATOR' && (
+      row.privacy_tier === 'PUBLIC_LEGACY' || (familyTrusted && row.privacy_tier === 'FAMILY_ONLY')
+    )
+    return isCreatorTierAllowed || (row.subject_type === 'OPERATOR' && row.operator_id === activeOperator)
   }
 
   constructor(

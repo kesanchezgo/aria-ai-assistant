@@ -232,7 +232,11 @@ export class MemoryTools {
     const operatorId = subjectType === 'CREATOR'
       ? 'owner'
       : (activeOperator === 'owner' ? (input.operatorId ?? 'owner') : activeOperator)
-    const privacyTier = input.privacyTier ?? 'PUBLIC_LEGACY'
+    // Un operador secundario nunca hereda PUBLIC_LEGACY (sería visible para
+    // cualquier otro operador): su memoria nace CONFIDENTIAL_VAULT.
+    const privacyTier = activeOperator === 'owner'
+      ? (input.privacyTier ?? 'PUBLIC_LEGACY')
+      : 'CONFIDENTIAL_VAULT'
     const isImmutable = activeOperator === 'owner' && input.isImmutable === true ? 1 : 0
     const id = randomUUID()
     const embeddingText = input.rationale ? `${input.summary}\n${input.rationale}` : input.summary
