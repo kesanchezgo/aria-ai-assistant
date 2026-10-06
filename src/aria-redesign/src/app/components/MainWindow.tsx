@@ -42,7 +42,6 @@ import {
   loadRuntimeConfig,
   probeRuntimeChat,
   saveRuntimeConfig,
-  clearTaskContext,
   synthesizeVoiceReply,
   transcribeWaveBytes,
   transcribeWaveBytesWithBridge,
@@ -66,11 +65,8 @@ import {
 } from '../../lib/promptPolicy'
 import {
   bindConversationIdToMode,
-  clearStoredModeConversations,
   ensureModeConversation,
-  rememberConversationTenant,
   conversationVisibleToOperator,
-  setStoredModeConversation,
 } from '../../lib/modeConversations'
 import { composeMurmurs, recordMurmur } from '../../lib/proactive'
 import { StreamingSTT } from '../../lib/streamingSTT'
@@ -79,6 +75,7 @@ import { useProactiveLog } from '../../lib/proactive'
 import { LiveAssist } from './LiveAssist'
 import { normalizeTranscript } from '../../lib/transcriptNormalizer'
 import { useAudioCapture, decodeBlobToWaveBytes } from '../hooks/useAudioCapture'
+import { useWorkspaceSessions } from '../hooks/useWorkspaceSessions'
 import { sendWithOpenAiProviderStreaming } from '../../lib/chatProvider'
 import { consolidateTurn } from '../../lib/memoryBridge'
 import ModePresetManagerModal from './ModePresetManagerModal'
@@ -1142,6 +1139,21 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   )
   const sessionIdRef = useRef(initialBackendSession?.sessionId || '')
   const conversationIdRef = useRef(initialBackendSession?.conversationId || '')
+
+  // Sesiones de trabajo (paquete 2): sincronización, apertura y nueva sesión
+  const { syncSessionState, handleOpenConversation, handleNewSession } = useWorkspaceSessions({
+    apiClientRef,
+    sessionIdRef,
+    conversationIdRef,
+    setConversationId,
+    setBackendSessionId,
+    setMessages,
+    setApiConnection,
+    setApiStatusText,
+    operatorLabel,
+    activeMode: activeMode as never,
+    resolveDynamicIdentifier,
+  })
   const turnProcessingQueueRef = useRef(Promise.resolve())
   const presetPushTimersRef = useRef<number[]>([])
 
@@ -1678,13 +1690,6 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       ),
     )
   }, [setMessages])
-
-  const syncSessionState = useCallback((sessionId: string, currentConversationId: string) => {
-    sessionIdRef.current = sessionId
-    conversationIdRef.current = currentConversationId
-    setBackendSessionId(sessionId)
-    setConversationId(currentConversationId)
-  }, [])
 
   const initializeBackend = useCallback(async (forceRefresh = false) => {
     // Con OpenAiCompatible el puente 8010 es irrelevante: no bloquear el
@@ -2302,32 +2307,6 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   }
 
 
-  const handleOpenConversation = async (nextConversationId: string) => {
-    const client = apiClientRef.current
-    const sessionId = sessionIdRef.current
-    if (!client || !sessionId || !nextConversationId.trim()) {
-      return
-    }
-
-    try {
-      await client.switchConversation(sessionId, nextConversationId, true)
-      rememberConversationTenant(nextConversationId, operatorLabel)
-      setStoredModeConversation(
-        sessionId,
-        activeMode as import('../../lib/promptPolicy').PromptMode,
-        nextConversationId,
-        operatorLabel,
-      )
-      conversationIdRef.current = nextConversationId
-      setConversationId(nextConversationId)
-      setMessages([])
-      setApiConnection('online')
-      setApiStatusText(formatBackendStatus(sessionId, nextConversationId))
-    } catch (error) {
-      setApiStatusText(`No se pudo abrir la sesión: ${error instanceof Error ? error.message : String(error)}`)
-    }
-  }
-
   // Fallo REAL del enlace: apiConnection offline enciende la banda de alerta de
   // la consola (la misma señal que ya consume el HUD). Sin inyección demo.
   const prevConnectionRef = useRef(apiConnection)
@@ -2362,50 +2341,6 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         toast('No se pudo restablecer el enlace', { tone: 'warn' })
       })
   }
-
-  const handleNewSession = async () => {
-    toast('Nueva línea de tiempo', { tone: 'ok' })
-    const client = apiClientRef.current
-    const sessionId = sessionIdRef.current
-    if (!client || !sessionId) {
-      setMessages([])
-      return
-    }
-
-    try {
-      const created = await client.startNewConversation(sessionId, true)
-      const nextConversationId = resolveDynamicIdentifier(created, [
-        'conversation_id',
-        'conversationId',
-        'id',
-      ])
-
-      clearStoredModeConversations(sessionId, operatorLabel)
-      if (nextConversationId) {
-        rememberConversationTenant(nextConversationId, operatorLabel)
-        setStoredModeConversation(
-          sessionId,
-          activeMode as import('../../lib/promptPolicy').PromptMode,
-          nextConversationId,
-          operatorLabel,
-        )
-        conversationIdRef.current = nextConversationId
-        setConversationId(nextConversationId)
-      } else {
-        conversationIdRef.current = ''
-        setConversationId('')
-      }
-
-      setMessages([])
-      await clearTaskContext({ operatorId: operatorLabel })
-      setApiStatusText(nextConversationId
-        ? formatBackendStatus(sessionId, nextConversationId)
-        : 'Nueva sesión local lista · L1 limpiado')
-    } catch (error) {
-      setApiStatusText(`No se pudo crear la sesión: ${error instanceof Error ? error.message : String(error)}`)
-    }
-  }
-
 
   // Hoisted arriba de stopListening para que el toggle de escucha tambien
   // detenga la reproduccion de voz en curso.
