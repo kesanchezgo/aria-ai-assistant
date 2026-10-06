@@ -17,7 +17,9 @@ const electronVersion = require(path.join(ariaRedesignDir, 'node_modules', 'elec
 
 function loadsUnderElectron() {
   try {
-    execFileSync(electronPackage, ['-e', "require('better-sqlite3')"], {
+    // abrir y cerrar una base en memoria: un mero require puede pasar aunque
+    // el binding nativo no coincida con el ABI de Electron (falso positivo)
+    execFileSync(electronPackage, ['-e', "const db = require('better-sqlite3')(':memory:'); db.close();"], {
       cwd: ariaRedesignDir,
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       stdio: 'ignore',
