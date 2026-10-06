@@ -25,11 +25,17 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync, rmSync } from 'node:fs'
 
-const CDP_PORT = 9333
+const CDP_PORT = 9333 + Math.floor(Math.random() * 500) // exclusivo por corrida
 const CDP_BASE = `http://127.0.0.1:${CDP_PORT}`
 const HERE = resolve(fileURLToPath(new URL('.', import.meta.url)))
 const APP_DIR = resolve(HERE, '..') // src/aria-redesign
-const DB_PATH = join(tmpdir(), `kiva-acceptance-${Date.now()}.db`) // SANDBOX: nunca la DB real
+const RUN_DIR = join(tmpdir(), `kiva-acceptance-${Date.now()}`)
+const DB_PATH = join(RUN_DIR, 'aria.db') // SANDBOX: nunca la DB real
+const PROFILE_DIR = join(RUN_DIR, 'profile')
+// copia del appsettings real: la app lee y escribe config en el sandbox,
+// nunca en el archivo compartido del repositorio (protege la migración de
+// claves y los cambios de modelo/operador)
+const SETTINGS_COPY = join(RUN_DIR, 'appsettings.json')
 const ELECTRON_LOG = resolve(APP_DIR, '.acceptance-electron.log')
 
 const results = []
@@ -223,7 +229,13 @@ async function launchApp() {
   const logFd = openSync(ELECTRON_LOG, 'a')
   const child = spawn(electronBin, ['.', `--remote-debugging-port=${CDP_PORT}`], {
     cwd: APP_DIR,
-    env: { ...process.env, KIVA_ACCEPTANCE: '1', ARIA_DB_PATH: DB_PATH, KIVA_USER_DATA_DIR: join(tmpdir(), `kiva-acceptance-profile-${Date.now()}`) },
+    env: {
+      ...process.env,
+      KIVA_ACCEPTANCE: '1',
+      ARIA_DB_PATH: DB_PATH,
+      KIVA_USER_DATA_DIR: PROFILE_DIR,
+      ARIA_SETTINGS_PATH: SETTINGS_COPY,
+    },
     stdio: ['ignore', logFd, logFd],
     detached: false,
     windowsHide: true,
@@ -901,10 +913,22 @@ async function ensureKokoroFresh() {
 const main = async () => {
   let originalModel = null
   console.log(`[acceptance] DB auditoría: ${DB_PATH}`)
+  {
+    const { mkdirSync, copyFileSync } = await import('node:fs')
+    mkdirSync(RUN_DIR, { recursive: true })
+    const repoSettings = resolve(APP_DIR, '..', 'AIAssistant.ClientApp', 'appsettings.json')
+    copyFileSync(repoSettings, SETTINGS_COPY)
+    console.log(`[acceptance] settings sandbox: ${SETTINGS_COPY}`)
+  }
   console.log(`[acceptance] log de electron: ${ELECTRON_LOG}`)
   await ensureKokoroFresh()
   const awaker = process.platform === 'win32' ? await keepDisplayAwake() : null
   const child = await launchApp()
+  // identidad: el puerto se comprobó libre antes del spawn; si el hijo murió
+  // en el arranque, no hay ninguna instancia a la que conectarse
+  if (child.exitCode !== null) {
+    throw new Error(`electron murió durante el arranque (exit ${child.exitCode}) — ver ${ELECTRON_LOG}`)
+  }
   let cdp
   try {
     cdp = await connectCdp()
@@ -929,7 +953,7 @@ const main = async () => {
     // Copilot, más estable que space-bunny para corridas automatizadas). Se
     // restaura el modelo original al terminar (finally).
     const testModel = process.env.KIVA_ACCEPTANCE_MODEL || 'gpt-5.6-luna'
-    let originalModel = rt.model
+    originalModel = rt.model
     if (testModel && rt.model !== testModel) {
       await cdp.eval(`(async () => {
         await window.ariaDesktop.saveRuntimeConfig({ chat: { model: ${JSON.stringify(testModel)} } })
@@ -992,11 +1016,14 @@ const main = async () => {
       results.push({ scenario: 'Z. Sin procesos huérfanos', ok: false, detail: 'CDP seguía respondiendo tras cerrar electron' })
       console.log('FAIL  Z. Sin procesos huérfanos — CDP seguía respondiendo tras cerrar electron')
     }
-    try {
-      rmSync(DB_PATH, { force: true })
-      rmSync(`${DB_PATH}-wal`, { force: true })
-      rmSync(`${DB_PATH}-shm`, { force: true })
-    } catch { /* best-effort */ }
+    // esperar el cierre real del hijo antes del chequeo de huérfanos
+    if (child.exitCode === null) {
+      await new Promise((res) => {
+        child.once('exit', res)
+        setTimeout(res, 5_000).unref?.()
+      })
+    }
+    try { rmSync(RUN_DIR, { recursive: true, force: true }) } catch { /* best-effort */ }
   }
   const pass = results.filter((r) => r.ok).length
   console.log(`\n=== ${pass}/${results.length} escenarios PASS ===`)

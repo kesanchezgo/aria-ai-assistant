@@ -5,15 +5,16 @@
  */
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { homedir } from 'node:os'
 import { getMemoryService } from '../memory/service'
+import { resolveDbPath } from '../memory/db'
 
 let plannerInterval: ReturnType<typeof setInterval> | null = null
 const notifiedIds = new Set<string>()
 
 // Persistencia de IDs notificados: sin esto, un reinicio de la app re-dispara
 // recordatorios ya vistos. Se guarda junto a la DB de memoria (~/.aria/data).
-const NOTIFIED_FILE = join(homedir(), '.aria', 'data', 'planner-notified.json')
+// junto a la DB del tenant (respeta ARIA_DB_PATH: sandbox de aceptación)
+const NOTIFIED_FILE = join(dirname(resolveDbPath()), 'planner-notified.json')
 const loadNotified = (): void => {
   try {
     const raw = JSON.parse(readFileSync(NOTIFIED_FILE, 'utf-8')) as string[]

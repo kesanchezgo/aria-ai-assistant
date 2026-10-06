@@ -26,6 +26,63 @@ class FakeAudio {
   pause() {}
 }
 
+function makeFakeFactory(log) {
+  return (src: string, tag?: string) => {
+    const id = tag?.includes('Primera') || tag?.includes('fallida') ? 'clip-A' : 'clip-B'
+    return {
+      volume: 1,
+      src,
+      onended: null,
+      onerror: null,
+      play() {
+        // reproducción "real": dispara onended tras un tick
+        setTimeout(() => {
+          this.onended?.()
+          log.play.push(id)
+        }, 10)
+        return Promise.resolve()
+      },
+      pause() {},
+    } as unknown as HTMLAudioElement
+  }
+}
+
+test('síntesis fallida: la oración fallida se marca y el turno avanza a la siguiente', async () => {
+  const log: { play: string[] } = { play: [] }
+  const scheduler = new SentenceTTSScheduler(
+    async (text: string) => {
+      if (text.includes('fallida')) return { ok: false } // la 1 falla al sintetizarse
+      return { ok: true, audioBase64: Buffer.from(`audio:${text}`).toString('base64') }
+    },
+    1,
+    () => {},
+    { createAudio: makeFakeFactory(log) },
+  )
+  scheduler.feed('Primera oración fallida. Segunda oración que suena. ')
+  await new Promise((r) => setTimeout(r, 250))
+  scheduler.stop()
+  // la fallida no se reproduce; la segunda sí, exactamente una vez
+  assert.ok(!log.play.includes('clip-A'), `la fallida no debía sonar: ${JSON.stringify(log.play)}`)
+  assert.equal(log.play.filter((c) => c === 'clip-B').length, 1, 'la siguiente suena exactamente una vez')
+})
+
+test('abortPlayback con pendientes: los clips no sonados nunca se reproducen', async () => {
+  const log: { play: string[] } = { play: [] }
+  const scheduler = new SentenceTTSScheduler(
+    async (text: string) => ({ ok: true, audioBase64: Buffer.from(`audio:${text}`).toString('base64') }),
+    1,
+    () => {},
+    { createAudio: makeFakeFactory(log) },
+  )
+  scheduler.feed('Uno. Dos. Tres. ')
+  await new Promise((r) => setTimeout(r, 120)) // clip 1 sonando, 2 y 3 pendientes
+  const playedBefore = [...log.play]
+  scheduler.stop() // abort FIFO
+  await new Promise((r) => setTimeout(r, 100))
+  // los pendientes NO se reprodujeron tras el stop
+  assert.ok(log.play.length <= playedBefore.length, 'ningún pendiente sonó tras el stop')
+})
+
 test('FIFO estricto: la oración 2 lista antes no salta delante de la 1', async () => {
   const playOrder: string[] = []
   const synthGates: Array<() => void> = []
