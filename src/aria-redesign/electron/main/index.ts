@@ -2423,20 +2423,22 @@ app.whenReady().then(async () => {
         return { ok: false, error: 'Cambio a OWNER cancelado por el usuario.' }
       }
     }
-    currentOperator = nextOperator
-    const w = await withSettingsLock(async () => {
+    // Transición atómica: currentOperator cambia SOLO después de escribir
+    // exitosamente en appsettings. Si falla, no hay estado parcial.
+    const writeOk = await withSettingsLock(async () => {
       const writable = await loadSettingsForWrite()
-      if (!writable.settingsPath || !writable.raw) return null
+      if (!writable.settingsPath || !writable.raw) return false
       const next = { ...writable.raw, Memory: { ...((writable.raw.Memory as Record<string, unknown> | undefined) ?? {}), ActiveOperator: nextOperator } }
       const tmpPath = `${writable.settingsPath}.tmp`
       await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}\n`, 'utf-8')
       await rename(tmpPath, writable.settingsPath)
+      invalidateSettingsCache()
       return true
     })
-    if (w === null) {
-      return { ok: false, error: 'No se encontró appsettings.json.' }
+    if (!writeOk) {
+      return { ok: false, error: 'No se pudo escribir appsettings.json.' }
     }
-    invalidateSettingsCache()
+    currentOperator = nextOperator
     const service = await getMemoryService()
     service.setTenantContext({ active_operator: nextOperator })
     return { ok: true, operator: nextOperator }
@@ -2554,6 +2556,10 @@ app.whenReady().then(async () => {
     .then(async (service) => {
       const { settings } = await loadSettings()
       const runtime = buildRuntimeConfig(settings)
+      // sincronizar currentOperator con el valor persistido en appsettings
+      if (runtime.memory.active_operator) {
+        currentOperator = runtime.memory.active_operator
+      }
       service.setTenantContext(runtime.memory)
       service.status()
     })
