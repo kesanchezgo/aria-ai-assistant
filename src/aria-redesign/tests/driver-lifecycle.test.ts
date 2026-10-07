@@ -1,12 +1,12 @@
-// Regresiones del driver de aceptación (driverLifecycle.ts) — sin Electron
+// Regresiones del driver de aceptación (driver-lifecycle.mjs) — sin Electron
 // ni servicios reales. Cubre: isPortFree (puerto ocupado/libre), el race de
 // arranque (cdp-ready, spawn-error, exited-early, deadline) y la limpieza
-// de intervalos/timers al resolver.
+// de intervalos/timers al resolver (timers === null tras cualquier resultado).
 // Ejecutar: npx tsx tests/driver-lifecycle.test.ts (desde src/aria-redesign)
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import net from 'node:net'
-import { isPortFree, launchRace } from '../electron/main/driverLifecycle'
+import { isPortFree, launchRace } from '../scripts/driver-lifecycle.mjs'
 
 function bindPort(port: number): Promise<net.Server> {
   return new Promise((res, rej) => {
@@ -18,7 +18,6 @@ function bindPort(port: number): Promise<net.Server> {
 }
 
 test('isPortFree: true con puerto libre', async () => {
-  // buscar un puerto alto libre: intentar 5 puertos aleatorios
   let free = false
   let port = 0
   for (let i = 0; i < 5 && !free; i++) {
@@ -46,7 +45,10 @@ test('launchRace: cdp-ready cuando pollCdp devuelve true', async () => {
     deadlineMs: 30_000,
     pollIntervalMs: 50,
   })
-  assert.equal(r, 'cdp-ready')
+  assert.equal(r.outcome, 'cdp-ready')
+  assert.equal(r.timers.pollInterval, null, 'poll interval limpio')
+  assert.equal(r.timers.checkInterval, null, 'check interval limpio')
+  assert.equal(r.timers.deadlineTimer, null, 'deadline timer limpio')
 })
 
 test('launchRace: spawn-error cuando childSpawnError devuelve un error', async () => {
@@ -57,7 +59,10 @@ test('launchRace: spawn-error cuando childSpawnError devuelve un error', async (
     deadlineMs: 30_000,
     checkIntervalMs: 50,
   })
-  assert.equal(r, 'spawn-error')
+  assert.equal(r.outcome, 'spawn-error')
+  assert.equal(r.timers.pollInterval, null)
+  assert.equal(r.timers.checkInterval, null)
+  assert.equal(r.timers.deadlineTimer, null)
 })
 
 test('launchRace: exited-early cuando el hijo sale prematuramente', async () => {
@@ -68,7 +73,10 @@ test('launchRace: exited-early cuando el hijo sale prematuramente', async () => 
     deadlineMs: 30_000,
     checkIntervalMs: 50,
   })
-  assert.equal(r, 'exited-early')
+  assert.equal(r.outcome, 'exited-early')
+  assert.equal(r.timers.pollInterval, null)
+  assert.equal(r.timers.checkInterval, null)
+  assert.equal(r.timers.deadlineTimer, null)
 })
 
 test('launchRace: deadline cuando ninguna rama resuelve', async () => {
@@ -80,12 +88,16 @@ test('launchRace: deadline cuando ninguna rama resuelve', async () => {
     pollIntervalMs: 50,
     checkIntervalMs: 50,
   })
-  assert.equal(r, 'deadline')
+  assert.equal(r.outcome, 'deadline')
+  assert.equal(r.timers.pollInterval, null)
+  assert.equal(r.timers.checkInterval, null)
+  assert.equal(r.timers.deadlineTimer, null)
 })
 
-test('launchRace: limpia los intervalos al resolver (sin timers huérfanos)', async () => {
-  // usar un contador global de timers activos no es portable, pero podemos
-  // verificar que launchRace resuelve y no deja la promesa colgada
+test('launchRace: timers no husmeados — la limpieza verifica los tres identificadores', async () => {
+  // este test existe para detectar la regresión del review: "los timers
+  // quedan pendientes tras resolver". Si cualquiera de los tres identificadores
+  // no es null, hay un timer sin limpiar.
   const r = await launchRace({
     pollCdp: async () => false,
     childSpawnError: () => null,
@@ -94,5 +106,8 @@ test('launchRace: limpia los intervalos al resolver (sin timers huérfanos)', as
     pollIntervalMs: 50,
     checkIntervalMs: 50,
   })
-  assert.equal(r, 'deadline')
+  assert.equal(r.outcome, 'deadline')
+  assert.equal(r.timers.pollInterval, null, 'pollInterval sin limpiar')
+  assert.equal(r.timers.checkInterval, null, 'checkInterval sin limpiar')
+  assert.equal(r.timers.deadlineTimer, null, 'deadlineTimer sin limpiar')
 })
