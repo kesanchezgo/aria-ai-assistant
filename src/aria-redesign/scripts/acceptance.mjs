@@ -982,6 +982,9 @@ const main = async () => {
       try { appendFileSync(ELECTRON_LOG, `\n[acceptance] electron exit ${code}\n`) } catch { /* best-effort */ }
     })
 
+    if (childSpawnError) {
+      throw new Error(`Fallo de lanzamiento de Electron: ${childSpawnError}`)
+    }
     // conexion CDP + identidad
     cdp = await connectCdp()
     await cdp.waitFor('bridge ariaDesktop disponible', `!!window.ariaDesktop`, 30_000)
@@ -1070,8 +1073,20 @@ const main = async () => {
         setTimeout(res, 5_000).unref?.()
       })
     }
-    try { rmSync(RUN_DIR, { recursive: true, force: true }) } catch (cleanupErr) {
+    if (child && child.exitCode === null) {
+      // el hijo sigue vivo tras la espera: forzar terminación y reportar
+      try { child.kill('SIGKILL') } catch { /* ya muerto */ }
+      results.push({ scenario: 'Z. Cierre del proceso electron', ok: false, detail: 'el hijo no termino tras 5s (SIGKILL enviado)' })
+    }
+    let cleanupOk = true
+    try {
+      rmSync(RUN_DIR, { recursive: true, force: true })
+    } catch (cleanupErr) {
+      cleanupOk = false
       results.push({ scenario: 'Z. Limpieza del sandbox', ok: false, detail: String(cleanupErr) })
+    }
+    if (!cleanupOk) {
+      console.log('FAIL  Z. Limpieza del sandbox')
     }
   }
   const pass = results.filter((r) => r.ok).length
