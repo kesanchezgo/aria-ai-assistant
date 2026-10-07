@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import type { AudioRuntimeOptions } from '../../lib/runtimeBridge'
-import { evalBargeIn } from '../../../scripts/driver-lifecycle.mjs'
+import { evalBargeIn } from '../../lib/bargeIn'
 
 export interface ActiveCaptureRuntime {
   streams: MediaStream[]

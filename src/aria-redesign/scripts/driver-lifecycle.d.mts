@@ -16,4 +16,3 @@ export interface LaunchRaceDeps {
   checkIntervalMs?: number
 }
 export function launchRace(deps: LaunchRaceDeps): Promise<LaunchRaceResult>
-export function evalBargeIn(micRms: number, threshold: number, isKivaSpeaking: boolean, bargeInArmed: boolean): { fire: boolean; armed: boolean }

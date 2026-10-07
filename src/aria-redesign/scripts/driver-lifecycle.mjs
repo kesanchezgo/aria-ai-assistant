@@ -5,6 +5,15 @@
  */
 import net from 'node:net'
 
+/** Evalúa el flanco de barge-in: función pura, testeable sin DOM ni audio. */
+export function evalBargeIn(micRms, threshold, isKivaSpeaking, bargeInArmed) {
+  if (micRms >= threshold) {
+    const fire = bargeInArmed && isKivaSpeaking
+    return { fire, armed: false }
+  }
+  return { fire: false, armed: true }
+}
+
 /** Verifica si un puerto TCP está libre en el host indicado. */
 export function isPortFree(port, host = '127.0.0.1') {
   return new Promise((resolve) => {
