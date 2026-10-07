@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync, rmSync } from 'node:fs'
-import net from 'node:net'
+import { isPortFree, launchRace } from './driver-lifecycle.mjs'
 
 const CDP_PORT = 9333 + Math.floor(Math.random() * 500) // exclusivo por corrida
 const CDP_BASE = `http://127.0.0.1:${CDP_PORT}`
@@ -223,16 +223,6 @@ async function dumpState(cdp) {
 }
 
 /* ── lanzamiento y conexión ───────────────────────────────────────────────── */
-
-function isPortFree(port) {
-  return new Promise((resolve) => {
-    const socket = new net.Socket()
-    const done = (free) => { socket.destroy(); resolve(free) }
-    socket.once('connect', () => done(false))
-    socket.once('error', () => done(true))
-    socket.connect(port, '127.0.0.1')
-  })
-}
 
 async function launchApp() {
   // electron.exe directo: spawn de .cmd requiere shell en node moderno
@@ -938,7 +928,6 @@ const main = async () => {
   let childExited = false
   let childExitSignal = null
   let childSpawnError = null
-  let launchDeadline = null
 
   try {
     // TODO el ciclo de recursos dentro del try: cualquier fallo cae al finally
@@ -993,31 +982,17 @@ const main = async () => {
     const LAUNCH_DEADLINE_MS = 60_000
     let launchPollInterval = null
     let launchCheckInterval = null
-    const launchOutcome = await Promise.race([
-      new Promise((res) => {
-        launchPollInterval = setInterval(async () => {
-          try {
-            const targets = await (await fetch(`${CDP_BASE}/json/list`, { signal: AbortSignal.timeout(1_000) })).json()
-            if (targets.some((t) => t.type === 'page' && /KIVA/i.test(t.title || ''))) {
-              clearInterval(launchPollInterval)
-              res('cdp-ready')
-            }
-          } catch { /* aún no */ }
-        }, 1_000)
-      }),
-      new Promise((res) => {
-        launchCheckInterval = setInterval(() => {
-          if (childSpawnError) { clearInterval(launchCheckInterval); res('spawn-error') }
-          else if (childExited) { clearInterval(launchCheckInterval); res('exited-early') }
-        }, 300)
-      }),
-      new Promise((res) => {
-        launchDeadline = setTimeout(() => res('deadline'), LAUNCH_DEADLINE_MS)
-      }),
-    ])
-    clearTimeout(launchDeadline)
-    clearInterval(launchPollInterval)
-    clearInterval(launchCheckInterval)
+    const { outcome: launchOutcome, timers: launchTimers } = await launchRace({
+      pollCdp: async () => {
+        const targets = await (await fetch(`${CDP_BASE}/json/list`, { signal: AbortSignal.timeout(1_000) })).json()
+        return targets.some((t) => t.type === 'page' && /KIVA/i.test(t.title || ''))
+      },
+      childSpawnError: () => childSpawnError,
+      childExited: () => childExited,
+      deadlineMs: 60_000,
+      pollIntervalMs: 1_000,
+      checkIntervalMs: 300,
+    })
     if (launchOutcome === 'spawn-error') {
       throw new Error(`Fallo de lanzamiento de Electron: ${childSpawnError}`)
     }
