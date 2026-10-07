@@ -978,15 +978,41 @@ const main = async () => {
       childSpawnError = err
       console.error(`[acceptance] electron spawn error: ${err}`)
     })
-    child.on('exit', (code) => {
+    child.on('exit', (code, signal) => {
       childExited = true
-      try { appendFileSync(ELECTRON_LOG, `\n[acceptance] electron exit ${code}\n`) } catch { /* best-effort */ }
+      childExitSignal = signal
+      try { appendFileSync(ELECTRON_LOG, `\n[acceptance] electron exit ${code} signal ${signal}\n`) } catch { /* best-effort */ }
     })
 
-    if (childSpawnError) {
+    // Esperar el PRIMER evento significativo: error de spawn, salida
+    // prematura, o que el CDP responda (indicando que Electron arrancó).
+    // Esto reemplaza el chequeo puntual que podía pasar antes del evento.
+    const launchOutcome = await Promise.race([
+      new Promise((res) => {
+        const poll = setInterval(async () => {
+          try {
+            const targets = await (await fetch(`${CDP_BASE}/json/list`, { signal: AbortSignal.timeout(1_000) })).json()
+            if (targets.some((t) => t.type === 'page' && /KIVA/i.test(t.title || ''))) {
+              clearInterval(poll)
+              res('cdp-ready')
+            }
+          } catch { /* aún no */ }
+        }, 1_000)
+      }),
+      new Promise((res) => {
+        const check = setInterval(() => {
+          if (childSpawnError) { clearInterval(check); res('spawn-error') }
+          else if (childExited) { clearInterval(check); res('exited-early') }
+        }, 300)
+      }),
+    ])
+    if (launchOutcome === 'spawn-error') {
       throw new Error(`Fallo de lanzamiento de Electron: ${childSpawnError}`)
     }
-    // conexion CDP + identidad
+    if (launchOutcome === 'exited-early') {
+      throw new Error('Electron salió prematuramente durante el arranque')
+    }
+    // ── conexión CDP + identidad ──
     cdp = await connectCdp()
     await cdp.waitFor('bridge ariaDesktop disponible', `!!window.ariaDesktop`, 30_000)
     const ident = JSON.parse(await cdp.eval(`(async () => {
@@ -1065,27 +1091,31 @@ const main = async () => {
         break
       }
     }
+    results.push({ scenario: 'Z. Sin procesos huerfanos', ok: !orphaned, detail: orphaned ? 'CDP seguia respondiendo tras cerrar electron' : '' })
     if (orphaned) {
-      results.push({ scenario: 'Z. Sin procesos huerfanos', ok: false, detail: 'CDP seguia respondiendo tras cerrar electron' })
+      console.log('FAIL  Z. Sin procesos huerfanos — CDP seguia respondiendo tras cerrar electron')
     }
-    if (child && child.exitCode === null) {
-      await new Promise((res) => {
-        child.once('exit', res)
-        setTimeout(res, 5_000).unref?.()
+    if (child && child.exitCode === null && !childExited) {
+      // distinguir exit real de timeout: si vence el plazo, reportar
+      const exitedNormally = await new Promise((res) => {
+        child.once('exit', () => res(true))
+        setTimeout(() => res(false), 5_000)
       })
-    }
-    if (child && child.exitCode === null) {
-      // el hijo sigue vivo tras la espera: forzar terminación y reportar
-      try { child.kill('SIGKILL') } catch { /* ya muerto */ }
-      results.push({ scenario: 'Z. Cierre del proceso electron', ok: false, detail: 'el hijo no termino tras 5s (SIGKILL enviado)' })
+      if (!exitedNormally) {
+        try { child.kill('SIGKILL') } catch { /* ya muerto */ }
+        results.push({ scenario: 'Z. Cierre del proceso electron', ok: false, detail: 'el hijo no termino tras 5s (SIGKILL enviado)' })
+        console.log('FAIL  Z. Cierre del proceso electron — SIGKILL enviado')
+      }
     }
     let cleanupOk = true
+    let cleanupDetail = ''
     try {
       rmSync(RUN_DIR, { recursive: true, force: true })
     } catch (cleanupErr) {
       cleanupOk = false
-      results.push({ scenario: 'Z. Limpieza del sandbox', ok: false, detail: String(cleanupErr) })
+      cleanupDetail = String(cleanupErr)
     }
+    results.push({ scenario: 'Z. Limpieza del sandbox', ok: cleanupOk, detail: cleanupDetail })
     if (!cleanupOk) {
       console.log('FAIL  Z. Limpieza del sandbox')
     }

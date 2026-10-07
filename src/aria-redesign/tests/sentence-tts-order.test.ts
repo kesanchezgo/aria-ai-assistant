@@ -67,20 +67,48 @@ test('síntesis fallida: la oración fallida se marca y el turno avanza a la sig
 })
 
 test('abortPlayback con pendientes: los clips no sonados nunca se reproducen', async () => {
-  const log: { play: string[] } = { play: [] }
+  const playLog: string[] = []
+  const pauseLog: string[] = []
+  // Gate sobre la REPRODUCCIÓN: la primera oración se reproduce pero NUNCA
+  // dispara onended (audio en reproducción indefinida) — así las oraciones
+  // 2 y 3 quedan pendientes al hacer stop.
+  const factory = (src: string, tag?: string) => {
+    const id = tag?.includes('Uno') ? 'Uno' : tag?.includes('Dos') ? 'Dos' : 'Tres'
+    return {
+      volume: 1,
+      src,
+      onended: null as (() => void) | null,
+      onerror: null as (() => void) | null,
+      started: false,
+      paused: false,
+      play() {
+        this.started = true
+        playLog.push(id)
+        // NO disparar onended: simular audio en reproducción indefinida
+        return Promise.resolve()
+      },
+      pause() {
+        this.paused = true
+        pauseLog.push(id)
+      },
+    } as unknown as HTMLAudioElement
+  }
+
   const scheduler = new SentenceTTSScheduler(
     async (text: string) => ({ ok: true, audioBase64: Buffer.from(`audio:${text}`).toString('base64') }),
     1,
     () => {},
-    { createAudio: makeFakeFactory(log) },
+    { createAudio: factory },
   )
+
   scheduler.feed('Uno. Dos. Tres. ')
-  await new Promise((r) => setTimeout(r, 120)) // clip 1 sonando, 2 y 3 pendientes
-  const playedBefore = [...log.play]
-  scheduler.stop() // abort FIFO
+  await new Promise((r) => setTimeout(r, 300))
+  assert.ok(playLog.includes('Uno'), 'el clip Uno debe estar sonando antes del stop')
+
+  scheduler.stop()
   await new Promise((r) => setTimeout(r, 100))
-  // los pendientes NO se reprodujeron tras el stop
-  assert.ok(log.play.length <= playedBefore.length, 'ningún pendiente sonó tras el stop')
+  assert.deepEqual(playLog, ['Uno'], `solo Uno debe sonar: ${JSON.stringify(playLog)}`)
+  assert.ok(pauseLog.includes('Uno'), 'el clip activo debe recibir pause()')
 })
 
 test('FIFO estricto: la oración 2 lista antes no salta delante de la 1', async () => {
