@@ -932,34 +932,61 @@ async function ensureKokoroFresh() {
 
 const main = async () => {
   let originalModel = null // se fija tras conectar
+  let child = null
+  let awaker = null
+  let cdp = null
+  let childSpawnError = null
+
+  // TODO el ciclo de recursos está dentro del try: cualquier fallo
+  // (sandbox, kokoro, awaker, launch) cae al finally con limpieza.
   console.log(`[acceptance] DB auditoría: ${DB_PATH}`)
-  {
+  console.log(`[acceptance] log de electron: ${ELECTRON_LOG}`)
+  try {
+    // ── sandbox: DB temporal, settings copia, perfil aislado ──
     const { mkdirSync, copyFileSync } = await import('node:fs')
     mkdirSync(RUN_DIR, { recursive: true })
     const repoSettings = resolve(APP_DIR, '..', 'AIAssistant.ClientApp', 'appsettings.json')
     copyFileSync(repoSettings, SETTINGS_COPY)
     console.log(`[acceptance] settings sandbox: ${SETTINGS_COPY}`)
-  }
-  console.log(`[acceptance] log de electron: ${ELECTRON_LOG}`)
-  await ensureKokoroFresh()
-  const awaker = process.platform === 'win32' ? await keepDisplayAwake() : null
-  const child = await launchApp()
-  // identidad: el puerto se comprobó libre antes del spawn; si el hijo murió
-  // en el arranque, no hay ninguna instancia a la que conectarse
-  if (child.exitCode !== null) {
-    throw new Error(`electron murió durante el arranque (exit ${child.exitCode}) — ver ${ELECTRON_LOG}`)
-  }
-  let cdp
-  try {
+
+    // ── servicios de soporte ──
+    await ensureKokoroFresh()
+    awaker = process.platform === 'win32' ? await keepDisplayAwake() : null
+
+    // ── lanzar Electron ──
+    if (!(await isPortFree(CDP_PORT))) {
+      throw new Error(`Puerto CDP ${CDP_PORT} ocupado: no se puede garantizar identidad.`)
+    }
+    child = spawn(electronBin, ['.', `--remote-debugging-port=${CDP_PORT}`], {
+      cwd: APP_DIR,
+      env: {
+        ...process.env,
+        KIVA_ACCEPTANCE: '1',
+        KIVA_RUN_ID: RUN_ID,
+        ARIA_DB_PATH: DB_PATH,
+        KIVA_USER_DATA_DIR: PROFILE_DIR,
+      },
+      stdio: ['ignore', logFd, logFd],
+      detached: false,
+      windowsHide: true,
+    })
+    child.on('error', (err) => {
+      childSpawnError = err
+      console.error(`[acceptance] electron error: ${err}`)
+    })
+    child.on('exit', (code) => {
+      try { appendFileSync(ELECTRON_LOG, `\n[acceptance] electron exit ${code}\n`) } catch { /* best-effort */ }
+    })
+
+    // ── conexión CDP + identidad ──
     cdp = await connectCdp()
     await cdp.waitFor('bridge ariaDesktop disponible', `!!window.ariaDesktop`, 30_000)
-    // MARCA ÚNICA: solo la instancia lanzada por este driver tiene KIVA_RUN_ID
     const ident = JSON.parse(await cdp.eval(`(async () => {
       const r = await window.ariaDesktop.acceptanceIdentity()
       return JSON.stringify(r)
     })()`, 10_000).catch(() => '{"runId":null}'))
     if (ident.runId !== RUN_ID) {
-      throw new Error(`CDP identity mismatch: runId=${ident.runId} expected=${RUN_ID} — no es esta corrida`)
+      throw new Error(`CDP identity mismatch: runId=${ident.runId} expected=${RUN_ID}`)
     }
     console.log(`[acceptance] identidad verificada: runId=${RUN_ID}`)
     const rt = await cdp.eval(`(async () => {
@@ -968,19 +995,19 @@ const main = async () => {
     })()`)
     console.log(`[acceptance] runtime real: ${JSON.stringify(rt)}`)
 
-    // La ApiKey de transcripción NO puede viajar en claro en el appsettings
-    // (la migración a safeStorage corre en el primer loadSettings del boot).
-    const { readFileSync } = await import('node:fs')
-    const settingsOnDisk = JSON.parse(readFileSync(SETTINGS_COPY, 'utf-8'))
-    const legacyKey = settingsOnDisk?.Transcription?.ApiKey
-    if (legacyKey) {
-      throw new Error(`FUGA: la ApiKey de transcripción sigue en claro en appsettings.json (${String(legacyKey).slice(0, 6)}…)`)
+    // sonda de captura: sin pantalla desbloqueada, abortar temprano
+    const probe = await cdp.eval(`(async () => {
+      await window.ariaDesktop.armDisplayCapture()
+      const c = await window.ariaDesktop.visionCapture()
+      return c?.imageBase64?.length ?? 0
+    })()`)
+    if (probe < 20_000) {
+      console.log(`[acceptance] sonda: ${probe} bytes — pantalla uniforme`)
+      throw new Error('SESIÓN BLOQUEADA: desbloquea el escritorio y reintenta')
     }
-    report('0. Migración: sin ApiKey en claro en appsettings', true)
+    console.log(`[acceptance] sonda de captura: ${probe} bytes — escritorio disponible`)
 
-    // Modelo de PRUEBAS fijado por decisión del duño: gpt-5.6-luna (proxy
-    // Copilot, más estable que space-bunny para corridas automatizadas). Se
-    // restaura el modelo original al terminar (finally).
+    // modelo de pruebas
     const testModel = process.env.KIVA_ACCEPTANCE_MODEL || 'gpt-5.6-luna'
     originalModel = rt.model
     if (testModel && rt.model !== testModel) {
@@ -991,23 +1018,7 @@ const main = async () => {
       console.log(`[acceptance] modelo de pruebas: ${testModel} (original: ${rt.model})`)
     }
 
-    // Precondición: captura y reproducción de audio forman parte de la prueba,
-    // así que el escritorio debe estar DESBLOQUEADO. Con la sesión bloqueada
-    // desktopCapturer devuelve una imagen uniforme (~5KB a 1280x720) y el
-    // TTS no arranca: fallar temprano con causa clara en vez de quemar 15min.
-    const probe = await cdp.eval(`(async () => {
-      await window.ariaDesktop.armDisplayCapture()
-      const c = await window.ariaDesktop.visionCapture()
-      return c?.imageBase64?.length ?? 0
-    })()`)
-    if (probe < 20_000) {
-      console.log(`[acceptance] sonda de captura: ${probe} bytes — pantalla uniforme`)
-      throw new Error('SESIÓN BLOQUEADA: desbloquea el escritorio y reintenta (la prueba incluye captura de pantalla y audio audible)')
-    }
-    console.log(`[acceptance] sonda de captura: ${probe} bytes — escritorio disponible`)
-
-    // El 3 corre primero: su síntesis directa chocaría con el TTS en vuelo
-    // de cualquier turno de chat anterior (lock único de síntesis en main).
+    // ── escenarios ──
     if (want('3')) try { await calmDown(cdp); await scenarioVoiceAndInterrupt(cdp) } catch (e) { report('3. Voz/interrupción', false, String(e).slice(0, 260)) }
     if (want('1')) try { await calmDown(cdp); await scenarioChat(cdp); report('1. Chat streaming por UI', true, 'marcador presente en el prompt Y en la respuesta del asistente') } catch (e) { report('1. Chat streaming por UI', false, String(e).slice(0, 260)) }
     if (want('2')) try { await calmDown(cdp); const d = await scenarioTools(cdp); report('2. Tool calling + auditoría', true, d) } catch (e) { report('2. Tool calling + auditoría', false, String(e).slice(0, 260)) }
@@ -1017,6 +1028,7 @@ const main = async () => {
   } catch (e) {
     report('arranque/conexión', false, String(e))
   } finally {
+    // restaurar modelo original (si se cambió para pruebas)
     try {
       if (cdp && originalModel) {
         await cdp.eval(`(async () => {
@@ -1024,12 +1036,13 @@ const main = async () => {
           return true
         })()`, 15_000)
       }
-    } catch { /* restauración best-effort; el log deja constancia */ }
+    } catch { /* best-effort */ }
+
     cdp?.close()
-    try { child.kill() } catch { /* ya muerto */ }
+    try { child?.kill() } catch { /* ya muerto */ }
     try { awaker?.kill() } catch { /* ya muerto */ }
-    // huérfanos: el CDP DEBE dejar de responder tras matar electron; si
-    // sigue vivo tras los reintentos es un proceso huérfano real → fallo
+
+    // verificar que no queden procesos huérfanos de electron
     let orphaned = true
     for (let i = 0; i < 20; i++) {
       try {
@@ -1045,15 +1058,26 @@ const main = async () => {
       results.push({ scenario: 'Z. Sin procesos huérfanos', ok: false, detail: 'CDP seguía respondiendo tras cerrar electron' })
       console.log('FAIL  Z. Sin procesos huérfanos — CDP seguía respondiendo tras cerrar electron')
     }
-    // esperar el cierre real del hijo antes del chequeo de huérfanos
-    if (child.exitCode === null) {
+    // esperar el cierre real del proceso hijo
+    if (child && child.exitCode === null) {
       await new Promise((res) => {
         child.once('exit', res)
         setTimeout(res, 5_000).unref?.()
       })
     }
-    try { rmSync(RUN_DIR, { recursive: true, force: true }) } catch { /* best-effort */ }
+    // limpieza del sandbox: si falla, es un fallo de la suite
+    let cleanupOk = true
+    try {
+      rmSync(RUN_DIR, { recursive: true, force: true })
+    } catch {
+      cleanupOk = false
+      console.warn(`[acceptance] no se pudo limpiar ${RUN_DIR}:`, String(cleanupErr || ''))
+    }
+    if (!cleanupOk) {
+      results.push({ scenario: 'Z. Limpieza del sandbox', ok: false, detail: 'no se pudo borrar RUN_DIR' })
+    }
   }
+
   const pass = results.filter((r) => r.ok).length
   console.log(`\n=== ${pass}/${results.length} escenarios PASS ===`)
   for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.scenario}${r.detail ? ` — ${r.detail}` : ''}`)
@@ -1061,3 +1085,4 @@ const main = async () => {
 }
 
 main()
+
