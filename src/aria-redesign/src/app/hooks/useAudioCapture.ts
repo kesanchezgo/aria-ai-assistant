@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import type { AudioRuntimeOptions } from '../../lib/runtimeBridge'
+import { evalBargeIn } from '../../../scripts/driver-lifecycle.mjs'
 
 export interface ActiveCaptureRuntime {
   streams: MediaStream[]
@@ -434,13 +435,12 @@ export function useAudioCapture(params: UseAudioCaptureParams) {
           micEnergy += micLevelBuffer[i] * micLevelBuffer[i]
         }
         const micRms = Math.sqrt(micEnergy / micLevelBuffer.length)
-        if (micRms >= thresholdAmplitude) {
-          if (bargeInArmed && paramsRef.current.isKivaSpeaking?.() === true) {
-            bargeInArmed = false
-            paramsRef.current.onVoiceBargeIn?.()
-          }
+        const barge = evalBargeIn(micRms, thresholdAmplitude, paramsRef.current.isKivaSpeaking?.() === true, bargeInArmed)
+        if (barge.fire) {
+          bargeInArmed = false
+          paramsRef.current.onVoiceBargeIn?.()
         } else {
-          bargeInArmed = true
+          bargeInArmed = barge.armed
         }
       }
 
