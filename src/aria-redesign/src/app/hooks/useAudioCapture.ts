@@ -425,19 +425,8 @@ export function useAudioCapture(params: UseAudioCaptureParams) {
         }
       }
 
-      if (rms >= thresholdAmplitude) {
-        if (!runtime.speaking) {
-          beginTurnCapture()
-        }
-
-        runtime.lastSpeechAt = now
-        return
-      }
-
-      bargeInArmed = true
-
-      // ── BARGE-IN: independiente del VAD mixto. Usa SOLO el analyser del mic. ──
-      // El rearme depende del silencio del mic, no de la mezcla SYS+MIC.
+      // ── BARGE-IN: antes del VAD mixto, usa SOLO el analyser del mic. ──
+      // Rearme por silencio del mic; el VAD mixto NO rearma.
       if (runtime.micAnalyser && micLevelBuffer) {
         runtime.micAnalyser.getFloatTimeDomainData(micLevelBuffer)
         let micEnergy = 0
@@ -453,6 +442,15 @@ export function useAudioCapture(params: UseAudioCaptureParams) {
         } else {
           bargeInArmed = true
         }
+      }
+
+      if (rms >= thresholdAmplitude) {
+        if (!runtime.speaking) {
+          beginTurnCapture()
+        }
+
+        runtime.lastSpeechAt = now
+        return
       }
 
       if (!runtime.speaking || !runtime.recorder) {
