@@ -17,7 +17,10 @@ export function evalBargeIn(
 ): BargeInState {
   if (micRms >= threshold) {
     const fire = bargeInArmed && isKivaSpeaking
-    return { fire, armed: false }
+    // el desarme ocurre SOLO cuando el barge-in dispara; si el usuario habla
+    // pero KIVA no está en TTS, el estado armado se conserva para que el
+    // barge-in pueda disparar cuando KIVA empiece a reproducir
+    return { fire, armed: fire ? false : bargeInArmed }
   }
   return { fire: false, armed: true }
 }

@@ -41,6 +41,14 @@ test('voz sostenida: una sola interrupción (armed=false tras disparar)', () => 
   assert.equal(second.fire, false)
 })
 
+test('usuario habla antes de TTS: el estado armado se conserva', () => {
+  const speaking = evalBargeIn(0.08, T, false, true)
+  assert.equal(speaking.fire, false, 'sin KIVA hablando no hay interrupción')
+  assert.equal(speaking.armed, true, 'el armed se conserva (no se desarma prematuramente)')
+  const during = evalBargeIn(0.08, T, true, speaking.armed)
+  assert.equal(during.fire, true, 'el barge-in dispara cuando KIVA empieza el TTS')
+})
+
 test('rearme: silencio de mic rearma para la siguiente interrupción', () => {
   let state = evalBargeIn(0.08, T, true, true) // primera interrupción
   assert.equal(state.fire, true)
