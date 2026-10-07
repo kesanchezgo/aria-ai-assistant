@@ -993,7 +993,6 @@ const main = async () => {
     const LAUNCH_DEADLINE_MS = 60_000
     let launchPollInterval = null
     let launchCheckInterval = null
-    const launchDeadline = setTimeout(() => res('deadline'), LAUNCH_DEADLINE_MS)
     const launchOutcome = await Promise.race([
       new Promise((res) => {
         launchPollInterval = setInterval(async () => {
@@ -1012,7 +1011,9 @@ const main = async () => {
           else if (childExited) { clearInterval(launchCheckInterval); res('exited-early') }
         }, 300)
       }),
-      new Promise((res) => setTimeout(() => res('deadline'), LAUNCH_DEADLINE_MS)),
+      new Promise((res) => {
+        launchDeadline = setTimeout(() => res('deadline'), LAUNCH_DEADLINE_MS)
+      }),
     ])
     clearTimeout(launchDeadline)
     clearInterval(launchPollInterval)
