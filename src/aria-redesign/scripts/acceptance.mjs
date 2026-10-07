@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync, rmSync } from 'node:fs'
+import net from 'node:net'
 
 const CDP_PORT = 9333 + Math.floor(Math.random() * 500) // exclusivo por corrida
 const CDP_BASE = `http://127.0.0.1:${CDP_PORT}`
@@ -32,6 +33,7 @@ const APP_DIR = resolve(HERE, '..') // src/aria-redesign
 const RUN_DIR = join(tmpdir(), `kiva-acceptance-${Date.now()}`)
 const DB_PATH = join(RUN_DIR, 'aria.db') // SANDBOX: nunca la DB real
 const PROFILE_DIR = join(RUN_DIR, 'profile')
+const RUN_ID = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 // copia del appsettings real: la app lee y escribe config en el sandbox,
 // nunca en el archivo compartido del repositorio (protege la migración de
 // claves y los cambios de modelo/operador)
@@ -237,11 +239,15 @@ async function launchApp() {
   const electronBin = resolve(APP_DIR, 'node_modules', 'electron', 'dist', 'electron.exe')
   const { openSync, appendFileSync } = await import('node:fs')
   const logFd = openSync(ELECTRON_LOG, 'a')
+  if (!(await isPortFree(CDP_PORT))) {
+    throw new Error(`Puerto ${CDP_PORT} ocupado: no se puede garantizar identidad de la conexión.`)
+  }
   const child = spawn(electronBin, ['.', `--remote-debugging-port=${CDP_PORT}`], {
     cwd: APP_DIR,
     env: {
       ...process.env,
       KIVA_ACCEPTANCE: '1',
+      KIVA_RUN_ID: RUN_ID,
       ARIA_DB_PATH: DB_PATH,
       KIVA_USER_DATA_DIR: PROFILE_DIR,
       ARIA_SETTINGS_PATH: SETTINGS_COPY,
@@ -249,6 +255,10 @@ async function launchApp() {
     stdio: ['ignore', logFd, logFd],
     detached: false,
     windowsHide: true,
+  })
+  child.on('error', (err) => {
+    try { appendFileSync(ELECTRON_LOG, `[acceptance] spawn error: ${err}
+`) } catch { /* best-effort */ }
   })
   child.on('exit', (code) => {
     try { appendFileSync(ELECTRON_LOG, `\n[acceptance] electron exit ${code}\n`) } catch { /* log best-effort */ }
@@ -943,6 +953,15 @@ const main = async () => {
   try {
     cdp = await connectCdp()
     await cdp.waitFor('bridge ariaDesktop disponible', `!!window.ariaDesktop`, 30_000)
+    // MARCA ÚNICA: solo la instancia lanzada por este driver tiene KIVA_RUN_ID
+    const ident = JSON.parse(await cdp.eval(`(async () => {
+      const r = await window.ariaDesktop.acceptanceIdentity()
+      return JSON.stringify(r)
+    })()`, 10_000).catch(() => '{"runId":null}'))
+    if (ident.runId !== RUN_ID) {
+      throw new Error(`CDP identity mismatch: runId=${ident.runId} expected=${RUN_ID} — no es esta corrida`)
+    }
+    console.log(`[acceptance] identidad verificada: runId=${RUN_ID}`)
     const rt = await cdp.eval(`(async () => {
       const c = await window.ariaDesktop.getRuntimeConfig()
       return { provider: c.chat?.provider, model: c.chat?.model, endpoint: c.chat?.endpoint, operator: c.memory?.active_operator }
@@ -952,7 +971,7 @@ const main = async () => {
     // La ApiKey de transcripción NO puede viajar en claro en el appsettings
     // (la migración a safeStorage corre en el primer loadSettings del boot).
     const { readFileSync } = await import('node:fs')
-    const settingsOnDisk = JSON.parse(readFileSync(resolve(APP_DIR, '..', 'AIAssistant.ClientApp', 'appsettings.json'), 'utf-8'))
+    const settingsOnDisk = JSON.parse(readFileSync(SETTINGS_COPY, 'utf-8'))
     const legacyKey = settingsOnDisk?.Transcription?.ApiKey
     if (legacyKey) {
       throw new Error(`FUGA: la ApiKey de transcripción sigue en claro en appsettings.json (${String(legacyKey).slice(0, 6)}…)`)
