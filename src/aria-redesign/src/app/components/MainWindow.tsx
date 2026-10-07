@@ -41,7 +41,6 @@ import {
   DEFAULT_VOICE_RUNTIME_OPTIONS,
   loadRuntimeConfig,
   probeRuntimeChat,
-  saveRuntimeConfig,
   synthesizeVoiceReply,
   transcribeWaveBytes,
   transcribeWaveBytesWithBridge,
@@ -2218,7 +2217,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       `Interlocutor · ${nextOperator === 'owner' ? 'OWNER' : nextOperator === 'mateo' ? 'FAMILY · MATEO' : 'STRANGER'}`,
       { accent: nextOperator === 'owner' ? '#38bdf8' : nextOperator === 'mateo' ? '#10b981' : '#f59e0b' },
     )
-    void saveRuntimeConfig({ memory: { activeOperator: nextOperator } }).then((result) => {
+    void window.ariaDesktop?.setOperator?.(nextOperator).then((result) => {
       if (!result.ok) {
         setApiStatusText(`Operador solo local: ${result.error ?? 'no se pudo guardar'}`)
       }

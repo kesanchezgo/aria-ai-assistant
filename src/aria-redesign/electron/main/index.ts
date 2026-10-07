@@ -300,6 +300,8 @@ const CHAT_SECRET_FILE = 'chat-api-key.bin'
 
 const activeApiStreamRequests = new Map<string, AbortController>()
 let mainWindowRef: BrowserWindow | null = null
+// Identidad de la sesión: establecida por main, no por el renderer.
+let currentOperator = 'owner'
 
 // Gate de remitente para los canales sensibles: solo la ventana de consola
 // puede invocarlos. Un renderer comprometido en otra ventana (overlay) no
@@ -2396,6 +2398,49 @@ app.whenReady().then(async () => {
     dbPath: process.env.ARIA_DB_PATH ?? null,
     acceptance: process.env.KIVA_ACCEPTANCE === '1',
   }))
+  // Cambio de operador controlado por main: renderer lo solicita, main
+  // autentica (diálogo nativo para owner) y actualiza sesión + servicio.
+  ipcMain.handle('aria:set-operator', async (event, operator: string) => {
+    if (!assertMainSender(event)) {
+      return { ok: false, error: 'Canal no autorizado para esta ventana.' }
+    }
+    const nextOperator = typeof operator === 'string' ? operator.trim() : ''
+    if (!nextOperator || nextOperator === currentOperator) {
+      return { ok: true, operator: nextOperator || currentOperator }
+    }
+    if (nextOperator === 'owner') {
+      const { response } = await dialog.showMessageBox({
+        type: 'question',
+        buttons: ['Soy el dueño', 'Cancelar'],
+        defaultId: 1,
+        cancelId: 1,
+        title: 'KIVA — Cambio a OWNER',
+        message: '¿Confirmas que eres el dueño de KIVA?',
+        detail: 'El acceso OWNER concede acceso completo a la memoria y las herramientas del agente.',
+        noLink: true,
+      })
+      if (response !== 0) {
+        return { ok: false, error: 'Cambio a OWNER cancelado por el usuario.' }
+      }
+    }
+    currentOperator = nextOperator
+    const w = await withSettingsLock(async () => {
+      const writable = await loadSettingsForWrite()
+      if (!writable.settingsPath || !writable.raw) return null
+      const next = { ...writable.raw, Memory: { ...((writable.raw.Memory as Record<string, unknown> | undefined) ?? {}), ActiveOperator: nextOperator } }
+      const tmpPath = `${writable.settingsPath}.tmp`
+      await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}\n`, 'utf-8')
+      await rename(tmpPath, writable.settingsPath)
+      return true
+    })
+    if (w === null) {
+      return { ok: false, error: 'No se encontró appsettings.json.' }
+    }
+    invalidateSettingsCache()
+    const service = await getMemoryService()
+    service.setTenantContext({ active_operator: nextOperator })
+    return { ok: true, operator: nextOperator }
+  })
   ipcMain.handle('aria:arm-display-capture', async (event) => {
     if (!assertMainSender(event)) {
       return { ok: false, error: 'Canal no autorizado para esta ventana.' }
@@ -2640,6 +2685,11 @@ app.whenReady().then(async () => {
             const t = safePayload.transcription as { whisperExecutablePath?: unknown; whisperModelPath?: unknown }
             delete t.whisperExecutablePath
             delete t.whisperModelPath
+          }
+          // El renderer NO puede cambiar el operador activo: la identidad la
+          // controla main via aria:set-operator (con autenticación para owner).
+          if (safePayload.memory && typeof safePayload.memory === 'object') {
+            delete (safePayload.memory as { activeOperator?: unknown }).activeOperator
           }
           const current = writable.raw || {}
           // La key de transcripción nunca toca el appsettings: se guarda cifrada

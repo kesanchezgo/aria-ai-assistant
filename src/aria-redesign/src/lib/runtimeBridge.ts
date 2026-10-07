@@ -326,6 +326,7 @@ interface AriaDesktopBridge {
   voiceProbe?: () => Promise<VoiceProbeResult>
   selectWhisperFile?: (kind: 'executable' | 'model') => Promise<{ ok: boolean; path?: string; error?: string }>
   voiceStop?: () => Promise<{ ok: boolean; cancelled: boolean }>
+  setOperator?: (operator: string) => Promise<{ ok: boolean; operator?: string; error?: string }>
   voiceSynthesize?: (payload: {
     text?: string
     engine?: string
