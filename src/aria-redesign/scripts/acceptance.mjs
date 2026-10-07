@@ -938,6 +938,7 @@ const main = async () => {
   let childExited = false
   let childExitSignal = null
   let childSpawnError = null
+  let launchDeadline = null
 
   try {
     // TODO el ciclo de recursos dentro del try: cualquier fallo cae al finally
@@ -990,9 +991,9 @@ const main = async () => {
     // vivo pero nunca publica una página KIVA, ninguna rama del race
     // resolvería sin este timeout.
     const LAUNCH_DEADLINE_MS = 60_000
-    const launchStart = Date.now()
     let launchPollInterval = null
     let launchCheckInterval = null
+    const launchDeadline = setTimeout(() => res('deadline'), LAUNCH_DEADLINE_MS)
     const launchOutcome = await Promise.race([
       new Promise((res) => {
         launchPollInterval = setInterval(async () => {
@@ -1013,6 +1014,7 @@ const main = async () => {
       }),
       new Promise((res) => setTimeout(() => res('deadline'), LAUNCH_DEADLINE_MS)),
     ])
+    clearTimeout(launchDeadline)
     clearInterval(launchPollInterval)
     clearInterval(launchCheckInterval)
     if (launchOutcome === 'spawn-error') {
@@ -1115,6 +1117,11 @@ const main = async () => {
       })
       if (!exitedNormally) {
         try { child.kill('SIGKILL') } catch { /* ya muerto */ }
+        // esperar la terminación forzada antes de borrar los archivos
+        await new Promise((res) => {
+          child.once('exit', res)
+          setTimeout(res, 5_000).unref?.()
+        })
         results.push({ scenario: 'Z. Cierre del proceso electron', ok: false, detail: 'el hijo no termino tras 5s (SIGKILL enviado)' })
         console.log('FAIL  Z. Cierre del proceso electron — SIGKILL enviado')
       } else {
