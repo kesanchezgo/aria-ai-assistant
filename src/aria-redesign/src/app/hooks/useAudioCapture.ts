@@ -12,6 +12,8 @@ export interface ActiveCaptureRuntime {
   streams: MediaStream[]
   audioContext: AudioContext
   analyser: AnalyserNode
+  /** Analyser conectado SOLO al mic: usado para barge-in (no confunde con SYS). */
+  micAnalyser: AnalyserNode | null
   destination: MediaStreamAudioDestinationNode
   monitorTimer: number | null
   recorder: MediaRecorder | null
@@ -311,10 +313,24 @@ export function useAudioCapture(params: UseAudioCaptureParams) {
       gain.connect(destination)
     }
 
+    // analyser dedicado al MIC (barge-in): evita que el audio del sistema
+    // dispare la interrupción. Solo se conecta al stream del mic.
+    let micAnalyser: AnalyserNode | null = null
+    // los streams están en orden [SYS?, MIC?]; el último siempre es MIC
+    if (micOn && streams.length > 0) {
+      const micStream = streams[streams.length - 1]
+      micAnalyser = audioContext.createAnalyser()
+      micAnalyser.fftSize = 2048
+      micAnalyser.smoothingTimeConstant = 0.72
+      const micSource = audioContext.createMediaStreamSource(micStream)
+      micSource.connect(micAnalyser)
+    }
+
     const runtime: ActiveCaptureRuntime = {
       streams,
       audioContext,
       analyser,
+      micAnalyser,
       destination,
       monitorTimer: null,
       recorder: null,
@@ -332,6 +348,7 @@ export function useAudioCapture(params: UseAudioCaptureParams) {
     const maxTurnDurationMs = audioRuntime.maxTurnSeconds * 1000
     const mimeType = chooseRecorderMimeType()
     const levelBuffer = new Float32Array(analyser.fftSize)
+    const micLevelBuffer = micAnalyser ? new Float32Array(micAnalyser.fftSize) : null
     // barge-in por flanco: armado en silencio, disparo al cruzar el umbral
     let bargeInArmed = true
 
@@ -413,7 +430,18 @@ export function useAudioCapture(params: UseAudioCaptureParams) {
         // umbral mientras Kiva habla → cortar TTS ya, sin esperar al state
         // barge-in SOLO con mic: el analizador mezcla MIC+SYS y sin este
         // filtro KIVA se interrumpe por su propio loopback
-        if (paramsRef.current.micOn && paramsRef.current.isKivaSpeaking?.() === true) {
+        // barge-in usa el analyser dedicado del MIC cuando está disponible:
+        // la mezcla MIC+SYS puede confundir el audio de Kiva con voz del usuario
+        let micVoiceDetected = false
+        if (runtime.micAnalyser && micLevelBuffer) {
+          runtime.micAnalyser.getFloatTimeDomainData(micLevelBuffer)
+          let micEnergy = 0
+          for (let i = 0; i < micLevelBuffer.length; i += 1) {
+            micEnergy += micLevelBuffer[i] * micLevelBuffer[i]
+          }
+          micVoiceDetected = Math.sqrt(micEnergy / micLevelBuffer.length) >= thresholdAmplitude
+        }
+        if (paramsRef.current.micOn && micVoiceDetected && paramsRef.current.isKivaSpeaking?.() === true) {
           if (bargeInArmed) {
             bargeInArmed = false
             paramsRef.current.onVoiceBargeIn?.()
