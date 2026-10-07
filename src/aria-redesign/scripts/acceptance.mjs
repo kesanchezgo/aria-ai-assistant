@@ -936,6 +936,7 @@ const main = async () => {
   let awaker = null
   let cdp = null
   let childExited = false
+  let childExitSignal = null
   let childSpawnError = null
 
   try {
@@ -985,29 +986,40 @@ const main = async () => {
     })
 
     // Esperar el PRIMER evento significativo: error de spawn, salida
-    // prematura, o que el CDP responda (indicando que Electron arrancó).
-    // Esto reemplaza el chequeo puntual que podía pasar antes del evento.
+    // prematura, o que el CDP responda. Deadline de 60s: si Electron está
+    // vivo pero nunca publica una página KIVA, ninguna rama del race
+    // resolvería sin este timeout.
+    const LAUNCH_DEADLINE_MS = 60_000
+    const launchStart = Date.now()
+    let launchPollInterval = null
+    let launchCheckInterval = null
     const launchOutcome = await Promise.race([
       new Promise((res) => {
-        const poll = setInterval(async () => {
+        launchPollInterval = setInterval(async () => {
           try {
             const targets = await (await fetch(`${CDP_BASE}/json/list`, { signal: AbortSignal.timeout(1_000) })).json()
             if (targets.some((t) => t.type === 'page' && /KIVA/i.test(t.title || ''))) {
-              clearInterval(poll)
+              clearInterval(launchPollInterval)
               res('cdp-ready')
             }
           } catch { /* aún no */ }
         }, 1_000)
       }),
       new Promise((res) => {
-        const check = setInterval(() => {
-          if (childSpawnError) { clearInterval(check); res('spawn-error') }
-          else if (childExited) { clearInterval(check); res('exited-early') }
+        launchCheckInterval = setInterval(() => {
+          if (childSpawnError) { clearInterval(launchCheckInterval); res('spawn-error') }
+          else if (childExited) { clearInterval(launchCheckInterval); res('exited-early') }
         }, 300)
       }),
+      new Promise((res) => setTimeout(() => res('deadline'), LAUNCH_DEADLINE_MS)),
     ])
+    clearInterval(launchPollInterval)
+    clearInterval(launchCheckInterval)
     if (launchOutcome === 'spawn-error') {
       throw new Error(`Fallo de lanzamiento de Electron: ${childSpawnError}`)
+    }
+    if (launchOutcome === 'deadline') {
+      throw new Error('Electron no publicó una página KIVA en 60s (deadline de arranque)')
     }
     if (launchOutcome === 'exited-early') {
       throw new Error('Electron salió prematuramente durante el arranque')
@@ -1105,7 +1117,11 @@ const main = async () => {
         try { child.kill('SIGKILL') } catch { /* ya muerto */ }
         results.push({ scenario: 'Z. Cierre del proceso electron', ok: false, detail: 'el hijo no termino tras 5s (SIGKILL enviado)' })
         console.log('FAIL  Z. Cierre del proceso electron — SIGKILL enviado')
+      } else {
+        results.push({ scenario: 'Z. Cierre del proceso electron', ok: true })
       }
+    } else {
+      results.push({ scenario: 'Z. Cierre del proceso electron', ok: true, detail: 'no aplicable (proceso ya terminado)' })
     }
     let cleanupOk = true
     let cleanupDetail = ''
