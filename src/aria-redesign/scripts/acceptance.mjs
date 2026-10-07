@@ -936,6 +936,7 @@ const main = async () => {
   let awaker = null
   let cdp = null
   let childExited = false
+  let childSpawnError = null
 
   try {
     // TODO el ciclo de recursos dentro del try: cualquier fallo cae al finally
