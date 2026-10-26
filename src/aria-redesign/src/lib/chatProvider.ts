@@ -183,12 +183,17 @@ export const sendWithOpenAiProviderStreaming = async (
   let done = false
   let streamError: string | null = null
   let lastActivity_len = 0
+  const turnPhaseMarks: Array<{ phase: string; ms: number; round: number; tool?: string; at: string }> = []
 
   const unsubscribe = bridge.onChatStreamEvent((ev) => {
     if (ev.requestId !== requestId) return
     if (ev.type === 'chunk' && ev.chunk) {
       fullText += ev.chunk
       onDelta(ev.chunk)
+    } else if (ev.type === 'phase' && ev.phase) {
+      // trazas 2b: marcas de fase del turno (vendor_wait/stream/tool/discovery)
+      turnPhaseMarks.push(ev.phase)
+      console.debug(`[kiva:timing] ${ev.phase.phase} round=${ev.phase.round} ${ev.phase.ms}ms${ev.phase.tool ? ` tool=${ev.phase.tool}` : ''}`)
     } else if (ev.type === 'done') {
       done = true
       if (ev.error) streamError = ev.error
@@ -224,6 +229,7 @@ export const sendWithOpenAiProviderStreaming = async (
     }
     if (streamError) throw new Error(streamError)
     if (!done && !abortSignal?.aborted) throw new Error('Streaming timeout (120s).')
+    lastTurnTiming = turnPhaseMarks.slice()
   } catch (error) {
     bridge.chatStreamAbort?.(requestId)
     throw error
@@ -239,6 +245,19 @@ export const sendWithOpenAiProviderStreaming = async (
   void consolidateTurn(prompt, fullText)
   return fullText
 }
+
+/** Trazas 2b: marcas de fase del ÚLTIMO turno streaming completado
+ *  (vendor_wait / stream_round / tool_exec / discovery). Diagnóstico de
+ *  latencia sin abrir devtools: getLastTurnTiming() tras una respuesta. */
+export interface TurnPhaseMark {
+  phase: string
+  ms: number
+  round: number
+  tool?: string
+  at: string
+}
+let lastTurnTiming: TurnPhaseMark[] = []
+export const getLastTurnTiming = (): TurnPhaseMark[] => lastTurnTiming
 
 /** Guarda el estado vivo del modo (L1): ultima intencion + resumen breve. */
 const saveTaskState = async (mode: PromptMode, stored: StoredTurn[], prompt: string, reply: string) => {

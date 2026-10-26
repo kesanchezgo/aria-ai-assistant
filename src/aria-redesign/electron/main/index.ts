@@ -2858,6 +2858,14 @@ const auditToolEntry = async (entry: ToolAuditEntry): Promise<void> => {
             },
             pushDelta,
             auditTool: auditToolEntry,
+            // trazas 2b: fases del turno al renderer (mismo canal del stream)
+            // y al log de main para diagnóstico de latencia sin UI abierta
+            onPhase: (mark) => {
+              console.log(`[kiva:timing] ${JSON.stringify(mark)}`)
+              if (!event.sender.isDestroyed()) {
+                event.sender.send('aria:chat-stream-event', { requestId, type: 'phase', phase: mark })
+              }
+            },
           },
           timeoutMs: chat.timeoutSeconds * 1000,
           requestBody: body,

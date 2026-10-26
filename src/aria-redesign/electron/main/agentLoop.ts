@@ -25,6 +25,21 @@ export interface AgentLoopDeps {
   clearTimer: (id: ReturnType<typeof setTimeout>) => void
   pushDelta: (delta: string) => void
   auditTool: (entry: ToolAuditEntry) => Promise<void>
+  /** Marca de fase (trazas 2b): separa espera del proveedor, streaming,
+   *  ejecución de herramientas y discovery para diagnóstico de latencia. */
+  onPhase?: (mark: AgentPhaseMark) => void
+}
+
+/** Trazas de fase del turno (2b): {phase, ms} miden un tramo acotado. */
+export interface AgentPhaseMark {
+  /** vendor_wait: POST → primer delta (TTFC). stream_round: duración total
+   *  del stream de la ronda. tool_exec: una herramienta. discovery: llamada
+   *  sin stream de discovery de tool_calls. */
+  phase: 'vendor_wait' | 'stream_round' | 'tool_exec' | 'discovery'
+  ms: number
+  round: number
+  tool?: string
+  at: string
 }
 
 export interface AgentLoopParams {
@@ -79,7 +94,7 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
     loopBudgetMs,
   )
 
-  const runStreamRound = async (): Promise<{ toolCalls: StreamToolCall[]; assistantText: string }> => {
+  const runStreamRound = async (round: number): Promise<{ toolCalls: StreamToolCall[]; assistantText: string }> => {
     const streamBody = isChatCompletionsShape
       ? { ...requestBody, messages: conversationMessages, stream: true, tools: toolDefs }
       : { ...requestBody, stream: true }
@@ -88,6 +103,9 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
     // (el catch del handler lo reporta como error, no como done normal).
     const remainingBudget = Math.max(1_000, loopDeadline - Date.now())
     const timeoutId = deps.armTimer(Math.min(timeoutMs, remainingBudget))
+    // trazas 2b: vendor_wait = POST → primer delta; stream_round = total
+    const roundStartedAt = Date.now()
+    let firstDeltaSeen = false
     const response = await deps.postChat(streamBody, remainingBudget)
     deps.clearTimer(timeoutId)
     if (!response.ok) await deps.assertOk(response)
@@ -98,6 +116,10 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
     let roundText = ''
     await consumeSseStream(response.body, {
       onDelta: (delta) => {
+        if (!firstDeltaSeen) {
+          firstDeltaSeen = true
+          deps.onPhase?.({ phase: 'vendor_wait', ms: Date.now() - roundStartedAt, round, at: new Date().toISOString() })
+        }
         roundText += delta
         deps.pushDelta(delta)
       },
@@ -114,13 +136,19 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
       },
       controller,
     })
+    // Ronda solo de tool_calls (sin deltas de texto): TTFC no ocurrió, la
+    // espera del proveedor se mide hasta el cierre del stream igualmente.
+    if (!firstDeltaSeen) {
+      deps.onPhase?.({ phase: 'vendor_wait', ms: Date.now() - roundStartedAt, round, at: new Date().toISOString() })
+    }
+    deps.onPhase?.({ phase: 'stream_round', ms: Date.now() - roundStartedAt, round, at: new Date().toISOString() })
     const toolCalls: StreamToolCall[] = [...pendingCalls.values()]
       .filter((c) => c.name)
       .map((c) => ({ id: c.id || `call_${c.name}_${Math.random().toString(36).slice(2, 8)}`, function: { name: c.name, arguments: c.args || '{}' } }))
     return { toolCalls, assistantText: roundText }
   }
 
-  const executeToolCalls = async (toolCalls: StreamToolCall[], assistantMessage: unknown): Promise<void> => {
+  const executeToolCalls = async (toolCalls: StreamToolCall[], assistantMessage: unknown, round: number): Promise<void> => {
     if (!boundaryNoteSent) {
       // la barrera viaja como system junto a las herramientas, una sola vez
       conversationMessages.push({ role: 'system', content: TOOL_DATA_BOUNDARY_NOTE })
@@ -148,7 +176,14 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
         continue
       }
       try { args = JSON.parse(rawArgs) as Record<string, unknown> } catch { args = {} }
-      const entry = await executeAgentTool(tc.function.name, args, memorySearch, activeOperator, controller.signal)
+      // trazas 2b: duración por herramienta (incluye espera de memoria/IO)
+      const toolStartedAt = Date.now()
+      let entry: ToolAuditEntry
+      try {
+        entry = await executeAgentTool(tc.function.name, args, memorySearch, activeOperator, controller.signal)
+      } finally {
+        deps.onPhase?.({ phase: 'tool_exec', ms: Date.now() - toolStartedAt, round, tool: tc.function.name, at: new Date().toISOString() })
+      }
       await deps.auditTool(entry)
       // micro-evento táctico (Tier 1): visible en el stream del turno
       if (entry.microEvent) deps.pushDelta(entry.microEvent)
@@ -167,7 +202,7 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
       roundLimitHit = true
       break
     }
-    const { toolCalls, assistantText } = await runStreamRound()
+    const { toolCalls, assistantText } = await runStreamRound(round)
 
     if (toolCalls.length > 0) {
       const assistantMessage = {
@@ -175,7 +210,7 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
         content: assistantText || null,
         tool_calls: toolCalls.map((tc) => ({ id: tc.id, type: 'function', function: tc.function })),
       }
-      await executeToolCalls(toolCalls, assistantMessage)
+      await executeToolCalls(toolCalls, assistantMessage, round)
       if (round === MAX_TOOL_ROUNDS) {
         // el modelo pidió herramientas en la ÚLTIMA ronda: sin este aviso el
         // turno terminaría en silencio sin respuesta final
@@ -200,7 +235,13 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
     if (round === MAX_TOOL_ROUNDS) break
 
     const toolTimeoutId = deps.armTimer(Math.min(timeoutMs, Math.max(1_000, loopDeadline - Date.now())))
-    const toolResponse = await deps.postChat({ ...requestBody, messages: conversationMessages, tools: toolDefs }, Math.max(1_000, loopDeadline - Date.now()))
+    const discoveryStartedAt = Date.now()
+    let toolResponse: Response
+    try {
+      toolResponse = await deps.postChat({ ...requestBody, messages: conversationMessages, tools: toolDefs }, Math.max(1_000, loopDeadline - Date.now()))
+    } finally {
+      deps.onPhase?.({ phase: 'discovery', ms: Date.now() - discoveryStartedAt, round, at: new Date().toISOString() })
+    }
     deps.clearTimer(toolTimeoutId)
     if (!toolResponse.ok) await deps.assertOk(toolResponse)
     const toolData = await toolResponse.json() as Record<string, unknown>
@@ -212,7 +253,7 @@ export async function runAgentStreamLoop(params: AgentLoopParams): Promise<void>
         content: typeof choice?.message?.content === 'string' ? choice.message.content : null,
         tool_calls: discoveredCalls.map((tc) => ({ id: tc.id, type: 'function', function: tc.function })),
       }
-      await executeToolCalls(discoveredCalls, assistantMessage)
+      await executeToolCalls(discoveredCalls, assistantMessage, round)
       continue
     }
     const discovered = typeof choice?.message?.content === 'string' ? choice.message.content : ''

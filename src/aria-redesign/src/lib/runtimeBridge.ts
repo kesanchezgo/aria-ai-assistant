@@ -351,7 +351,7 @@ interface AriaDesktopBridge {
   onPlannerReminder?: (listener: (ev: { text: string; seed: string; dueIn: number }) => void) => () => void
   chatResponseStream?: (payload: { input: unknown[]; instructions?: string; requestId: string }) => Promise<{ ok: boolean }>
   chatStreamAbort?: (requestId: string) => Promise<void>
-    onChatStreamEvent?: (listener: (ev: { requestId: string; type: 'chunk' | 'done'; chunk?: string; error?: string }) => void) => () => void
+    onChatStreamEvent?: (listener: (ev: { requestId: string; type: 'chunk' | 'done' | 'phase'; chunk?: string; error?: string; phase?: { phase: string; ms: number; round: number; tool?: string; at: string } }) => void) => () => void
   onOpenProactiveRequest?: (listener: () => void) => () => void
   loadSessionBundle: (bundlePath?: string) => Promise<unknown | null>
   transcribeAudioWithBridge?: (

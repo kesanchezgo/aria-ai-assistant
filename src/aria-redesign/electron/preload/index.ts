@@ -1,5 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
+/** Espejo de AgentPhaseMark (electron/main/agentLoop.ts): trazas 2b de fase. */
+interface AgentPhaseMark {
+  phase: 'vendor_wait' | 'stream_round' | 'tool_exec' | 'discovery'
+  ms: number
+  round: number
+  tool?: string
+  at: string
+}
+
 interface ApiProxyStreamEvent {
   requestId: string
   type: 'chunk' | 'done' | 'error'
@@ -48,8 +57,8 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
   chatResponseStream: (payload: { input: unknown[]; instructions?: string; requestId: string }) =>
     ipcRenderer.invoke('aria:chat-response-stream', payload),
   chatStreamAbort: (requestId: string) => ipcRenderer.invoke('aria:chat-stream-abort', requestId),
-    onChatStreamEvent: (listener: (ev: { requestId: string; type: 'chunk' | 'done'; chunk?: string; error?: string }) => void) => {
-    const wrapped = (_event: unknown, ev: { requestId: string; type: 'chunk' | 'done'; chunk?: string; error?: string }) => listener(ev)
+    onChatStreamEvent: (listener: (ev: { requestId: string; type: 'chunk' | 'done' | 'phase'; chunk?: string; error?: string; phase?: AgentPhaseMark }) => void) => {
+    const wrapped = (_event: unknown, ev: { requestId: string; type: 'chunk' | 'done' | 'phase'; chunk?: string; error?: string; phase?: AgentPhaseMark }) => listener(ev)
     ipcRenderer.on('aria:chat-stream-event', wrapped)
     return () => { ipcRenderer.removeListener('aria:chat-stream-event', wrapped) }
   },
