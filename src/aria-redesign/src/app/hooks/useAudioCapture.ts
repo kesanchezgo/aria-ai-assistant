@@ -161,8 +161,9 @@ export interface UseAudioCaptureParams {
   onTurnCaptured: (turnBlob: Blob, signal: AbortSignal) => void
   /** ¿Está Kiva reproduciendo TTS en este instante? (barge-in) */
   isKivaSpeaking?: () => boolean
-  /** Barge-in instantáneo: hablar mientras Kiva habla la calla en <100ms. */
-  onVoiceBargeIn?: () => void
+  /** Barge-in instantáneo: hablar mientras Kiva habla la calla en <100ms.
+   *  Recibe performance.now() del flanco para medir la latencia real. */
+  onVoiceBargeIn?: (flankAt: number) => void
 }
 
 export function useAudioCapture(params: UseAudioCaptureParams) {
@@ -438,7 +439,7 @@ export function useAudioCapture(params: UseAudioCaptureParams) {
         const barge = evalBargeIn(micRms, thresholdAmplitude, paramsRef.current.isKivaSpeaking?.() === true, bargeInArmed)
         if (barge.fire) {
           bargeInArmed = false
-          paramsRef.current.onVoiceBargeIn?.()
+          paramsRef.current.onVoiceBargeIn?.(performance.now())
         } else {
           bargeInArmed = barge.armed
         }

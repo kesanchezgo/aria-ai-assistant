@@ -70,6 +70,7 @@ import {
 import { composeMurmurs, recordMurmur } from '../../lib/proactive'
 import { StreamingSTT } from '../../lib/streamingSTT'
 import { SentenceTTSScheduler } from '../../lib/sentenceTTS'
+import { buildBargeInLatencyReport } from '../../lib/bargeIn'
 import { useProactiveLog } from '../../lib/proactive'
 import { LiveAssist } from './LiveAssist'
 import { normalizeTranscript } from '../../lib/transcriptNormalizer'
@@ -1492,12 +1493,17 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     setApiStatusText,
     setAudioAmplitude,
     isKivaSpeaking: () => speakingMessageId !== null,
-    onVoiceBargeIn: () => {
+    onVoiceBargeIn: (flankAt: number) => {
       // Barge-in: cortar TTS (activo + pendientes + síntesis en vuelo) y
       // pasar el CognitiveCore a LISTENING al instante.
+      const stopStartedAt = performance.now()
       sentenceTTSRef.current?.stop()
       setSpeakingMessageId(null)
       setListening(true)
+      // Latencia real de barge-in: el claim <100ms queda medido (tick de
+      // 90ms de detección + ejecución del stop), no solo de diseño.
+      const report = buildBargeInLatencyReport(flankAt, performance.now(), performance.now() - stopStartedAt, 90)
+      console.info('[kiva:barge-in]', JSON.stringify(report))
     },
     onTurnCaptured: (turnBlob, signal) => {
   turnProcessingQueueRef.current = turnProcessingQueueRef.current
