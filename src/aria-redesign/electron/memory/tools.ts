@@ -114,6 +114,7 @@ export const LogEpisodicMemorySchema = z.object({
   summary: z.string().min(1),
   rationale: z.string().nullish(),
   supersedesId: z.string().nullish(),
+  semanticSupersede: z.boolean().optional(),
   subjectType: z.enum(['CREATOR', 'OPERATOR']).optional(),
   operatorId: z.string().min(1).max(120).optional(),
   privacyTier: z.enum(['PUBLIC_LEGACY', 'FAMILY_ONLY', 'CONFIDENTIAL_VAULT']).optional(),
@@ -242,6 +243,38 @@ export class MemoryTools {
     const embeddingText = input.rationale ? `${input.summary}\n${input.rationale}` : input.summary
     const embedding = await this.embedder.embed(embeddingText)
     let supersededTarget = false
+    // Supersede semántico opt-in: si semanticSupersede es true, busca el
+    // episodio activo de la misma categoría con mayor similitud coseno.
+    // El UPDATE ocurre dentro de la transacción (FK requiere que el nuevo exista).
+    let semanticSupersedeTargetId: string | null = null
+    if (input.semanticSupersede === true) {
+      const candidates = await this.retriever.search(embeddingText, {
+        limit: 3,
+        activeOperator,
+      })
+      for (const hit of candidates) {
+        if (hit.category !== input.category) continue
+        if (hit.status !== 'active') continue
+        if (hit.subject_type === 'OPERATOR' && hit.operator_id !== activeOperator) continue
+        if (hit.subject_type === 'CREATOR' && activeOperator !== 'owner') continue
+        // similitud coseno directa con el embedder (funciona con filas legadas sin embedding vectorial)
+        const priorVector = await this.embedder.embed(hit.summary)
+        let dot = 0
+        let normA = 0
+        let normB = 0
+        const len = Math.min(embedding.length, priorVector.length)
+        for (let i = 0; i < len; i += 1) {
+          dot += embedding[i] * priorVector[i]
+          normA += embedding[i] * embedding[i]
+          normB += priorVector[i] * priorVector[i]
+        }
+        const similarity = dot / (Math.sqrt(normA) * Math.sqrt(normB) || 1)
+        if (similarity > 0.85) {
+          semanticSupersedeTargetId = hit.id
+          break
+        }
+      }
+    }
     const insert = this.db.transaction(() => {
       if (input.supersedesId && activeOperator !== 'owner') {
         const target = this.db.prepare(
@@ -290,6 +323,11 @@ export class MemoryTools {
           throw new Error(`supersedes_id target not found or not active: ${String(input.supersedesId)}`)
         }
         supersededTarget = true
+      }
+      if (semanticSupersedeTargetId) {
+        this.db
+          .prepare("UPDATE episodic_memory SET status = 'superseded', invalidated_by = ? WHERE id = ? AND status = 'active'")
+          .run(id, semanticSupersedeTargetId)
       }
     })
     insert()

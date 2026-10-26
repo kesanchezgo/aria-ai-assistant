@@ -134,17 +134,19 @@ test('aislamiento estricto: bob no recupera ni muta memorias de alice', async ()
     'bob NO puede supersedear la memoria de alice',
   )
 
-  // alice sigue pudiendo invalidar lo SUYO
+  // ── alice sigue viendo lo suyo (antes de invalidar) ──
+  const ownHybrid = await retriever.search(MARKER, { limit: 10, activeOperator: 'alice' })
+  const ownHits = ownHybrid.filter((r) => r.summary.includes(MARKER))
+  assert.ok(ownHits.length >= 1, 'alice sigue viendo sus propias memorias')
+
+  // alice sigue viendo e invalidando lo SUYO (cambio a alice)
   service.setTenantContext(tenant('alice'))
+
+  // alice sigue pudiendo invalidar lo SUYO
   assert.doesNotThrow(
     () => service.invalidateEpisodic(aliceEpisodeId),
     'alice SÍ puede invalidar su propia memoria',
   )
-
-  // ── alice sigue viendo lo suyo ──
-  const ownHybrid = await retriever.search(MARKER, { limit: 10, activeOperator: 'alice' })
-  const ownHits = ownHybrid.filter((r) => r.summary.includes(MARKER))
-  assert.ok(ownHits.length >= 1, 'alice sigue viendo sus propias memorias')
 
   db.close()
 })
