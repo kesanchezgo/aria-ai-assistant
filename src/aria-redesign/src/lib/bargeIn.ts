@@ -24,3 +24,30 @@ export function evalBargeIn(
   }
   return { fire: false, armed: true }
 }
+
+/** Medición real de latencia de barge-in (fin de la afirmación "<100ms"):
+ *  la latencia total = tick de detección (cuantización del monitor de 90ms)
+ *  + ejecución del stop() de TTS. Se registra en cada barge-in real para
+ *  que el claim sea empírico, no de diseño. */
+export interface BargeInLatencyReport {
+  /** performance.now() del flanco detectado en el hook de captura. */
+  flankAt: number
+  /** performance.now() cuando stop() de TTS terminó. */
+  stoppedAt: number
+  /** Duración sincrónica de stop() (corte de clip activo + voiceStop). */
+  stopExecMs: number
+  /** Cuantización del tick de monitor (peor caso añadido por el polling). */
+  tickQuantumMs: number
+  /** flankAt→stoppedAt: latencia medible dentro del renderer. */
+  totalMs: number
+}
+
+export function buildBargeInLatencyReport(
+  flankAt: number,
+  stoppedAt: number,
+  stopExecMs: number,
+  tickQuantumMs: number,
+): BargeInLatencyReport {
+  const totalMs = Math.max(0, stoppedAt - flankAt)
+  return { flankAt, stoppedAt, stopExecMs, tickQuantumMs, totalMs }
+}
