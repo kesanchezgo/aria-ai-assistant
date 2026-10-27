@@ -252,6 +252,10 @@ export class MemoryTools {
         limit: 3,
         activeOperator,
       })
+      // La comparación es summary-a-summary: el vector de almacenamiento usa
+      // summary+rationale y contra un prior solo-summary bajaría la similitud
+      // artificialmente (fallo real detectado por la regresión de consolidación).
+      const summaryVector = await this.embedder.embed(input.summary)
       for (const hit of candidates) {
         if (hit.category !== input.category) continue
         if (hit.status !== 'active') continue
@@ -262,10 +266,10 @@ export class MemoryTools {
         let dot = 0
         let normA = 0
         let normB = 0
-        const len = Math.min(embedding.length, priorVector.length)
+        const len = Math.min(summaryVector.length, priorVector.length)
         for (let i = 0; i < len; i += 1) {
-          dot += embedding[i] * priorVector[i]
-          normA += embedding[i] * embedding[i]
+          dot += summaryVector[i] * priorVector[i]
+          normA += summaryVector[i] * summaryVector[i]
           normB += priorVector[i] * priorVector[i]
         }
         const similarity = dot / (Math.sqrt(normA) * Math.sqrt(normB) || 1)

@@ -652,6 +652,10 @@ export class MemoryService {
       category: candidate.category,
       summary: candidate.summary,
       rationale: candidate.rationale,
+      // Dedup semántico de la consolidación: un episodio activo de la misma
+      // categoría con similitud coseno >0.85 se marca superseded dentro de la
+      // misma transacción (los guards de tenant viven en tools.logEpisodicMemory).
+      semanticSupersede: true,
     })
     return { logged: true, memory }
   }
