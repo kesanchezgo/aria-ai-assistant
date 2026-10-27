@@ -30,11 +30,11 @@ import {
 
 import { useTheme } from '../ThemeContext'
 import {
-  ApiRequestError,
-  resolveDynamicString,
   type AriaApiClient,
   type ConversationItem,
 } from '../../lib/ariaApi'
+import { resolveDynamicIdentifier } from '../../lib/turnStream'
+import { useTurnStream } from '../hooks/useTurnStream'
 import {
   DEFAULT_AUDIO_RUNTIME_OPTIONS,
   DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS,
@@ -63,7 +63,6 @@ import {
   type FocusId,
 } from '../../lib/promptPolicy'
 import {
-  bindConversationIdToMode,
   ensureModeConversation,
   conversationVisibleToOperator,
 } from '../../lib/modeConversations'
@@ -76,7 +75,6 @@ import { LiveAssist } from './LiveAssist'
 import { normalizeTranscript } from '../../lib/transcriptNormalizer'
 import { useAudioCapture, decodeBlobToWaveBytes } from '../hooks/useAudioCapture'
 import { useWorkspaceSessions } from '../hooks/useWorkspaceSessions'
-import { sendWithOpenAiProviderStreaming } from '../../lib/chatProvider'
 import { consolidateTurn } from '../../lib/memoryBridge'
 import ModePresetManagerModal from './ModePresetManagerModal'
 import { Toaster } from './Toaster'
@@ -731,122 +729,6 @@ const nowClock = () => {
   })
 }
 
-
-const messageWords = (value: string) => {
-  return value.trim().split(/\s+/).filter(Boolean).length
-}
-
-const messageTokens = (value: string) => {
-  return Math.max(1, Math.ceil(value.length / 4))
-}
-
-const looksLikeMissingSession = (error: unknown) => {
-  if (error instanceof ApiRequestError) {
-    if (error.statusCode === 404) {
-      return true
-    }
-
-    return /session\s*not\s*found/i.test(error.body)
-  }
-
-  if (error instanceof Error) {
-    return /session\s*not\s*found/i.test(error.message)
-  }
-
-  return false
-}
-
-const findFirstByKeys = (
-  value: unknown,
-  candidateKeys: readonly string[],
-  depth: number,
-): unknown => {
-  if (depth > 10 || !value || typeof value !== 'object') {
-    return undefined
-  }
-
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const nested = findFirstByKeys(item, candidateKeys, depth + 1)
-      if (typeof nested !== 'undefined') {
-        return nested
-      }
-    }
-
-    return undefined
-  }
-
-  const objectValue = value as Record<string, unknown>
-
-  for (const key of candidateKeys) {
-    const matchingEntry = Object.entries(objectValue).find(([entryKey]) =>
-      entryKey.localeCompare(key, undefined, { sensitivity: 'accent' }) === 0,
-    )
-
-    if (matchingEntry) {
-      return matchingEntry[1]
-    }
-  }
-
-  for (const nestedValue of Object.values(objectValue)) {
-    const nested = findFirstByKeys(nestedValue, candidateKeys, depth + 1)
-    if (typeof nested !== 'undefined') {
-      return nested
-    }
-  }
-
-  return undefined
-}
-
-const resolveDynamicIdentifier = (
-  payload: unknown,
-  candidateKeys: readonly string[],
-) => {
-  const value = findFirstByKeys(payload, candidateKeys, 0)
-  if (typeof value !== 'string') {
-    return ''
-  }
-
-  return value.trim()
-}
-
-const parseMessagePayloadMeta = (payload: unknown) => {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return {
-      ok: null as boolean | null,
-      replyText: '',
-      errorText: '',
-      conversationDeleted: false,
-    }
-  }
-
-  const objectPayload = payload as Record<string, unknown>
-  const ok = typeof objectPayload.ok === 'boolean' ? objectPayload.ok : null
-  const replyText =
-    resolveDynamicString(objectPayload, [
-      'reply',
-      'assistant_text',
-      'answer',
-      'output_text',
-      'response',
-      'text',
-      'message',
-      'content',
-    ]) || ''
-  const errorText =
-    resolveDynamicString(objectPayload, ['error'])
-    || resolveDynamicString(objectPayload, ['detail'])
-    || ''
-
-  return {
-    ok,
-    replyText,
-    errorText,
-    conversationDeleted:
-      /conversation[_\s-]*deleted/i.test(errorText)
-      || /conversation\s+has\s+been\s+deleted/i.test(errorText),
-  }
-}
 
 const buildFastManualPrompt = (
   mode: ModeInfo,
@@ -1838,310 +1720,6 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     return true
   }
 
-  const sendPromptWithBackend = async (
-    prompt: string,
-    fallbackText: string,
-    signal?: AbortSignal,
-    allowRecovery = true,
-  ) => {
-    const startedAt = performance.now()
-    const voiceSynth = async (text: string) => synthesizeVoiceReply({ text })
-    setThinking(true)
-    setLiveThroughput(null)
-
-    try {
-      const runtime = await loadRuntimeConfig()
-      if (runtime.chat.provider === 'OpenAiCompatible') {
-        // Streaming: primer token ~1-2s, sentenceTTS suena mientras llega el resto.
-        // El scheduler ES la voz: speakWithKivaVoice NO se llama (evita doble audio).
-        const createdId = addMessage({ role: 'ai', content: '', time: nowClock(), focus: turnFocusRef.current ?? undefined })
-        sentenceTTSRef.current?.stop()
-        const voiceRuntime = (await loadRuntimeConfig()).voice
-        let finalText = ''
-        if (voiceRuntime.enabled) {
-          sentenceTTSRef.current = new SentenceTTSScheduler(
-            voiceSynth,
-            Math.min(1, Math.max(0.1, voiceRuntime.volume || 1.0)),
-            (state) => {
-              if (state === 'speaking') setSpeakingMessageId(createdId)
-              else setSpeakingMessageId(null)
-            },
-          )
-          let streamedText = ''
-          finalText = await sendWithOpenAiProviderStreaming(activeMode, prompt, (delta) => {
-            streamedText += delta
-            appendMessageDelta(createdId, delta)
-            sentenceTTSRef.current?.feed(delta)
-          }, signal, createdId)
-          sentenceTTSRef.current?.flush(finalText.slice(streamedText.length))
-        } else {
-          finalText = await sendWithOpenAiProviderStreaming(activeMode, prompt, (delta) => {
-            appendMessageDelta(createdId, delta)
-          }, signal, createdId)
-        }
-        play('seal')
-        const apiMs = Math.max(1, Math.round(performance.now() - startedAt))
-        setLastLatencyMs(apiMs)
-        attachReplyMeta(createdId, apiMs)
-        // Consolidación del turno también en la ruta OpenAiCompatible (antes
-        // solo ocurría en el puente: los turnos no llegaban a L2).
-        void consolidateTurn(prompt, finalText).then(() => attachMemoryFootprint(createdId))
-        setLiveThroughput(Math.round(messageTokens(finalText) / Math.max(apiMs / 1000, 0.001)))
-        setStats((prev) => ({
-          ...prev,
-          api: apiMs,
-          p95: Math.max(prev.p95, apiMs),
-          tokens: prev.tokens + messageTokens(finalText),
-          words: prev.words + messageWords(finalText),
-        }))
-        setTurnStats((prev) => ({ ok: prev.ok + 1, total: prev.total + 1 }))
-        setApiConnection('online')
-        setApiStatusText(`Chat · ${runtime.chat.model}`)
-        return
-      }
-      if (!apiClientRef.current || !sessionIdRef.current) {
-        const ready = await initializeBackend()
-        if (!ready) {
-          throw new Error('No hay sesion activa en backend')
-        }
-      }
-
-      const client = apiClientRef.current
-      const activeSessionId = sessionIdRef.current
-      if (!client || !activeSessionId) {
-        throw new Error('No hay cliente API activo')
-      }
-
-      // Un chat remoto por modo: evita mezclar dominios en el contexto.
-      // Si no se puede preparar, no enviamos al chat anterior por accidente.
-      const modeConversationId = await ensureModeConversation(
-        client,
-        activeSessionId,
-        activeMode,
-        operatorLabel,
-      )
-      if (modeConversationId && modeConversationId !== conversationIdRef.current) {
-        conversationIdRef.current = modeConversationId
-        setConversationId(modeConversationId)
-      }
-
-      // El watchdog ya corre en loop global; aqui lo hacemos no-bloqueante
-      // para no sumar latencia extra antes de /message.
-      void checkBackendSessionHealth()
-        .then((health) => {
-          if (!health.healthy) {
-            setApiStatusText(health.message)
-          }
-        })
-        .catch(() => {
-          // No bloqueamos el envio por watchdog temporal.
-        })
-
-      let streamMessageId: number | null = null
-      let streamedText = ''
-      let streamStartedAt: number | null = null
-
-      // Sentence-level TTS — genera audio por oración durante el streaming.
-      // La primera oración suena mientras el resto del texto sigue llegando.
-      // Solo con la voz HABILITADA: sin gate, el scheduler pedía síntesis
-      // aunque la voz estuviera apagada.
-      sentenceTTSRef.current?.stop()
-      if (runtime.voice?.enabled) {
-        sentenceTTSRef.current = new SentenceTTSScheduler(
-          voiceSynth,
-          Math.min(1, Math.max(0.1, runtime.voice?.volume || 1.0)),
-          (state) => {
-            if (state === 'speaking') setSpeakingMessageId(streamMessageId ?? -1)
-            else setSpeakingMessageId(null)
-          },
-        )
-      } else {
-        sentenceTTSRef.current = null
-      }
-      const sentenceTTS = sentenceTTSRef.current
-
-      const response = await client.sendMessageStreaming(
-        activeSessionId,
-        {
-          text: prompt,
-          auto_recover: false,
-        },
-        {
-          onTextDelta: (deltaText) => {
-            if (!deltaText) {
-              return
-            }
-
-            if (streamStartedAt === null) {
-              streamStartedAt = performance.now()
-            }
-            if (!streamMessageId) {
-              streamMessageId = addMessage({ role: 'ai', content: '', time: nowClock(), focus: turnFocusRef.current ?? undefined })
-              play('seal')
-            }
-
-            streamedText += deltaText
-            appendMessageDelta(streamMessageId, deltaText)
-            sentenceTTS?.feed(deltaText)
-            const elapsedSeconds = Math.max((performance.now() - streamStartedAt) / 1000, 0.001)
-            setLiveThroughput(Math.round(messageTokens(streamedText) / elapsedSeconds))
-          },
-        },
-        signal,
-      )
-
-      const payloadMeta = parseMessagePayloadMeta(response.response)
-
-      // conversation/init no da id: se asigna en el primer /message.
-      // Bindeamos aca el id real al modo que iniciamos el chat.
-      const boundConversationId = resolveDynamicIdentifier(response.response, [
-        'conversation_id',
-        'conversationId',
-      ])
-
-      if (boundConversationId) {
-        const boundMode = bindConversationIdToMode(
-          boundConversationId,
-          client,
-          activeSessionId,
-          activeMode as import('../../lib/promptPolicy').PromptMode,
-          operatorLabel,
-        )
-
-        if (boundConversationId !== conversationIdRef.current) {
-          conversationIdRef.current = boundConversationId
-          setConversationId(boundConversationId)
-        }
-
-        if (boundMode) {
-          setApiStatusText(`Chat de modo listo: ${boundMode}`)
-        }
-      }
-
-      if (allowRecovery && payloadMeta.conversationDeleted) {
-        console.warn(
-          `[MainWindow] /message respondio conversation_deleted. Reintentando una vez con sesion refrescada. error=${payloadMeta.errorText}`,
-        )
-
-        setApiStatusText('Conversacion eliminada detectada. Recuperando y reintentando...')
-        const recovered = await recoverConversationAfterDeletion(client, activeSessionId)
-        if (recovered) {
-          await sendPromptWithBackend(prompt, fallbackText, signal, false)
-          return
-        }
-      }
-
-      const backendText = response.text || payloadMeta.replyText || ''
-      if (!backendText) {
-        const reason = payloadMeta.errorText || 'respuesta vacia del backend'
-
-        if (allowRecovery) {
-          console.warn(
-            `[MainWindow] /message sin texto util. Reintentando una vez tras refresh de sesion. reason=${reason}`,
-          )
-
-          setApiStatusText('API devolvio respuesta vacia. Reintentando una vez...')
-          setApiConnection('connecting')
-
-          const recovered = await initializeBackend(true)
-          if (recovered) {
-            await sendPromptWithBackend(prompt, fallbackText, signal, false)
-            return
-          }
-        }
-
-        throw new Error(`API sin respuesta util: ${reason}`)
-      }
-
-      const finalText = backendText
-      sentenceTTSRef.current?.flush(finalText.slice(streamedText.length))
-      if (!streamMessageId) {
-        const createdId = addMessage({ role: 'ai', content: finalText, time: nowClock(), focus: turnFocusRef.current ?? undefined })
-        play('seal')
-        if (runtime.voice?.enabled) {
-          void speakWithKivaVoice(finalText, createdId)
-        }
-      } else if (!streamedText) {
-        replaceMessageContent(streamMessageId, finalText)
-      } else if (finalText.startsWith(streamedText) && finalText.length > streamedText.length) {
-        appendMessageDelta(streamMessageId, finalText.slice(streamedText.length))
-      } else if (finalText !== streamedText) {
-        replaceMessageContent(streamMessageId, finalText)
-      }
-
-      // El gemelo recuerda: consolidacion episodica del turno (puente) y
-      // huella de memoria real para el inspector del turno.
-      void consolidateTurn(prompt, finalText).then(() => attachMemoryFootprint(streamMessageId))
-
-      if (!response.text && payloadMeta.ok === false && payloadMeta.errorText) {
-        console.warn(
-          `[MainWindow] /message devolvio ok=false sin texto util. error=${payloadMeta.errorText}`,
-        )
-      }
-
-      const apiMs = Math.max(1, Math.round(performance.now() - startedAt))
-      setLastLatencyMs(apiMs)
-      attachReplyMeta(streamMessageId, apiMs)
-      if (!streamMessageId) {
-        setLiveThroughput(Math.round(messageTokens(finalText) / Math.max(apiMs / 1000, 0.001)))
-      }
-      setStats((prev) => ({
-        ...prev,
-        api: apiMs,
-        p95: Math.max(prev.p95, apiMs),
-        tokens: prev.tokens + messageTokens(finalText),
-        words: prev.words + messageWords(finalText),
-      }))
-
-      setTurnStats((prev) => ({ ok: prev.ok + 1, total: prev.total + 1 }))
-      setApiConnection('online')
-      setApiStatusText(
-        formatBackendStatus(activeSessionId, conversationIdRef.current),
-      )
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') {
-        return
-      }
-
-      if (allowRecovery && looksLikeMissingSession(error)) {
-        const recovered = await initializeBackend(true)
-        if (recovered) {
-          await sendPromptWithBackend(prompt, fallbackText, signal, false)
-          return
-        }
-      }
-
-      // Con OpenAiCompatible NO hay fallback silencioso: mostrar el error real
-      // para diagnosticar (401/404/modelo/timeout) en vez de un mock generico.
-      const runtimeNow = await loadRuntimeConfig().catch(() => null)
-      if (runtimeNow?.chat.provider === 'OpenAiCompatible') {
-        const detail = error instanceof Error ? error.message : String(error)
-        setTurnStats((prev) => ({ ok: prev.ok, total: prev.total + 1 }))
-        addMessage({ role: 'ai', content: `No pude responder con ${runtimeNow.chat.model}: ${detail}`, time: nowClock() })
-        setApiConnection('offline')
-        setApiStatusText(`Chat no disponible: ${detail}`)
-        return
-      }
-
-      setTurnStats((prev) => ({ ok: prev.ok, total: prev.total + 1 }))
-      addMessage({ role: 'ai', content: fallbackText, time: nowClock(), focus: turnFocusRef.current ?? undefined })
-      play('seal')
-      setLiveThroughput(null)
-      setStats((prev) => ({
-        ...prev,
-        tokens: prev.tokens + messageTokens(fallbackText),
-        words: prev.words + messageWords(fallbackText),
-      }))
-      setApiConnection('offline')
-      setApiStatusText(
-        `Error de API: ${error instanceof Error ? error.message : String(error)}. Fallback temporal.`,
-      )
-    } finally {
-      setThinking(false)
-    }
-  }
-
-
   const startListening = () => {
     if (listening) {
       stopListening()
@@ -2482,6 +2060,39 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       }
     }
   }, [appendVoiceError, stopKivaVoice])
+
+  // Ciclo del turno extraído a lib/turnStream.ts (contrato en
+  // docs/turn-stream-contract.md): la lógica es framework-agnostic y
+  // testeada; este hook SOLO cablea el estado del componente.
+  const { sendPromptWithBackend } = useTurnStream({
+    loadRuntimeConfig,
+    activeMode,
+    operatorLabel,
+    turnFocus: () => turnFocusRef.current ?? undefined,
+    addMessage,
+    appendMessageDelta,
+    replaceMessageContent,
+    attachReplyMeta,
+    attachMemoryFootprint,
+    setThinking,
+    setLiveThroughput,
+    setLastLatencyMs,
+    setStats,
+    setTurnStats,
+    setApiConnection,
+    setApiStatusText,
+    setSpeakingMessageId,
+    setConversationId,
+    conversationIdRef,
+    sentenceTTSRef,
+    synthesizeVoiceReply,
+    speakWithKivaVoice,
+    apiClientRef,
+    sessionIdRef,
+    initializeBackend,
+    checkBackendSessionHealth,
+    recoverConversationAfterDeletion,
+  })
 
   const handleRuntimeSaved = useCallback((runtime: RuntimeConfigResult) => {
     resetCachedBackendSession()
