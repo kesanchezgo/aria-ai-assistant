@@ -778,11 +778,14 @@ async function scenarioOperator(cdp) {
     if (!foundOwner.includes(marker)) throw new Error(`el owner no encontró su propio hecho: ${foundOwner.slice(0, 120)}`)
     report('5a. Memoria owner: CONFIDENTIAL registrado y encontrado', true, `id=${episodeId ?? '?'}`)
 
-    // switch a operator (restore garantizado en finally)
-    await cdp.eval(`(async () => {
-      await window.ariaDesktop.saveRuntimeConfig({ memory: { activeOperator: 'operator' } })
-      return true
+    // switch a operator (restore garantizado en finally): la identidad es
+    // controlada por sesión — el cambio SOLO pasa por setOperator
+    // (save-runtime-config strips activeOperator desde el hardening).
+    const switchRes = await cdp.eval(`(async () => {
+      const r = await window.ariaDesktop.setOperator('operator')
+      return JSON.stringify(r)
     })()`)
+    if (!JSON.parse(switchRes).ok) throw new Error(`setOperator('operator') rechazado: ${switchRes.slice(0, 140)}`)
     await cdp.waitFor('config refleja operator', `(async () => {
       const rt = await window.ariaDesktop.getRuntimeConfig()
       return rt.memory?.active_operator === 'operator'
@@ -815,8 +818,8 @@ async function scenarioOperator(cdp) {
     // restauración garantizada: operador original + episodio de prueba borrado
     try {
       await cdp.eval(`(async () => {
-        await window.ariaDesktop.saveRuntimeConfig({ memory: { activeOperator: ${JSON.stringify(snapshot)} } })
-        return true
+        const r = await window.ariaDesktop.setOperator(${JSON.stringify(snapshot)})
+        return JSON.stringify(r)
       })()`)
       await cdp.waitFor('operador restaurado', `(async () => {
         const rt = await window.ariaDesktop.getRuntimeConfig()
