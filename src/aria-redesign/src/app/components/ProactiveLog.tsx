@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { clearProactiveLog, useProactiveLog } from '../../lib/proactive'
+import { clearProactiveLog, markActed, useProactiveLog } from '../../lib/proactive'
 import { InstrumentFrame } from './InstrumentFrame'
 
 /** Bespoke glyph — a small radar sweep, KIVA scanning for what matters. */
@@ -137,7 +137,11 @@ export function ProactiveLog({
                   <p className="mt-2 text-[12.5px] leading-relaxed text-ink-300">{e.murmur.text}</p>
                   {e.murmur.seed && (
                     <button
-                      onClick={() => onSeed(e.murmur.seed!)}
+                      onClick={() => {
+                        // la observación accionada deja de contar como pendiente
+                        markActed(e.key)
+                        onSeed(e.murmur.seed!)
+                      }}
                       className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-hairline px-2.5 py-1 font-mono text-[9.5px] tracking-[0.12em] text-ink-400 transition-all duration-200 hover:border-sky-core/40 hover:text-sky-core active:scale-[0.98]"
                     >
                       CONVERTIR EN CONSULTA

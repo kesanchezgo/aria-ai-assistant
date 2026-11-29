@@ -105,7 +105,7 @@ export function SystemAlert({
           className="shrink-0 rounded-md border px-2.5 py-1.5 font-mono text-[9.5px] tracking-[0.12em] transition-all duration-200 hover:bg-white/[0.04] active:scale-[0.98] disabled:opacity-60"
           style={{ borderColor: `color-mix(in srgb, ${color} 45%, transparent)`, color }}
         >
-          {recovering ? 'RESTABLECIENDO…' : fault.action}
+          {recovering ? 'RESTABLECIENDO…' : fault.action?.trim() || 'REINTENTAR'}
         </button>
         <button
           onClick={onDismiss}
@@ -123,7 +123,7 @@ export function SystemAlert({
           className="pointer-events-none mt-1.5 w-full max-w-xl px-1 font-mono text-[9px] leading-relaxed tracking-[0.06em] text-ink-500"
           style={{ animation: 'murmur-in 600ms cubic-bezier(0.22,1,0.36,1) both' }}
         >
-          Todo lo demás sigue operativo — KIVA aísla el fallo. Pulsa «{fault.action}» para restablecer o descártalo.
+          Todo lo demás sigue operativo — KIVA aísla el fallo. Pulsa «{fault.action?.trim() || 'REINTENTAR'}» para restablecer o descártalo.
         </p>
       )}
     </div>

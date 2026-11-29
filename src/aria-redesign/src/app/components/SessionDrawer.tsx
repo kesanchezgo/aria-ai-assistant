@@ -293,7 +293,9 @@ export default function SessionDrawer({
               <button
                 type="button"
                 onClick={() => void handleNewSession()}
-                disabled={creating || !client || !sessionId}
+                // handleNewSession limpia L0/L1 localmente: NO requiere
+                // cliente ni sesión backend (ruta OpenAiCompatible incluida).
+                disabled={creating}
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-hairline py-2 font-mono text-[11px] tracking-[0.2em] text-sky-core transition-all duration-200 hover:border-sky-core/40 hover:bg-sky-core/10 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {creating ? <LoaderIcon className="animate-spin" /> : <PlusIcon />}

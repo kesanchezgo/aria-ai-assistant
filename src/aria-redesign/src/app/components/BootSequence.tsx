@@ -35,16 +35,23 @@ export function BootSequence({ onDone, lines }: { onDone: () => void; lines?: Bo
     setTimeout(onDone, 460)
   }
 
+  // finish via ref sincronizado sin deps: los timers del boot NO se reinician
+  // si el padre recrea el callback en cada render, y siempre llama al vigente.
+  const finishRef = useRef(finish)
+  useEffect(() => {
+    finishRef.current = finish
+  })
   useEffect(() => {
     // Reveal one subsystem line every ~360ms, then hold briefly and hand off.
     const timers: ReturnType<typeof setTimeout>[] = []
     LINES.forEach((_, i) => timers.push(setTimeout(() => setStep(i + 1), 480 + i * 360)))
-    timers.push(setTimeout(finish, 480 + LINES.length * 360 + 900))
+    timers.push(setTimeout(() => finishRef.current(), 480 + LINES.length * 360 + 900))
     return () => timers.forEach(clearTimeout)
-  }, [])
+    // LINES en deps: un guion nuevo (prop lines) reinicia el ritual — semántica correcta.
+  }, [LINES])
 
   useEffect(() => {
-    const onKey = () => finish()
+    const onKey = () => finishRef.current()
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])

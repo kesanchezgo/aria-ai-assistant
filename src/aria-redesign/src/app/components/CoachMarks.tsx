@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 /**
  * CoachMarks — a non-modal orientation shown once after the welcome.
@@ -55,9 +55,15 @@ export function CoachMarks({ onDone }: { onDone: () => void }) {
     else finish()
   }
 
+  // finish via ref sincronizado: el listener de Escape se registra UNA vez
+  // y siempre llama a la versión vigente del callback.
+  const finishRef = useRef(finish)
+  useEffect(() => {
+    finishRef.current = finish
+  })
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') finish()
+      if (e.key === 'Escape') finishRef.current()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

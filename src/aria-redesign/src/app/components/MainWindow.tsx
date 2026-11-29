@@ -92,7 +92,6 @@ import { setVoiceEngine } from '../../lib/runtimeBridge'
 import { areSoundCuesEnabled } from '../../lib/notificationSound'
 import { FOCUS_PLACEHOLDER } from '../../lib/promptPolicy'
 import { detectDomain } from '../../lib/promptPolicy'
-import { StyleGuide } from './StyleGuide'
 
 import { toast } from '../../lib/toast'
 
@@ -855,7 +854,6 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     })
     return () => unsub?.()
   }, [])
-  const [styleGuideOpen, setStyleGuideOpen] = useState(false)
   const [soundOn, setSoundOn] = useState(areSoundCuesEnabled())
   const [lastEffectiveMode, setLastEffectiveMode] = useState<string>('general')
   // Sello de enfoque por turno (mock FocusSeal): cómo KIVA abordó la respuesta.
@@ -1331,8 +1329,26 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     return () => window.removeEventListener('keydown', handleCommandShortcut)
   }, [])
 
+  // Seguimiento inteligente del fondo: solo cuando el usuario está cerca del
+  // final (<96px). Lejos del fondo, un turno nuevo no roba el scroll.
+  const nearFeedBottomRef = useRef(true)
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    const scroller = endRef.current?.parentElement
+    if (!scroller) return
+    const onScroll = () => {
+      nearFeedBottomRef.current =
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 96
+    }
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+    onScroll()
+    return () => scroller.removeEventListener('scroll', onScroll)
+  }, [])
+
+  useEffect(() => {
+    if (!nearFeedBottomRef.current) return
+    requestAnimationFrame(() => {
+      endRef.current?.scrollIntoView({ behavior: 'instant' as ScrollBehavior, block: 'end' })
+    })
   }, [messages])
 
   // Ambient reactor — the console's power-on hum, spun up by the core's state.
@@ -2411,7 +2427,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         onOpenSettings={() => setShowSettings(true)}
         onOpenOverlay={onSwitchToOverlay}
         onOpenProactive={() => setProactiveOpen(true)}
-        onOpenStyleGuide={() => setStyleGuideOpen(true)}
+
         soundOn={soundOn}
         onToggleSound={() => setSoundOn(toggleSoundCues())}
         pendingCount={proactiveEntries.filter((entry) => !entry.acted).length}
@@ -2542,7 +2558,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         />
       ) : null}
       <AmbientMurmur
-        active={!booting && welcomed && !listening && !thinking && messages.length === 0 && ambientMurmursOn}
+        active={!booting && welcomed && !listening && !thinking && messages.length === 0 && ambientMurmursOn && !fault && operatorLabel === 'owner'}
         murmurs={composeMurmurs({
           hasLastConversation: !!lastConversation,
           lastConversationTitle: lastConversation?.title,
@@ -2592,7 +2608,6 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
           accent={activeFocusAccent}
         />
       ) : null}
-      {styleGuideOpen ? <StyleGuide onExit={() => setStyleGuideOpen(false)} /> : null}
       <ProactiveLog
         open={proactiveOpen}
         onClose={() => setProactiveOpen(false)}

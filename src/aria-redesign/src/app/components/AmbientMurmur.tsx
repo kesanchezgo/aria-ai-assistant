@@ -29,15 +29,28 @@ export function AmbientMurmur({
   const [dismissed, setDismissed] = useState(false)
   const pool = useRef<number[]>([])
   const logKey = useRef<string | null>(null)
+  // Ref sincronizado: surface vive en timers que sobreviven al render — sin
+  // esto la clausura ve los murmurs del PRIMER render (exhaustive-deps).
+  const murmursRef = useRef(murmurs)
+  useEffect(() => {
+    murmursRef.current = murmurs
+  }, [murmurs])
 
   // Draw a non-repeating order so murmurs don't feel looped, and record each
   // surfacing in the shared proactive log.
   const surface = () => {
+    const current = murmursRef.current
+    // arreglos vacíos o acortados: sin observación que subir (pool desalineado)
+    if (current.length === 0) return
     if (pool.current.length === 0) {
-      pool.current = murmurs.map((_, i) => i).sort(() => Math.random() - 0.5)
+      pool.current = current.map((_, i) => i).sort(() => Math.random() - 0.5)
     }
-    const i = pool.current.shift()!
-    logKey.current = recordMurmur(murmurs[i])
+    const i = pool.current.shift()
+    if (i === undefined || i >= current.length) {
+      pool.current = []
+      return
+    }
+    logKey.current = recordMurmur(current[i])
     setIdx(i)
   }
 
@@ -58,6 +71,7 @@ export function AmbientMurmur({
 
   if (!active || dismissed || idx < 0) return null
   const m = murmurs[idx]
+  if (!m) return null
 
   return (
     <div

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useModalChrome } from '../../lib/useModalChrome'
 import { InstrumentFrame } from './InstrumentFrame'
 
@@ -34,8 +34,14 @@ export interface ConsentDialogProps {
   onConfirm: () => void
 }
 
-export function ConsentDialog({
-  open,
+export function ConsentDialog(props: ConsentDialogProps) {
+  // Remount por open: el keyword tipeado nace limpio en cada apertura sin
+  // setState dentro de un effect (react-hooks/set-state-in-effect).
+  if (!props.open) return null
+  return <ConsentDialogInner {...props} />
+}
+
+function ConsentDialogInner({
   kind,
   title,
   message,
@@ -47,16 +53,9 @@ export function ConsentDialog({
   onClose,
   onConfirm,
 }: ConsentDialogProps) {
-  const panelRef = useModalChrome<HTMLDivElement>(open, onClose)
+  const panelRef = useModalChrome<HTMLDivElement>(true, onClose)
   const [typed, setTyped] = useState('')
   const armed = !keyword || typed.trim().toUpperCase() === keyword.toUpperCase()
-
-  useEffect(() => {
-    if (!open) setTyped('')
-  }, [open])
-
-  if (!open) return null
-
   const accent = kind === 'reset' ? 'var(--color-rose-warn)' : 'var(--color-sky-core)'
 
   return (

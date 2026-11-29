@@ -22,7 +22,6 @@ interface ReferenceStatusBarProps {
   onOpenSettings: () => void
   onOpenOverlay: () => void
   onOpenProactive: () => void
-  onOpenStyleGuide?: () => void
   soundOn: boolean
   onToggleSound: () => void
   /** observaciones sin accionar del centro proactivo */
@@ -167,16 +166,6 @@ function RadarGlyph() {
   )
 }
 
-function CirclesGlyph() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-      <circle cx="8" cy="8" r="3.2" />
-      <circle cx="16" cy="16" r="3.2" />
-      <path d="M8 11.2V16M16 12.8V8" strokeLinecap="round" />
-    </svg>
-  )
-}
-
 function SoundGlyph({ on }: { on: boolean }) {
   return on ? (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -265,7 +254,6 @@ export default function ReferenceStatusBar({
   onOpenSettings,
   onOpenOverlay,
   onOpenProactive,
-  onOpenStyleGuide,
   soundOn,
   onToggleSound,
   pendingCount = 0,
@@ -553,7 +541,6 @@ export default function ReferenceStatusBar({
           <span style={soundOn ? { color: 'var(--color-sky-core)' } : undefined}><SoundGlyph on={soundOn} /></span>
         </ToolButton>
         <ToolButton label="Enter HUD overlay" title="HUD overlay mode" onClick={onOpenOverlay} hideBelowSm><OverlayGlyph /></ToolButton>
-        <ToolButton label="Open design tokens" title="Design tokens" onClick={onOpenStyleGuide ?? (() => {})} hideBelowSm><CirclesGlyph /></ToolButton>
         <ToolButton label="Open settings" title="System configuration" onClick={onOpenSettings}><SettingsGlyph /></ToolButton>
         <span className="sr-only" title={connectionTitle}>{connectionLabel}</span>
       </div>

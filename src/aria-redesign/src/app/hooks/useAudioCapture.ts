@@ -477,7 +477,7 @@ export function useAudioCapture(params: UseAudioCaptureParams) {
 
     await waitUntilAbort(signal)
     return true
-  }, [releaseCaptureRuntime])
+  }, [])
 
   return { startRealAudioListening, releaseCaptureRuntime, captureRuntimeRef }
 }
