@@ -33,6 +33,8 @@ import { KivaWordmark } from './KivaMark'
 import { InstrumentFrame } from './InstrumentFrame'
 import { LockOverlay } from './LockOverlay'
 import { ConsentDialog } from './ConsentDialog'
+import { SessionOperations } from './SessionOperations'
+import { VoiceEngines } from './VoiceEngines'
 import { clearChatHistory } from '../../lib/chatProvider'
 import { AmbientSlider, AmbientToggle, useAmbientFlag } from './AmbientSettings'
 
@@ -126,6 +128,7 @@ interface SettingsState {
   sessionCheckIntervalSeconds: string
   sessionMinHealthySecondsLeft: string
   sessionAutoRecover: boolean
+  diagnosticsOutputDirectory: string
 }
 
 const DEFAULTS: SettingsState = {
@@ -199,6 +202,7 @@ const DEFAULTS: SettingsState = {
     DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS.minHealthySecondsLeft,
   ),
   sessionAutoRecover: DEFAULT_SESSION_HEALTH_RUNTIME_OPTIONS.autoRecover,
+  diagnosticsOutputDirectory: '',
 }
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
@@ -1082,7 +1086,7 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
       return
     }
 
-    setVoiceEngine(form.voiceEngine as 'F5' | 'Chatterbox' | 'System')
+    setVoiceEngine(form.voiceEngine as 'F5' | 'Chatterbox' | 'Kokoro' | 'System')
     const runtime = await loadRuntimeConfig()
     setForm(runtimeToForm(runtime))
     onRuntimeSaved?.(runtime)
@@ -1363,6 +1367,7 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
                   <TextField wide value={form.apiSessionBundlePath} onChange={(value) => updateField('apiSessionBundlePath', value)} />
                 </Field>
 
+                <SessionOperations kind="import" />
                 <Field label="IMPORT STRICT CHECK" help="Valida la integridad del paquete al importarlo y rechaza sesiones corruptas o con esquema incompatible en vez de cargarlas a medias.">
                   <Toggle on={form.apiStrictImportCheck} onChange={(v) => updateField('apiStrictImportCheck', v)} />
                 </Field>
@@ -1398,6 +1403,7 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
                   />
                 </Field>
 
+                <SessionOperations kind="health" />
                 <Field label="CHECK INTERVAL" help="Cada cuántos segundos KIVA sondea el estado de la sesión. Intervalos más cortos detectan problemas antes a cambio de un poco más de tráfico.">
                   <Num
                     value={Number(form.sessionCheckIntervalSeconds)}
@@ -1810,6 +1816,7 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
                 <Field label="SPEED">
                   <Slider value={Number(form.voiceSpeed)} min={0.5} max={2} step={0.1} unit="×" onChange={(v) => updateField('voiceSpeed', String(v))} />
                 </Field>
+                <VoiceEngines selectedEngine={form.voiceEngine} />
 
                 {form.voiceEngine === 'F5' ? (
                   <Field label="NFE STEP" help="Pasos de refinado del sintetizador. Más pasos = audio más limpio y natural, a cambio de tardar más en generarse.">
@@ -2130,8 +2137,14 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
                   </span>
                 </Field>
                 <Field label="OUTPUT DIRECTORY" hint="Diagnostic capture dump path" help="Carpeta donde KIVA vuelca las capturas de diagnóstico (logs, trazas, estados internos) para depurar problemas. Déjalo vacío para desactivar la captura.">
-                  <span className="font-mono text-[11px] text-ink-400">(none)</span>
+                  <input
+                    value={form.diagnosticsOutputDirectory}
+                    onChange={(e) => updateField('diagnosticsOutputDirectory', e.target.value)}
+                    placeholder="(none)"
+                    className="w-full rounded-md border border-hairline bg-obsidian px-3 py-1.5 font-mono text-[11px] text-ink-100 outline-none focus:border-sky-core/60"
+                  />
                 </Field>
+                <ToolAuditPanel />
               </>
             ) : null}
             </div>
@@ -2207,7 +2220,7 @@ const formToRuntimePayload = (form: SettingsState): RuntimeConfigUpdatePayload =
       refAudio: form.voiceRefAudio,
       refText: form.voiceRefText,
       style: form.voiceStyle,
-      speed: toNumber(form.voiceSpeed, DEFAULT_VOICE_RUNTIME_OPTIONS.speed, 0.5, 1.5),
+      speed: toNumber(form.voiceSpeed, DEFAULT_VOICE_RUNTIME_OPTIONS.speed, 0.5, 2.0),
       nfeStep: toInteger(form.voiceNfeStep, DEFAULT_VOICE_RUNTIME_OPTIONS.nfeStep, 4, 64),
       quality: form.voiceQuality as 'fast' | 'balanced' | 'best',
       exaggeration: toNumber(form.voiceExaggeration, DEFAULT_VOICE_RUNTIME_OPTIONS.exaggeration, 0, 1),
@@ -2229,6 +2242,7 @@ const formToRuntimePayload = (form: SettingsState): RuntimeConfigUpdatePayload =
       prompt: form.sttPrompt,
       timeoutSeconds: toInteger(form.sttTimeoutSeconds, DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.timeoutSeconds, 5, 240),
     },
+    diagnostics: { outputDirectory: form.diagnosticsOutputDirectory.trim() || undefined },
     overlay: {
       opacity: toNumber(form.overlayOpacity, DEFAULT_OVERLAY_RUNTIME_OPTIONS.opacity, 0.3, 1),
       messageFontSize: toInteger(form.overlayTextSize, DEFAULT_OVERLAY_RUNTIME_OPTIONS.messageFontSize, 10, 24),
@@ -2285,6 +2299,7 @@ const runtimeToForm = (runtime: RuntimeConfigResult): SettingsState => {
     memoryEnabled: runtime.memory.enabled,
     memoryFreezeOwnerStylometry: runtime.memory.freeze_owner_stylometry,
     memoryActiveOperator: runtime.memory.active_operator,
+    diagnosticsOutputDirectory: runtime.diagnostics?.outputDirectory ?? '',
     sttEnabled: runtime.transcription.enabled,
     sttEngine: runtime.transcription.engine,
     sttWhisperExePath: runtime.transcription.whisperExecutablePath,
@@ -2329,4 +2344,57 @@ const runtimeToForm = (runtime: RuntimeConfigResult): SettingsState => {
     sessionMinHealthySecondsLeft: String(runtime.sessionHealth.minHealthySecondsLeft),
     sessionAutoRecover: runtime.sessionHealth.autoRecover,
   }
+}
+
+
+/** AUDITORÍA DE HERRAMIENTAS (FASE 2.7): últimas entradas REALES de
+ *  tool_audit_log vía IPC owner-only; indica explícitamente si está vacía. */
+function ToolAuditPanel() {
+  const [rows, setRows] = useState<Array<{ tool: string; argsJson: string; result: string; ok: boolean; timestamp: string }> | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!open || rows || error) return
+    void (async () => {
+      const result = await window.ariaDesktop?.toolAuditRecent?.()
+      if (result?.ok === true) setRows(result.data ?? [])
+      else setError(result?.error || 'No se pudo leer la auditoría.')
+    })()
+  }, [open, rows, error])
+  if (open) {
+    return (
+      <div className="rounded-md border border-hairline p-3">
+        <p className="font-mono text-[9.5px] tracking-[0.18em] text-ink-600">AUDITORÍA DE HERRAMIENTAS (ÚLTIMAS 12)</p>
+        {error ? <p className="mt-1.5 font-mono text-[10.5px]" style={{ color: 'var(--color-rose-warn)' }}>{error}</p> : null}
+        {rows && rows.length === 0 ? <p className="mt-1.5 font-mono text-[10.5px] text-ink-400">Sin ejecuciones de herramientas registradas todavía.</p> : null}
+        {rows && rows.length > 0 ? (
+          <div className="mt-1.5 space-y-1.5">
+            {rows.map((row, i) => (
+              <div key={i} className="rounded border border-hairline bg-surface-deep/40 p-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[10px] text-sky-core">{row.tool}</span>
+                  <span
+                    className="rounded border px-1 py-0.5 font-mono text-[9px]"
+                    style={{ borderColor: row.ok ? 'var(--color-emerald-ok)' : 'var(--color-rose-warn)', color: row.ok ? 'var(--color-emerald-ok)' : 'var(--color-rose-warn)' }}
+                  >
+                    {row.ok ? 'OK' : 'FAIL'}
+                  </span>
+                  <span className="ml-auto font-mono text-[9px] text-ink-600">{row.timestamp.slice(0, 19).replace('T', ' ')}</span>
+                </div>
+                <p className="mt-1 break-words font-mono text-[10px] text-ink-400">{row.result.slice(0, 160)}</p>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        <button type="button" onClick={() => setOpen(false)} className="mt-2 rounded-md border border-hairline px-3 py-1 font-mono text-[10px] text-ink-400">
+          CERRAR
+        </button>
+      </div>
+    )
+  }
+  return (
+    <button type="button" onClick={() => setOpen(true)} className="rounded-md border px-3 py-1.5 font-mono text-[10px] tracking-[0.12em]" style={{ borderColor: 'var(--color-hairline)', color: 'var(--color-ink-400)' }}>
+      VER AUDITORÍA DE HERRAMIENTAS
+    </button>
+  )
 }

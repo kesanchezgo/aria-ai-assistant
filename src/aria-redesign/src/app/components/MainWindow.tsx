@@ -78,6 +78,7 @@ import { useAudioCapture, decodeBlobToWaveBytes } from '../hooks/useAudioCapture
 import { useWorkspaceSessions } from '../hooks/useWorkspaceSessions'
 import ModePresetManagerModal from './ModePresetManagerModal'
 import { OwnerPinDialog } from './OwnerPinDialog'
+import { useSessionAutoRecover } from '../../lib/sessionAutoRecover'
 import { ConsentDialog } from './ConsentDialog'
 import { Toaster } from './Toaster'
 import { AmbientMurmur } from './AmbientMurmur'
@@ -1604,6 +1605,10 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       setOperatorLabel(runtime.memory.active_operator)
       configureProactiveTenant(runtime.memory.active_operator)
       configureChatHistoryOperator(runtime.memory.active_operator)
+      setSessionAutoRecoverCfg({
+        enabled: runtime.sessionHealth?.autoRecover === true,
+        intervalSeconds: runtime.sessionHealth?.checkIntervalSeconds ?? 30,
+      })
       if (runtime.chat.provider === 'OpenAiCompatible') {
         const probe = await probeRuntimeChat()
         setApiConnection(probe.ok ? 'online' : 'offline')
@@ -2043,6 +2048,17 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         toast('No se pudo restablecer el enlace', { tone: 'warn' })
       })
   }
+
+  // Recuperación AUTOMÁTICA de sesión (FASE 2.6): con fault activo y
+  // sessionAutoRecover habilitado en Settings › SESSION HEALTH, dispara
+  // recoverFault tras el intervalo configurado.
+  const [sessionAutoRecoverCfg, setSessionAutoRecoverCfg] = useState({ enabled: false, intervalSeconds: 30 })
+  useSessionAutoRecover({
+    fault,
+    autoRecover: sessionAutoRecoverCfg.enabled,
+    intervalSeconds: sessionAutoRecoverCfg.intervalSeconds,
+    onRecover: recoverFault,
+  })
 
   // Hoisted arriba de stopListening para que el toggle de escucha tambien
   // detenga la reproduccion de voz en curso.

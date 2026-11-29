@@ -260,6 +260,7 @@ export interface MemoryFactoryResetReport {
 }
 
 export interface RuntimeConfigUpdatePayload {
+  diagnostics?: { outputDirectory?: string }
   api?: Partial<ApiRuntimeConfig>
   chat?: ChatRuntimeUpdatePayload
   audio?: Partial<AudioRuntimeOptions>
@@ -360,6 +361,11 @@ interface AriaDesktopBridge {
     onChatStreamEvent?: (listener: (ev: { requestId: string; type: 'chunk' | 'done' | 'phase'; chunk?: string; error?: string; phase?: { phase: string; ms: number; round: number; tool?: string; at: string } }) => void) => () => void
   onOpenProactiveRequest?: (listener: () => void) => () => void
   loadSessionBundle: (bundlePath?: string) => Promise<unknown | null>
+  toolAuditRecent?: () => Promise<{
+    ok: boolean
+    data?: Array<{ tool: string; argsJson: string; result: string; ok: boolean; timestamp: string }>
+    error?: string
+  }>
   transcribeAudioWithBridge?: (
     waveBytes: Uint8Array,
     sessionId: string,
@@ -443,6 +449,7 @@ export interface RuntimeConfigResult {
   sessionHealth: SessionHealthRuntimeOptions
   memory: MemoryRuntimeOptions
   voice: VoiceRuntimeOptions
+  diagnostics?: { outputDirectory?: string }
   settingsPath?: string
 }
 

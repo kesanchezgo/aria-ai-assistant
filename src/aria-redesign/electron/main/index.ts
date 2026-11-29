@@ -103,6 +103,13 @@ interface AppSettings {
     MinHealthySecondsLeft?: number
     AutoRecover?: boolean
   }
+  Diagnostics?: {
+    OutputDirectory?: string
+  }
+}
+
+interface DiagnosticsRuntimeUpdatePayload {
+  outputDirectory?: string
 }
 
 interface ApiRuntimeUpdatePayload {
@@ -203,6 +210,7 @@ interface ChatRuntimeUpdatePayload {
 }
 
 interface RuntimeConfigUpdatePayload {
+  diagnostics?: DiagnosticsRuntimeUpdatePayload
   api?: ApiRuntimeUpdatePayload
   chat?: ChatRuntimeUpdatePayload
   audio?: AudioRuntimeUpdatePayload
@@ -694,6 +702,7 @@ const buildRuntimeConfig = (settings: AppSettings | null) => {
       minTurnDurationMs: audio?.MinTurnDurationMs,
       targetSource: audio?.TargetSource,
     },
+    diagnostics: { outputDirectory: settings?.Diagnostics?.OutputDirectory ?? '' },
     voice: normalizeVoiceOptions(settings),
     chat: {
       provider: chat?.Provider === 'OpenAiCompatible' ? 'OpenAiCompatible' : 'BridgeSession',
@@ -1553,6 +1562,15 @@ const applyRuntimeUpdateToSettings = (
         payload.overlay.dockSide,
         normalizeOverlaySide(currentOverlay.DockSide, 'Right'),
       ),
+    }
+  }
+
+  if (payload.diagnostics) {
+    // OUTPUT DIRECTORY persistente (revisión FASE 2.7): Diagnostics en appsettings.
+    const currentDiagnostics = asObject(rawSettings.Diagnostics)
+    nextSettings.Diagnostics = {
+      ...currentDiagnostics,
+      OutputDirectory: readString(payload.diagnostics.outputDirectory, readString(currentDiagnostics.OutputDirectory, '', true), true),
     }
   }
 
@@ -2910,6 +2928,36 @@ const auditToolEntry = async (entry: ToolAuditEntry): Promise<void> => {
     db.prepare('DELETE FROM tool_audit_log WHERE id NOT IN (SELECT id FROM tool_audit_log ORDER BY id DESC LIMIT 1000)').run()
   } catch { /* auditoría nunca rompe */ }
 }
+
+  // Auditoría de herramientas (revisión FASE 2.7): últimas entradas reales
+  // de tool_audit_log — SOLO owner (assertMainSender + operador de sesión).
+  ipcMain.handle('aria:tool-audit-recent', async (event) => {
+    if (!assertMainSender(event)) {
+      return { ok: false, error: 'Canal no autorizado para esta ventana.' }
+    }
+    if (currentOperator !== 'owner') {
+      return { ok: false, error: 'La auditoría de herramientas es exclusiva del owner.' }
+    }
+    try {
+      const svc = await getMemoryService()
+      const db = (svc as unknown as { db: { prepare: (sql: string) => { all: (...args: unknown[]) => Array<Record<string, unknown>> } } }).db
+      const rows = db
+        .prepare('SELECT tool, args_json, result, ok, timestamp FROM tool_audit_log ORDER BY id DESC LIMIT 12')
+        .all() as Array<Record<string, unknown>>
+      return {
+        ok: true,
+        data: rows.map((r) => ({
+          tool: String(r['tool'] ?? ''),
+          argsJson: String(r['args_json'] ?? ''),
+          result: String(r['result'] ?? ''),
+          ok: r['ok'] === 1,
+          timestamp: String(r['timestamp'] ?? ''),
+        })),
+      }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  })
 
   ipcMain.handle(
     'aria:chat-response-stream',

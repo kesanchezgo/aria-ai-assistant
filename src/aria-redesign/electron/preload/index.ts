@@ -60,6 +60,8 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
   selectWhisperFile: (kind: 'executable' | 'model') =>
     ipcRenderer.invoke('aria:select-whisper-file', kind) as Promise<{ ok: boolean; path?: string; error?: string }>,
   visionCapture: () => ipcRenderer.invoke('aria:vision-capture'),
+  toolAuditRecent: () =>
+    ipcRenderer.invoke('aria:tool-audit-recent') as Promise<{ ok: boolean; data?: Array<{ tool: string; argsJson: string; result: string; ok: boolean; timestamp: string }>; error?: string }>,
   onPlannerReminder: (listener: (ev: { text: string; seed: string; dueIn: number }) => void) => {
     const wrapped = (_event: unknown, ev: { text: string; seed: string; dueIn: number }) => listener(ev)
     ipcRenderer.on('aria:planner-reminder', wrapped)
