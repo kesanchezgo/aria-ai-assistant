@@ -607,29 +607,10 @@ async function scenarioVoiceAndInterrupt(cdp) {
 }
 
 async function scenarioVision(cdp) {
-  // El modelo de pruebas (gpt-5.6-luna) no es multimodal: este escenario fija
-  // temporalmente un modelo de visión del proxy y restaura el original.
-  const visionModel = process.env.KIVA_ACCEPTANCE_VISION_MODEL || 'z-ai/glm-5.3-flash'
-  const originalModel = await cdp.eval(`(async () => {
-    const c = await window.ariaDesktop.getRuntimeConfig()
-    return c.chat?.model ?? ''
-  })()`)
-  try {
-    if (originalModel && originalModel !== visionModel) {
-      await cdp.eval(`(async () => {
-        await window.ariaDesktop.saveRuntimeConfig({ chat: { model: ${JSON.stringify(visionModel)} } })
-        return true
-      })()`)
-    }
-    await runVisionScenarios(cdp)
-  } finally {
-    if (originalModel && originalModel !== visionModel) {
-      await cdp.eval(`(async () => {
-        await window.ariaDesktop.saveRuntimeConfig({ chat: { model: ${JSON.stringify(originalModel)} } })
-        return true
-      })()`, 15_000).catch(() => {})
-    }
-  }
+  // El driver ya fija y restaura el modelo de visión (KIVA_ACCEPTANCE_VISION_MODEL,
+  // default deepseek-v4-flash-vision-exp): aquí solo se ejecutan los escenarios,
+  // sin un segundo switch de modelo que pise el del driver.
+  await runVisionScenarios(cdp)
 }
 
 async function runVisionScenarios(cdp) {
@@ -1058,7 +1039,31 @@ const main = async () => {
     if (want('1')) try { await calmDown(cdp); await scenarioChat(cdp); report('1. Chat streaming por UI', true, 'marcador presente en el prompt Y en la respuesta del asistente') } catch (e) { report('1. Chat streaming por UI', false, String(e).slice(0, 260)) }
     if (want('2')) try { await calmDown(cdp); const d = await scenarioTools(cdp); report('2. Tool calling + auditoria', true, d) } catch (e) { report('2. Tool calling + auditoria', false, String(e).slice(0, 260)) }
     if (want('2')) try { await calmDown(cdp); const d = await scenarioToolsMultiRound(cdp); report('2b. Loop multi-ronda (list-read)', true, d) } catch (e) { report('2b. Loop multi-ronda (list-read)', false, String(e).slice(0, 260)) }
-    if (want('4')) try { await calmDown(cdp); await scenarioVision(cdp) } catch (e) { report('4. Vision', false, String(e).slice(0, 260)) }
+    if (want('4')) try {
+      await calmDown(cdp)
+      // La visión exige un modelo multimodal: la ruta image_url del pool de
+      // texto (p.ej. deepseek-v4.1-flash:free) cae a un upstream sin saldo
+      // (402 insufficient_credits) aunque el texto del mismo modelo funcione.
+      const visionModel = process.env.KIVA_ACCEPTANCE_VISION_MODEL || 'cline-free/nemotron-3.5-super-vl'
+      if (visionModel && visionModel !== testModel) {
+        await cdp.eval(`(async () => {
+          await window.ariaDesktop.saveRuntimeConfig({ chat: { model: ${JSON.stringify(visionModel)} } })
+          return true
+        })()`)
+        console.log(`[acceptance] modelo de visión: ${visionModel}`)
+      }
+      await scenarioVision(cdp)
+    } catch (e) {
+      report('4. Vision', false, String(e).slice(0, 260))
+    } finally {
+      // restaurar el modelo de texto para los escenarios restantes
+      try {
+        await cdp.eval(`(async () => {
+          await window.ariaDesktop.saveRuntimeConfig({ chat: { model: ${JSON.stringify(testModel)} } })
+          return true
+        })()`, 15_000)
+      } catch { /* best-effort */ }
+    }
     if (want('5')) try { await calmDown(cdp); await scenarioOperator(cdp) } catch (e) { report('5. Operador', false, String(e).slice(0, 260)) }
   } catch (e) {
     report('arranque/conexion', false, String(e))

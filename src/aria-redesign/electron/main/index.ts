@@ -705,7 +705,9 @@ const buildRuntimeConfig = (settings: AppSettings | null) => {
     memory: {
       enabled: settings?.Memory?.Enabled !== false,
       freeze_owner_stylometry: settings?.Memory?.FreezeOwnerStylometry === true,
-      active_operator: settings?.Memory?.ActiveOperator?.trim() || 'owner',
+      // Autoridad de sesión: currentOperator es la ÚNICA fuente del operador
+      // activo (la copia en appsettings solo se escribe por aria:set-operator).
+      active_operator: currentOperator,
     },
     transcription: {
       enabled: transcription?.Enabled,
@@ -2409,9 +2411,9 @@ app.whenReady().then(async () => {
       return { ok: true, operator: nextOperator || currentOperator }
     }
     if (nextOperator === 'owner') {
-      // El acceptance corre desatendido: auto-acepta en sandbox
+      // El acceptance corre desatendido: bypass EXCLUSIVO del sandbox no empaquetado.
       if (process.env.KIVA_ACCEPTANCE === '1' && !app.isPackaged) {
-        currentOperator = nextOperator
+        // sin estado aquí: la elevación real ocurre tras la escritura atómica
       } else {
         const { response } = await dialog.showMessageBox({
           type: 'question',
@@ -2426,11 +2428,11 @@ app.whenReady().then(async () => {
         if (response !== 0) {
           return { ok: false, error: 'Cambio a OWNER cancelado por el usuario.' }
         }
-        currentOperator = nextOperator
       }
     }
     // Transición atómica: currentOperator cambia SOLO después de escribir
-    // exitosamente en appsettings. Si falla, no hay estado parcial.
+    // exitosamente en appsettings. Si falla, no hay estado parcial (ni en
+    // memoria ni en el tenant del servicio de memoria).
     const writeOk = await withSettingsLock(async () => {
       const writable = await loadSettingsForWrite()
       if (!writable.settingsPath || !writable.raw) return false
@@ -2447,6 +2449,13 @@ app.whenReady().then(async () => {
     currentOperator = nextOperator
     const service = await getMemoryService()
     service.setTenantContext({ active_operator: nextOperator })
+    // Sincronía inmediata de TODAS las ventanas: consola y HUD reciben el
+    // operador confirmado; la UI jamás lo cambia antes de este evento.
+    for (const win of [mainWindowRef, overlayWindowRef]) {
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('aria:operator-changed', { operator: nextOperator })
+      }
+    }
     return { ok: true, operator: nextOperator }
   })
   ipcMain.handle('aria:arm-display-capture', async (event) => {
@@ -2513,8 +2522,7 @@ app.whenReady().then(async () => {
       const results = await service.search(query, 3)
       return results.map((r) => `[${r.timestamp.slice(0, 10)}] ${r.summary}`).join(String.fromCharCode(10)) || 'Sin resultados.'
     }
-    const { settings: st } = await loadSettings()
-    const activeOp = st?.Memory?.ActiveOperator || 'owner'
+    const activeOp = currentOperator
     const entry = await executeAgentTool(payload.tool, payload.args ?? {}, memSearch, activeOp)
     // audit log en SQLite
     try {
@@ -2561,11 +2569,11 @@ app.whenReady().then(async () => {
   void getMemoryService()
     .then(async (service) => {
       const { settings } = await loadSettings()
+      // Boot: currentOperator se inicializa UNA VEZ desde appsettings; a
+      // partir de aquí la autoridad es de sesión (aria:set-operator) y
+      // buildRuntimeConfig solo la reporta.
+      currentOperator = settings?.Memory?.ActiveOperator?.trim() || 'owner'
       const runtime = buildRuntimeConfig(settings)
-      // sincronizar currentOperator con el valor persistido en appsettings
-      if (runtime.memory.active_operator) {
-        currentOperator = runtime.memory.active_operator
-      }
       service.setTenantContext(runtime.memory)
       service.status()
     })
@@ -2577,8 +2585,6 @@ app.whenReady().then(async () => {
     const { settingsPath, settings } = await loadSettings()
     if (!settingsPath) {
       const runtime = buildRuntimeConfig(null)
-      const service = await getMemoryService()
-      service.setTenantContext(runtime.memory)
       runtime.chat.hasApiKey = await hasChatApiKey()
       return {
         ...runtime,
@@ -2586,9 +2592,10 @@ app.whenReady().then(async () => {
       }
     }
 
+    // El tenant del servicio de memoria lo controla la SESIÓN (prewarm al
+    // arrancar, aria:set-operator en cada transición confirmada): una simple
+    // lectura de config NO reescribe el contexto del operador activo.
     const runtime = buildRuntimeConfig(settings)
-    const service = await getMemoryService()
-    service.setTenantContext(runtime.memory)
     runtime.chat.hasApiKey = await hasChatApiKey()
     return {
       ...runtime,
@@ -2725,8 +2732,6 @@ app.whenReady().then(async () => {
 `, 'utf-8')
           await rename(tmpPath, writable.settingsPath)
           invalidateSettingsCache()
-          const service = await getMemoryService()
-          service.setTenantContext(buildRuntimeConfig(next as AppSettings).memory)
 
           return {
             ok: true,
@@ -2819,7 +2824,7 @@ const auditToolEntry = async (entry: ToolAuditEntry): Promise<void> => {
           payload.instructions,
           (Array.isArray(payload.input) ? payload.input : []) as ChatInputItem[],
         )
-        const activeOperator = settings?.Memory?.ActiveOperator || 'owner'
+        const activeOperator = currentOperator
         const tools = activeOperator === 'owner' ? getAgentTools() : []
         const memSearch = async (query: string) => {
           const results = await getMemoryService().then((svc) => svc.search(query, 3))

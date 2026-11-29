@@ -66,7 +66,7 @@ import {
   ensureModeConversation,
   conversationVisibleToOperator,
 } from '../../lib/modeConversations'
-import { composeMurmurs, recordMurmur } from '../../lib/proactive'
+import { composeMurmurs, recordMurmur, configureProactiveTenant } from '../../lib/proactive'
 import { StreamingSTT } from '../../lib/streamingSTT'
 import { SentenceTTSScheduler } from '../../lib/sentenceTTS'
 import { buildBargeInLatencyReport } from '../../lib/bargeIn'
@@ -1592,6 +1592,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     try {
       const runtime = await loadRuntimeConfig()
       setOperatorLabel(runtime.memory.active_operator)
+      configureProactiveTenant(runtime.memory.active_operator)
       if (runtime.chat.provider === 'OpenAiCompatible') {
         const probe = await probeRuntimeChat()
         setApiConnection(probe.ok ? 'online' : 'offline')
@@ -1621,6 +1622,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       setVoiceEngine(backend.runtime.voice?.engine ?? 'F5')
       setTranscriptionRuntime(backend.runtime.transcription)
       setOperatorLabel(backend.runtime.memory.active_operator)
+      configureProactiveTenant(backend.runtime.memory.active_operator)
 
       const targetMic = backend.runtime.audio.targetSource === 'Microphone'
       setSysAudio(!targetMic)
@@ -1788,27 +1790,66 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     }
   }
 
-  const handleOperatorChange = (operator: string) => {
-    const nextOperator = operator.trim() || 'owner'
-    setOperatorLabel(nextOperator)
+  // Aplica SOLO operadores confirmados por main (autoridad de sesión). Se
+  // llama desde el resultado de setOperator y desde el evento
+  // aria:operator-changed que main difunde a consola y HUD.
+  const lastConfirmedOperatorRef = useRef(operatorLabel)
+  const applyConfirmedOperator = useCallback((confirmed: string) => {
+    if (lastConfirmedOperatorRef.current === confirmed) return
+    lastConfirmedOperatorRef.current = confirmed
+    // Operaciones en vuelo del operador saliente: stream, TTS y escucha se
+    // abortan ANTES de mostrar el contexto del nuevo interlocutor.
+    const activeStreamId = (window as unknown as Record<string, unknown>).__activeChatStreamId as string | undefined
+    if (activeStreamId) void window.ariaDesktop?.chatStreamAbort?.(activeStreamId)
+    abortRef.current?.abort()
+    abortRef.current = null
+    sentenceTTSRef.current?.stop()
+    stopKivaVoiceRef.current()
+    void window.ariaDesktop?.voiceStop?.()
+    stopListening()
     // L0 nunca cruza tenants. L1 se conserva por operador en backend; la
     // nueva sesión visible empieza limpia para evitar fugas en la UI.
     setMessages([])
     conversationIdRef.current = ''
     setConversationId('')
+    setThinking(false)
+    setLiveThroughput(null)
+    setSpeakingMessageId(null)
+    setOperatorLabel(confirmed)
+    // El log proactivo también es por-tenant: los murmullos y recordatorios
+    // del planner del operador saliente no cruzan al nuevo.
+    configureProactiveTenant(confirmed)
     play('toggle')
     toast(
-      `Interlocutor · ${nextOperator === 'owner' ? 'OWNER' : nextOperator === 'mateo' ? 'FAMILY · MATEO' : 'STRANGER'}`,
-      { accent: nextOperator === 'owner' ? '#38bdf8' : nextOperator === 'mateo' ? '#10b981' : '#f59e0b' },
+      `Interlocutor · ${confirmed === 'owner' ? 'OWNER' : confirmed === 'mateo' ? 'FAMILY · MATEO' : 'STRANGER'}`,
+      { accent: confirmed === 'owner' ? '#38bdf8' : confirmed === 'mateo' ? '#10b981' : '#f59e0b' },
     )
-    void window.ariaDesktop?.setOperator?.(nextOperator).then((result) => {
-      if (!result.ok) {
-        setApiStatusText(`Operador solo local: ${result.error ?? 'no se pudo guardar'}`)
+  }, [stopListening])
+
+  const handleOperatorChange = (operator: string) => {
+    const nextOperator = operator.trim() || 'owner'
+    // La UI JAMÁS cambia el operador antes de la confirmación de main: si el
+    // dueño cancela el diálogo, label, L0 y permisos quedan intactos.
+    void (async () => {
+      const result = await window.ariaDesktop?.setOperator?.(nextOperator)
+      if (!result?.ok) {
+        toast(result?.error || 'No se pudo cambiar el operador.', { tone: 'warn', accent: '#f59e0b' })
+        return
       }
-    }).catch(() => {
-      setApiStatusText('Operador solo local: no se pudo guardar en runtime.')
+      if (result.operator) applyConfirmedOperator(result.operator)
+    })().catch(() => {
+      toast('No se pudo guardar el operador en runtime.', { tone: 'warn', accent: '#f59e0b' })
     })
   }
+
+  // Sincronía con la autoridad de sesión: main difunde el operador
+  // confirmado a TODAS las ventanas (consola y HUD).
+  useEffect(() => {
+    const unsubscribe = window.ariaDesktop?.onOperatorChanged?.((ev) => {
+      applyConfirmedOperator(ev.operator)
+    })
+    return () => unsubscribe?.()
+  }, [applyConfirmedOperator])
 
   const sendManualMessage = () => {
     const clean = inputText.trim()

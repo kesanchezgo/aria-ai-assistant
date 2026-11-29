@@ -327,6 +327,9 @@ interface AriaDesktopBridge {
   selectWhisperFile?: (kind: 'executable' | 'model') => Promise<{ ok: boolean; path?: string; error?: string }>
   voiceStop?: () => Promise<{ ok: boolean; cancelled: boolean }>
   setOperator?: (operator: string) => Promise<{ ok: boolean; operator?: string; error?: string }>
+  /** Evento de main tras una transición de operador CONFIRMADA: consola y
+   *  HUD sincronizan con la autoridad de sesión, nunca antes. */
+  onOperatorChanged?: (listener: (ev: { operator: string }) => void) => () => void
   voiceSynthesize?: (payload: {
     text?: string
     engine?: string

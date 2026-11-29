@@ -32,6 +32,7 @@ import { DEFAULT_API_RUNTIME_CONFIG } from '../../lib/ariaApi'
 import { KivaWordmark } from './KivaMark'
 import { InstrumentFrame } from './InstrumentFrame'
 import { LockOverlay } from './LockOverlay'
+import { ConsentDialog } from './ConsentDialog'
 import { AmbientSlider, AmbientToggle, useAmbientFlag } from './AmbientSettings'
 
 type SettingsTab =
@@ -723,6 +724,7 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'ok' | 'error'>('idle')
   const [saveMessage, setSaveMessage] = useState('')
   const [memoryResetState, setMemoryResetState] = useState<'idle' | 'resetting' | 'ok' | 'error'>('idle')
+  const [resetDialogOpen, setResetDialogOpen] = useState(false)
   const [memoryResetMessage, setMemoryResetMessage] = useState('')
   const [voiceEnvStatuses, setVoiceEnvStatuses] = useState<VoiceEngineEnvStatus[]>([])
   const [voiceInstallInFlight, setVoiceInstallInFlight] = useState<Record<string, boolean>>({})
@@ -804,6 +806,12 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
     void refreshVoiceEnvStatus()
   }, [open, activeTab])
 
+  // El selector ACTIVE OPERATOR refleja la autoridad de sesión confirmada
+  // (prop operatorLabel), no una promesa de cambio pendiente.
+  useEffect(() => {
+    setForm((prev) => (prev.memoryActiveOperator === operatorLabel ? prev : { ...prev, memoryActiveOperator: operatorLabel }))
+  }, [operatorLabel])
+
   // Progreso de instalación en vivo (líneas de pip) + refresco al terminar.
   useEffect(() => {
     if (!open) {
@@ -851,18 +859,14 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
     setMemoryResetMessage('')
   }
 
+  // window.confirm/prompt NO existen como UI usable en Electron (prompt
+  // devuelve null y cancelaría siempre): el consentimiento pasa por
+  // ConsentDialog kind="reset" con keyword, y la confirmación nativa de
+  // electron/memory/ipc.ts sigue actuando por encima.
   const runFactoryReset = async () => {
     if (!window.ariaDesktop?.memoryFactoryReset) {
       setMemoryResetState('error')
       setMemoryResetMessage('El reset de memoria solo está disponible en la aplicación de escritorio.')
-      return
-    }
-    if (!window.confirm('Esto borrará toda la memoria de KIVA, incluyendo recuerdos, tareas, estilometría, vínculos, aspiraciones y forense. El esquema se conservará. ¿Continuar?')) {
-      return
-    }
-    if (window.prompt('Medida de seguridad: escribe RESET para confirmar la destrucción total de datos.') !== 'RESET') {
-      setMemoryResetState('error')
-      setMemoryResetMessage('Reset cancelado: la confirmación escrita no coincidió.')
       return
     }
     setMemoryResetState('resetting')
@@ -1897,7 +1901,9 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
                           key={op.id}
                           type="button"
                           onClick={() => {
-                            updateField('memoryActiveOperator', op.id)
+                            // Sin actualización optimista: el form sigue a la
+                            // autoridad de sesión (prop operatorLabel) cuando
+                            // main confirma; si se cancela, nada cambia.
                             onOperatorChange?.(op.id)
                           }}
                           className="rounded px-2 py-1 font-mono text-[10px] tracking-[0.1em] transition-colors"
@@ -1962,11 +1968,35 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
                     running={memoryResetState === 'resetting' ? 'RUNNING…' : undefined}
                     ok={memoryResetState === 'ok' ? 'OK ✓' : undefined}
                     disabled={memoryResetState === 'resetting'}
-                    onClick={() => void runFactoryReset()}
+                    onClick={() => setResetDialogOpen(true)}
                   />
                   {memoryResetState === 'ok' ? (
                     <p className="w-full font-mono text-[9.5px] leading-relaxed text-ink-600">{memoryResetMessage}</p>
                   ) : null}
+                  <ConsentDialog
+                    open={resetDialogOpen}
+                    kind="reset"
+                    title="Reiniciar memoria de fábrica"
+                    message="Esto borrará toda la memoria de KIVA: recuerdos, tareas, estilometría, vínculos, aspiraciones y forense. El esquema se conservará. La operación es irreversible y main pedirá una confirmación nativa adicional."
+                    confirmLabel="BORRAR MEMORIA"
+                    keyword="RESET"
+                    busy={memoryResetState === 'resetting'}
+                    error={memoryResetState === 'error' ? memoryResetMessage : null}
+                    onClose={() => {
+                      if (memoryResetState === 'resetting') return
+                      setResetDialogOpen(false)
+                      if (memoryResetState === 'error') {
+                        setMemoryResetState('idle')
+                        setMemoryResetMessage('')
+                      }
+                    }}
+                    onConfirm={() => {
+                      void (async () => {
+                        await runFactoryReset()
+                        setResetDialogOpen(false)
+                      })()
+                    }}
+                  />
                   {memoryResetState === 'error' ? (
                     <p className="w-full font-mono text-[9.5px] leading-relaxed text-rose-warn">{memoryResetMessage}</p>
                   ) : null}

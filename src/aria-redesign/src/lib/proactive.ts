@@ -19,6 +19,24 @@ export type LogEntry = {
   murmur: Murmur
   at: number // epoch ms
   acted: boolean // did the operator turn it into a query?
+  /** Tenant dueño de la observación: lo que KIVA notó bajo `owner` jamás
+   *  aparece en el ProactiveLog de `mateo` o `stranger` (y viceversa). */
+  tenant: string
+}
+
+/**
+ * Autoridad de tenant del log: cada entrada se graba y se lee bajo el
+ * operador activo CONFIRMADO. MainWindow la fija en el arranque y en cada
+ * transición de operador (applyConfirmedOperator).
+ */
+let activeTenant = 'owner'
+export function configureProactiveTenant(tenant: string) {
+  const next = tenant.trim() || 'owner'
+  if (next === activeTenant) return
+  activeTenant = next
+  // El snapshot visible cambia con el tenant: emitir para que badge y lista
+  // muestren SOLO las observaciones del interlocutor activo.
+  emit()
 }
 
 const STORE_KEY = 'kiva-proactive-log'
@@ -31,7 +49,12 @@ function load(): LogEntry[] {
     const parsed = JSON.parse(raw) as LogEntry[]
     if (!Array.isArray(parsed)) return []
     // Keep only well-formed entries (schema may drift between builds).
-    return parsed.filter((e) => e && e.key && e.murmur && typeof e.at === 'number').slice(0, 40)
+    // Entradas legadas sin tenant: se atribuyen a owner (único operador que
+    // existía antes del aislamiento) — jamás se fugan a secundarios.
+    return parsed
+      .filter((e) => e && e.key && e.murmur && typeof e.at === 'number')
+      .map((e) => ({ ...e, tenant: e.tenant || 'owner' }))
+      .slice(0, 40)
   } catch {
     return []
   }
@@ -54,7 +77,7 @@ const emit = () => {
 /** Record that KIVA surfaced an observation. Returns the entry key. */
 export function recordMurmur(m: Murmur): string {
   const key = `${m.id}-${Date.now()}`
-  log = [{ key, murmur: m, at: Date.now(), acted: false }, ...log].slice(0, 40)
+  log = [{ key, murmur: m, at: Date.now(), acted: false, tenant: activeTenant }, ...log].slice(0, 40)
   emit()
   return key
 }
@@ -63,7 +86,7 @@ export function recordMurmur(m: Murmur): string {
 export function markActed(key: string) {
   let changed = false
   log = log.map((e) => {
-    if (e.key === key && !e.acted) {
+    if (e.key === key && !e.acted && e.tenant === activeTenant) {
       changed = true
       return { ...e, acted: true }
     }
@@ -72,10 +95,20 @@ export function markActed(key: string) {
   if (changed) emit()
 }
 
+/** Limpia SOLO las observaciones del tenant activo; las de otros
+ *  interlocutores se conservan para cuando vuelvan. */
 export function clearProactiveLog() {
-  if (log.length === 0) return
-  log = []
+  const remaining = log.filter((e) => e.tenant !== activeTenant)
+  if (remaining.length === log.length) return
+  log = remaining
   emit()
+}
+
+/** Lectura directa del snapshot filtrado por tenant activo: la superficie
+ *  no-React (lib, tests, HUD no montado) usa esto; los componentes usan
+ *  useProactiveLog. */
+export function snapshotProactiveLog(): LogEntry[] {
+  return snapshot()
 }
 
 function subscribe(cb: () => void) {
@@ -98,7 +131,7 @@ function subscribe(cb: () => void) {
 
 const EMPTY: LogEntry[] = []
 function snapshot() {
-  return log
+  return log.filter((e) => e.tenant === activeTenant)
 }
 function serverSnapshot() {
   return EMPTY

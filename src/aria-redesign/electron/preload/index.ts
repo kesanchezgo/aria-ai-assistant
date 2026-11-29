@@ -46,6 +46,11 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
   acceptanceIdentity: () => ipcRenderer.invoke('aria:acceptance-identity') as Promise<{ runId: string | null; dbPath: string | null; acceptance: boolean }>,
   setOperator: (operator: string) =>
     ipcRenderer.invoke('aria:set-operator', operator) as Promise<{ ok: boolean; operator?: string; error?: string }>,
+  onOperatorChanged: (listener: (ev: { operator: string }) => void) => {
+    const wrapped = (_event: unknown, ev: { operator: string }) => listener(ev)
+    ipcRenderer.on('aria:operator-changed', wrapped)
+    return () => { ipcRenderer.removeListener('aria:operator-changed', wrapped) }
+  },
   selectWhisperFile: (kind: 'executable' | 'model') =>
     ipcRenderer.invoke('aria:select-whisper-file', kind) as Promise<{ ok: boolean; path?: string; error?: string }>,
   visionCapture: () => ipcRenderer.invoke('aria:vision-capture'),
