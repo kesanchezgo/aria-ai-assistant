@@ -1031,7 +1031,7 @@ const main = async () => {
     report('0. Migracion: sin ApiKey en claro en appsettings', true)
 
     // modelo de pruebas
-    const testModel = process.env.KIVA_ACCEPTANCE_MODEL || 'qoder/qwen3.8-flash'
+    const testModel = process.env.KIVA_ACCEPTANCE_MODEL || 'deepseek-v4.1-flash:free'
     originalModel = rt.model
     if (testModel && rt.model !== testModel) {
       await cdp.eval(`(async () => {
