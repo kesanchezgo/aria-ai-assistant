@@ -726,6 +726,14 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
   const [saveMessage, setSaveMessage] = useState('')
   const [memoryResetState, setMemoryResetState] = useState<'idle' | 'resetting' | 'ok' | 'error'>('idle')
   const [resetDialogOpen, setResetDialogOpen] = useState(false)
+  // Gestión del PIN del dueño (auditoría PASO 0): definir el primero o
+  // rotarlo verificando el vigente. Solo visible en sesión OWNER.
+  const [pinConfigured, setPinConfigured] = useState<boolean | null>(null)
+  const [pinCurrent, setPinCurrent] = useState('')
+  const [pinNew, setPinNew] = useState('')
+  const [pinConfirm, setPinConfirm] = useState('')
+  const [pinBusy, setPinBusy] = useState(false)
+  const [pinMsg, setPinMsg] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null)
   const [memoryResetMessage, setMemoryResetMessage] = useState('')
   const [voiceEnvStatuses, setVoiceEnvStatuses] = useState<VoiceEngineEnvStatus[]>([])
   const [voiceInstallInFlight, setVoiceInstallInFlight] = useState<Record<string, boolean>>({})
@@ -760,6 +768,8 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
     let alive = true
 
     void (async () => {
+      const status = await window.ariaDesktop?.ownerAuthStatus?.()
+      if (alive) setPinConfigured(status?.configured === true)
       const runtime = await loadRuntimeConfig()
       if (!alive) {
         return
@@ -1897,6 +1907,78 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
                   <Toggle on={form.memoryFreezeOwnerStylometry} onChange={(v) => updateField('memoryFreezeOwnerStylometry', v)} />
                 </Field>
 
+                {operatorLabel === 'owner' && pinConfigured !== null ? (
+                  <div className="rounded-md border border-hairline p-3">
+                    <p className="font-mono text-[9.5px] tracking-[0.18em] text-ink-600">PIN DEL DUEÑO</p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-ink-400">
+                      {pinConfigured
+                        ? 'Ya existe un PIN. Para rotarlo, verifica el vigente y define el nuevo (mínimo 4 caracteres).'
+                        : 'Sin PIN definido: hasta que lo definas no podrás abandonar la sesión OWNER ni elevarte desde otro operador.'}
+                    </p>
+                    {pinConfigured ? (
+                      <input
+                        type="password"
+                        placeholder="PIN actual"
+                        value={pinCurrent}
+                        onChange={(e) => setPinCurrent(e.target.value)}
+                        autoComplete="off"
+                        className="mt-2 w-full rounded-md border border-hairline bg-obsidian px-3 py-1.5 font-mono text-xs text-ink-100 outline-none focus:border-sky-core/60"
+                      />
+                    ) : null}
+                    <input
+                      type="password"
+                      placeholder={pinConfigured ? 'PIN nuevo' : 'PIN nuevo (mínimo 4 caracteres)'}
+                      value={pinNew}
+                      onChange={(e) => setPinNew(e.target.value)}
+                      autoComplete="off"
+                      className="mt-2 w-full rounded-md border border-hairline bg-obsidian px-3 py-1.5 font-mono text-xs text-ink-100 outline-none focus:border-sky-core/60"
+                    />
+                    <input
+                      type="password"
+                      placeholder="Confirmar PIN nuevo"
+                      value={pinConfirm}
+                      onChange={(e) => setPinConfirm(e.target.value)}
+                      autoComplete="off"
+                      className="mt-2 w-full rounded-md border border-hairline bg-obsidian px-3 py-1.5 font-mono text-xs text-ink-100 outline-none focus:border-sky-core/60"
+                    />
+                    {pinMsg ? (
+                      <p
+                        role="status"
+                        className="mt-2 font-mono text-[10px]"
+                        style={{ color: pinMsg.tone === 'ok' ? 'var(--color-emerald-ok)' : 'var(--color-rose-warn)' }}
+                      >
+                        {pinMsg.text}
+                      </p>
+                    ) : null}
+                    <button
+                      type="button"
+                      disabled={pinBusy || pinNew.length < 4 || pinNew !== pinConfirm || (pinConfigured === true && pinCurrent.length === 0)}
+                      onClick={() => {
+                        setPinBusy(true)
+                        setPinMsg(null)
+                        void (async () => {
+                          const result = await window.ariaDesktop?.ownerSetPin?.({
+                            currentPin: pinCurrent || undefined,
+                            newPin: pinNew,
+                          })
+                          if (result?.ok) {
+                            setPinConfigured(true)
+                            setPinCurrent('')
+                            setPinNew('')
+                            setPinConfirm('')
+                            setPinMsg({ tone: 'ok', text: pinConfigured ? 'PIN rotado y verificado.' : 'PIN del dueño definido.' })
+                          } else {
+                            setPinMsg({ tone: 'warn', text: result?.error || 'No se pudo actualizar el PIN.' })
+                          }
+                        })().catch(() => setPinMsg({ tone: 'warn', text: 'No se pudo contactar al proceso principal.' })).finally(() => setPinBusy(false))
+                      }}
+                      className="mt-2 rounded-md border px-3 py-1.5 font-mono text-[10px] tracking-[0.12em] transition-all duration-200 active:scale-[0.98] disabled:opacity-40"
+                      style={{ borderColor: 'var(--color-sky-core)', color: 'var(--color-sky-core)' }}
+                    >
+                      {pinBusy ? 'GUARDANDO…' : pinConfigured ? 'ROTAR PIN' : 'DEFINIR PIN'}
+                    </button>
+                  </div>
+                ) : null}
                 <Field label="ACTIVE OPERATOR" help="Quién está interactuando ahora con KIVA. Determina el tono, los permisos y los niveles de memoria accesibles según la confianza de esa persona.">
                   <div className="flex rounded-md border border-hairline p-0.5">
                     {OPERATORS.map((op) => {

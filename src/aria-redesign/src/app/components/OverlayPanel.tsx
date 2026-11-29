@@ -52,6 +52,7 @@ import ListenControl from './ListenControl'
 import { faultColor, type Fault } from './SystemAlert'
 import { LENS_META, listenLabel, STATE_UI } from '../lensMeta'
 import { useProactiveLog, configureProactiveTenant } from '../../lib/proactive'
+import { configureChatHistoryOperator } from '../../lib/chatProvider'
 
 interface OverlayPanelProps {
   onBackToPanel: () => void
@@ -2421,7 +2422,12 @@ export default function OverlayPanel({
     let alive = true
     void loadRuntimeConfig()
       .then((runtime) => {
-        if (alive) setHudOperator(runtime.memory.active_operator || 'owner')
+        if (!alive) return
+        const operator = runtime.memory.active_operator || 'owner'
+        setHudOperator(operator)
+        // Copias de módulo del HUD alineadas con la autoridad de arranque.
+        configureProactiveTenant(operator)
+        configureChatHistoryOperator(operator)
       })
       .catch(() => {
         // Sin puente (web preview): el footer queda en reposo honesto.
@@ -2454,10 +2460,16 @@ export default function OverlayPanel({
       setOverlaySpeakingMessageId(null)
       // contexto del operador saliente fuera de la vista del HUD
       setMsgs([])
-      setFieldCards((prev) => prev.map((c) => ({ ...c, fresh: false })))
+      // Las tarjetas holográficas proyectadas contienen memorias L2, hechos
+      // de perfil y respuestas del operador saliente: se vacían, no se
+      // desvanecen (revisión PASO 0.2).
+      setFieldCards([])
       setTextInput('')
       setHudOperator(ev.operator)
       configureProactiveTenant(ev.operator)
+      // El HUD corre en su propio BrowserWindow (módulos independientes):
+      // su copia de chatProvider también sigue la autoridad de sesión.
+      configureChatHistoryOperator(ev.operator)
     })
     return () => unsubscribe?.()
   }, [])

@@ -118,3 +118,90 @@ export async function ensureCredential(userDataDir: string, pin: string): Promis
     return { ok: false, error: error instanceof Error ? error.message : String(error) }
   }
 }
+
+// ── Máquina de decisión de operador (pura, testeada) ────────────────────────
+// La política de elevación/abandono de OWNER vive aquí como función pura; los
+// handlers de main SOLO ejecutan la decisión (hash, escritura atómica,
+// broadcast). Revisión PASO 0: el estado intermedio (credencial no definida,
+// sesión no-owner) jamás ofrece una vía para quedarse con la sesión owner.
+
+export interface OwnerAuthState {
+  currentOperator: string
+  /** La credencial EXISTE en disco (loadCredential !== null). */
+  credentialConfigured: boolean
+  /** Bypass exclusivo del acceptance (KIVA_ACCEPTANCE=1 y no empaquetado). */
+  acceptanceSandbox: boolean
+}
+
+export type OperatorDecision =
+  | { kind: 'commit'; operator: string }
+  /** Pedir verificación del PIN al dueño (sin ofrecer setup). */
+  | { kind: 'need-verify' }
+  /** Pedir DEFINIR el PIN antes de continuar (solo saliendo de owner). */
+  | { kind: 'need-setup'; pendingOperator: string }
+  | { kind: 'reject'; error: string }
+
+/** Decisión para aria:set-operator(target). */
+export function decideSetOperator(state: OwnerAuthState, target: string): OperatorDecision {
+  const targetOperator = (target || '').trim() || 'owner'
+  if (targetOperator === state.currentOperator) {
+    return { kind: 'commit', operator: state.currentOperator }
+  }
+  if (state.acceptanceSandbox) {
+    return { kind: 'commit', operator: targetOperator }
+  }
+  if (targetOperator === 'owner') {
+    // Sin credencial en disco jamás se ofrece setup desde una sesión no
+    // owner (secuestro): la elevación exige verificación de un PIN que
+    // necesariamente existe.
+    if (!state.credentialConfigured) {
+      return {
+        kind: 'reject',
+        error: 'No hay PIN de dueño configurado; el dueño real debe definirlo desde su sesión OWNER.',
+      }
+    }
+    return { kind: 'need-verify' }
+  }
+  // Salir de owner: el dueño NO abandona la sesión sin credencial — si lo
+  // hiciera, un secundario podría quedarse el equipo y el dueño real quedaría
+  // sin forma de volver (no habría PIN contra el que verificar).
+  if (state.currentOperator === 'owner' && !state.credentialConfigured) {
+    return { kind: 'need-setup', pendingOperator: targetOperator }
+  }
+  return { kind: 'commit', operator: targetOperator }
+}
+
+export type VerifyDecision =
+  | { kind: 'commit'; operator: string }
+  | { kind: 'create-pin' }
+  | { kind: 'need-setup' }
+  | { kind: 'reject'; error: string; retryable?: boolean }
+
+/** Decisión para aria:owner-verify({ pin, setup }). pinVerified ya computado
+ *  por el llamador (hash timing-safe); aquí solo vive la POLÍTICA. */
+export function decideOwnerVerify(
+  state: OwnerAuthState,
+  payload: { setup?: boolean; pinVerified?: boolean },
+): VerifyDecision {
+  if (payload.setup === true) {
+    // Definir el PIN exige sesión OWNER vigente: un secundario jamás crea la
+    // credencial del dueño (secuestro de cuenta, revisión A2).
+    if (state.currentOperator !== 'owner') {
+      return { kind: 'reject', error: 'Definir el PIN del dueño exige la sesión OWNER vigente.' }
+    }
+    if (state.credentialConfigured) {
+      return { kind: 'reject', error: 'Ya existe un PIN de dueño; verifícalo en lugar de definir uno nuevo.' }
+    }
+    return { kind: 'create-pin' }
+  }
+  if (!state.credentialConfigured) {
+    // Sin credencial y sin setup: si la sesión es owner, el flujo correcto es
+    // DEFINIR (need-setup); si no lo es, elevación imposible por diseño.
+    if (state.currentOperator === 'owner') return { kind: 'need-setup' }
+    return { kind: 'reject', error: 'No hay PIN de dueño configurado; el dueño real debe definirlo desde su sesión OWNER.' }
+  }
+  if (!payload.pinVerified) {
+    return { kind: 'reject', error: 'PIN del dueño incorrecto.', retryable: true }
+  }
+  return { kind: 'commit', operator: 'owner' }
+}

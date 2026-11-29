@@ -1841,13 +1841,15 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     )
   }, [stopListening])
 
-  // Verificación real del dueño: main responde needsOwnerAuth cuando la
-  // elevación exige el PIN (setup=true la primera vez, verify después).
-  const [ownerAuth, setOwnerAuth] = useState<{ open: boolean; setup: boolean; busy: boolean; error: string | null }>({
+  // Verificación real del dueño: main responde needsOwnerAuth (elevación con
+  // PIN existente) o needsOwnerSetup (el dueño sale de owner sin PIN definido:
+  // define el PIN y el cambio solicitado se completa solo, pendingOperator).
+  const [ownerAuth, setOwnerAuth] = useState<{ open: boolean; setup: boolean; busy: boolean; error: string | null; pendingOperator: string | null }>({
     open: false,
     setup: false,
     busy: false,
     error: null,
+    pendingOperator: null,
   })
 
   const submitOwnerPin = (pin: string) => {
@@ -1855,14 +1857,26 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     void (async () => {
       const result = await window.ariaDesktop?.ownerVerify?.({ pin, setup: ownerAuth.setup })
       if (result?.ok && result.operator) {
-        setOwnerAuth({ open: false, setup: false, busy: false, error: null })
         applyConfirmedOperator(result.operator)
+        // El dueño definió su PIN para abandonar owner: completar el cambio
+        // que pidió originalmente (revisión PASO 0, sin fricción).
+        const pending = ownerAuth.pendingOperator
+        if (pending && pending !== 'owner') {
+          const retry = await window.ariaDesktop?.setOperator?.(pending)
+          if (retry?.ok && retry.operator) {
+            setOwnerAuth({ open: false, setup: false, busy: false, error: null, pendingOperator: null })
+            applyConfirmedOperator(retry.operator)
+            return
+          }
+          setOwnerAuth({ open: false, setup: false, busy: false, error: null, pendingOperator: null })
+          toast(retry?.error || 'PIN definido; repite el cambio de operador.', { tone: 'warn', accent: '#f59e0b' })
+          return
+        }
+        setOwnerAuth({ open: false, setup: false, busy: false, error: null, pendingOperator: null })
         return
       }
-      if (result?.needsSetup) {
-        setOwnerAuth({ open: true, setup: true, busy: false, error: null })
-        return
-      }
+      // SIN rama que ofrezca setup desde un operador secundario: main lo
+      // rechazaría siempre (revisión PASO 0) — se muestra el error tal cual.
       setOwnerAuth((prev) => ({ ...prev, busy: false, error: result?.error || 'PIN incorrecto.' }))
     })().catch(() => {
       setOwnerAuth((prev) => ({ ...prev, busy: false, error: 'No se pudo verificar con el proceso principal.' }))
@@ -1877,7 +1891,14 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       const result = await window.ariaDesktop?.setOperator?.(nextOperator)
       if (!result?.ok) {
         if (result?.needsOwnerAuth) {
-          setOwnerAuth({ open: true, setup: result.setup === true, busy: false, error: null })
+          // Elevación con credencial existente: verificar.
+          setOwnerAuth({ open: true, setup: false, busy: false, error: null, pendingOperator: null })
+          return
+        }
+        if (result?.needsOwnerSetup) {
+          // El dueño sale de owner sin PIN: definirlo AHORA y completar el
+          // cambio automáticamente (pendingOperator).
+          setOwnerAuth({ open: true, setup: true, busy: false, error: null, pendingOperator: nextOperator })
           return
         }
         toast(result?.error || 'No se pudo cambiar el operador.', { tone: 'warn', accent: '#f59e0b' })
@@ -2653,7 +2674,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         setup={ownerAuth.setup}
         busy={ownerAuth.busy}
         error={ownerAuth.error}
-        onClose={() => setOwnerAuth({ open: false, setup: false, busy: false, error: null })}
+        onClose={() => setOwnerAuth({ open: false, setup: false, busy: false, error: null, pendingOperator: null })}
         onSubmit={submitOwnerPin}
       />
       <ModePresetManagerModal

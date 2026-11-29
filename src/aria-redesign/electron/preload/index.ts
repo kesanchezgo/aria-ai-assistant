@@ -50,6 +50,8 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
     ipcRenderer.invoke('aria:owner-auth-status') as Promise<{ ok: boolean; configured?: boolean; error?: string }>,
   ownerVerify: (payload: { pin: string; setup?: boolean }) =>
     ipcRenderer.invoke('aria:owner-verify', payload) as Promise<{ ok: boolean; operator?: string; error?: string; needsSetup?: boolean }>,
+  ownerSetPin: (payload: { currentPin?: string; newPin: string }) =>
+    ipcRenderer.invoke('aria:owner-set-pin', payload) as Promise<{ ok: boolean; error?: string }>,
   onOperatorChanged: (listener: (ev: { operator: string }) => void) => {
     const wrapped = (_event: unknown, ev: { operator: string }) => listener(ev)
     ipcRenderer.on('aria:operator-changed', wrapped)

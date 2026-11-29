@@ -329,6 +329,7 @@ interface AriaDesktopBridge {
   setOperator?: (operator: string) => Promise<{ ok: boolean; operator?: string; error?: string; needsOwnerAuth?: boolean; setup?: boolean; needsOwnerSetup?: boolean }>
   ownerAuthStatus?: () => Promise<{ ok: boolean; configured?: boolean; error?: string }>
   ownerVerify?: (payload: { pin: string; setup?: boolean }) => Promise<{ ok: boolean; operator?: string; error?: string; needsSetup?: boolean }>
+  ownerSetPin?: (payload: { currentPin?: string; newPin: string }) => Promise<{ ok: boolean; error?: string }>
   /** Evento de main tras una transición de operador CONFIRMADA: consola y
    *  HUD sincronizan con la autoridad de sesión, nunca antes. */
   onOperatorChanged?: (listener: (ev: { operator: string }) => void) => () => void

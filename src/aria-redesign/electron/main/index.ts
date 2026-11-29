@@ -23,7 +23,7 @@ import { getAgentTools, executeAgentTool } from './tools-agent'
 import type { ToolAuditEntry } from './tools-agent'
 import { runAgentStreamLoop } from './agentLoop'
 import { applyWhisperFileSelection } from './whisperFile'
-import { ensureCredential, loadCredential, verifyPin } from './ownerAuth'
+import { decideOwnerVerify, decideSetOperator, ensureCredential, loadCredential, validatePin, verifyPin } from './ownerAuth'
 import { DEFAULT_VOICE_ENGINE, isKnownVoiceEngine } from '../../src/shared/voiceDefaults'
 
 interface AppSettings {
@@ -2465,18 +2465,19 @@ app.whenReady().then(async () => {
     const pin = typeof payload?.pin === 'string' ? payload.pin : ''
     const userDataDir = activeUserDataDir()
     const credential = await loadCredential(userDataDir)
+    const state = {
+      currentOperator,
+      credentialConfigured: credential !== null,
+      acceptanceSandbox: process.env.KIVA_ACCEPTANCE === '1' && !app.isPackaged,
+    }
+    // POLÍTICA pura (testeada): el handler solo ejecuta la decisión.
+    let pinVerified = false
+    if (credential && payload?.setup !== true) {
+      pinVerified = await verifyPin(credential, pin)
+    }
+    const decision = decideOwnerVerify(state, { setup: payload?.setup === true, pinVerified })
 
-    if (payload?.setup === true) {
-      // BRECHA DE SECUESTRO (revisión A2): un operador secundario NO puede
-      // definir el PIN del dueño. La definición exige sesión OWNER vigente;
-      // si la sesión no es owner y no hay credencial, la elevación es
-      // imposible por diseño (el dueño real define su PIN estando en owner).
-      if (currentOperator !== 'owner') {
-        return { ok: false, error: 'Definir el PIN del dueño exige la sesión OWNER vigente.' }
-      }
-      if (credential) {
-        return { ok: false, error: 'Ya existe un PIN de dueño; verifícalo en lugar de definir uno nuevo.' }
-      }
+    if (decision.kind === 'create-pin') {
       const created = await ensureCredential(userDataDir, pin)
       if (!created.ok) {
         return { ok: false, error: created.error }
@@ -2484,20 +2485,47 @@ app.whenReady().then(async () => {
       ownerPinFailures = 0
       return commitOperator('owner')
     }
-
-    if (!credential) {
+    if (decision.kind === 'need-setup') {
       return { ok: false, error: 'No hay PIN de dueño configurado; define uno primero.', needsSetup: true }
     }
-    if (!(await verifyPin(credential, pin))) {
-      // Fricción creciente por intentos fallidos (análogo server-side del
-      // rate limit): 0.5s por fallo acumulado, techo 5s.
-      ownerPinFailures += 1
-      const delay = Math.min(5_000, 400 * ownerPinFailures)
-      await new Promise((r) => setTimeout(r, delay))
-      return { ok: false, error: 'PIN del dueño incorrecto.' }
+    if (decision.kind === 'reject') {
+      if (decision.retryable) {
+        // Fricción creciente por intentos fallidos: 0.4s por fallo, techo 5s.
+        ownerPinFailures += 1
+        const delay = Math.min(5_000, 400 * ownerPinFailures)
+        await new Promise((r) => setTimeout(r, delay))
+      }
+      return { ok: false, error: decision.error }
     }
     ownerPinFailures = 0
-    return commitOperator('owner')
+    return commitOperator(decision.operator)
+  })
+
+  ipcMain.handle('aria:owner-set-pin', async (event, payload: { currentPin?: string; newPin?: string }) => {
+    if (!assertMainSender(event)) {
+      return { ok: false, error: 'Canal no autorizado para esta ventana.' }
+    }
+    // Definir/rotar el PIN solo desde la sesión OWNER (Settings › MEMORY).
+    if (currentOperator !== 'owner' && !(process.env.KIVA_ACCEPTANCE === '1' && !app.isPackaged)) {
+      return { ok: false, error: 'El PIN del dueño se gestiona solo desde la sesión OWNER.' }
+    }
+    const newPin = typeof payload?.newPin === 'string' ? payload.newPin : ''
+    const check = validatePin(newPin)
+    if (!check.ok) return { ok: false, error: check.error }
+    const userDataDir = activeUserDataDir()
+    const credential = await loadCredential(userDataDir)
+    if (credential) {
+      // Rotación: el PIN VIGENTE se verifica antes de reemplazar el hash.
+      const currentPin = typeof payload?.currentPin === 'string' ? payload.currentPin : ''
+      if (!(await verifyPin(credential, currentPin))) {
+        ownerPinFailures += 1
+        return { ok: false, error: 'El PIN actual no coincide.' }
+      }
+    }
+    const created = await ensureCredential(userDataDir, newPin)
+    if (!created.ok) return { ok: false, error: created.error }
+    ownerPinFailures = 0
+    return { ok: true }
   })
 
   ipcMain.handle('aria:set-operator', async (event, operator: string) => {
@@ -2508,38 +2536,28 @@ app.whenReady().then(async () => {
     if (!nextOperator || nextOperator === currentOperator) {
       return { ok: true, operator: nextOperator || currentOperator }
     }
-    const acceptanceSandbox = process.env.KIVA_ACCEPTANCE === '1' && !app.isPackaged
-    if (nextOperator === 'owner') {
-      // Elevación a OWNER: el bypass EXCLUSIVO es el sandbox desatendido del
-      // acceptance. Fuera de él, la verificación es real (PIN del dueño con
-      // hash PBKDF2 en userData) — el botón "Soy el dueño" que cualquier
-      // operador podía pulsar NO es verificación y se eliminó.
-      if (acceptanceSandbox) {
-        return commitOperator(nextOperator)
-      }
-      if (!ownerCredentialConfigured()) {
-        // Sin credencial en disco jamás se ofrece setup desde una sesión no
-        // owner (secuestro, revisión A2): la elevación es imposible por diseño.
-        return {
-          ok: false,
-          needsOwnerAuth: true,
-          setup: false,
-          error: 'No hay PIN de dueño configurado; el dueño real debe definirlo desde su sesión OWNER.',
-        }
-      }
+    const decision = decideSetOperator(
+      {
+        currentOperator,
+        credentialConfigured: await ownerCredentialConfigured(),
+        acceptanceSandbox: process.env.KIVA_ACCEPTANCE === '1' && !app.isPackaged,
+      },
+      nextOperator,
+    )
+    if (decision.kind === 'commit') {
+      return commitOperator(decision.operator)
+    }
+    if (decision.kind === 'need-verify') {
       return { ok: false, needsOwnerAuth: true, setup: false, error: 'Verificación del dueño requerida.' }
     }
-    if (currentOperator === 'owner' && !acceptanceSandbox && !ownerCredentialConfigured()) {
-      // El dueño NO abandona la sesión OWNER sin credencial: si la abandona,
-      // un secundario podría quedarse el equipo y el dueño real quedaría
-      // fuera (no habría forma de verificar). Define el PIN primero.
+    if (decision.kind === 'need-setup') {
       return {
         ok: false,
         needsOwnerSetup: true,
         error: 'Define tu PIN de dueño antes de abandonar la sesión OWNER.',
       }
     }
-    return commitOperator(nextOperator)
+    return { ok: false, error: decision.error }
   })
   ipcMain.handle('aria:arm-display-capture', async (event) => {
     if (!assertMainSender(event)) {
@@ -2660,10 +2678,9 @@ app.whenReady().then(async () => {
   void getMemoryService()
     .then(async (service) => {
       const { settings } = await loadSettings()
-      // Boot: currentOperator se inicializa UNA VEZ desde appsettings; a
-      // partir de aquí la autoridad es de sesión (aria:set-operator) y
-      // buildRuntimeConfig solo la reporta.
-      currentOperator = settings?.Memory?.ActiveOperator?.trim() || 'owner'
+      // La hidratación de currentOperator ocurre ANTES de este prewarm (en
+      // whenReady): aquí ya no se reasigna — un prewarm lento jamás pisa un
+      // cambio de operador confirmado (revisión PASO 0.3).
       const runtime = buildRuntimeConfig(settings)
       service.setTenantContext(runtime.memory)
       service.status()
