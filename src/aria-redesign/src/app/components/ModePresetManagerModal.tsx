@@ -314,8 +314,8 @@ function ReferenceLensView({
   const commit = () => onSaveMode(displayForm)
 
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden">
-      <aside className="flex w-[264px] shrink-0 flex-col overflow-y-auto border-r border-hairline p-2">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
+      <aside className="flex max-h-[40dvh] w-full shrink-0 flex-col overflow-y-auto border-b border-hairline p-2 md:max-h-none md:w-[264px] md:border-b-0 md:border-r">
         <button
           type="button"
           onClick={onActivateAuto}
@@ -866,7 +866,7 @@ export default function ModePresetManagerModal({
             })}
           </div> : null}
 
-          <div className="flex min-h-0 flex-1 overflow-hidden">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
             {tab === 'modes' ? (
               <ReferenceLensView
                 modes={modes}
@@ -947,7 +947,7 @@ export default function ModePresetManagerModal({
                               </p>
                             </div>
                             {mode.badge ? (
-                              <span className="rounded px-1 text-[6px]" style={{ backgroundColor: `${color}1a`, color }}>
+                              <span className="rounded px-1 text-[6px]" style={{ backgroundColor: `color-mix(in srgb, ${color} 10%, transparent)`, color }}>
                                 {mode.badge}
                               </span>
                             ) : null}

@@ -330,7 +330,7 @@ export default function TransparentHudView({
           maxHeight: 'calc(100% - 24px)',
           opacity: (opacity / 100) * (ghost ? 0.5 : 1),
           cursor: dragging ? 'grabbing' : 'grab',
-          borderColor: dragging ? `${stateColor}66` : 'var(--color-hairline)',
+          borderColor: dragging ? `color-mix(in srgb, ${stateColor} 40%, transparent)` : 'var(--color-hairline)',
           boxShadow: dragging
             ? `0 60px 160px -20px rgba(0,0,0,0.92), 0 0 0 1px ${stateColor}44`
             : undefined,
@@ -460,7 +460,7 @@ export default function TransparentHudView({
 
         {/* THE PRESENCE — core with a breathing state halo */}
         <div className="relative flex flex-col items-center px-6 pt-2 pb-1" data-no-drag="true">
-          <div className="pointer-events-none absolute top-0 size-36 rounded-full" style={{ background: `radial-gradient(circle, ${stateColor}22, transparent 68%)`, animation: 'halo-pulse 3.4s ease-in-out infinite' }} />
+          <div className="pointer-events-none absolute top-0 size-36 rounded-full" style={{ background: `radial-gradient(circle, color-mix(in srgb, ${stateColor} 13%, transparent), transparent 68%)`, animation: 'halo-pulse 3.4s ease-in-out infinite' }} />
           <CognitiveCore size={88} state={state} amplitude={audioAmplitude} />
 
           {/* mode chip + live state, read at a glance */}

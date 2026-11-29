@@ -24,14 +24,14 @@ export function ThinkingCue({ reason, accent }: { reason: string; accent: string
         className="animate-cue relative flex max-w-xl items-center gap-3 overflow-hidden rounded-full border bg-surface/60 py-2 pr-4 pl-3.5 backdrop-blur-2xl"
         style={{
           borderColor: 'color-mix(in srgb, currentColor 0%, transparent)',
-          boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${accent} 22%, transparent), 0 8px 30px -12px ${accent}55`,
+          boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${accent} 22%, transparent), 0 8px 30px -12px color-mix(in srgb, ${accent} 33%, transparent)`,
         }}
       >
         {/* slow specular pass — the surface feels alive, not static */}
         <span
           className="pointer-events-none absolute inset-y-0 -left-1/3 w-1/3 skew-x-[-18deg]"
           style={{
-            background: `linear-gradient(90deg, transparent, ${accent}22, transparent)`,
+            background: `linear-gradient(90deg, transparent, color-mix(in srgb, ${accent} 13%, transparent), transparent)`,
             animation: 'cue-sheen 2.8s ease-in-out infinite',
           }}
         />

@@ -84,7 +84,7 @@ function Chip({ children, color = 'var(--color-sky-core)' }: { children: React.R
   return (
     <span
       className="rounded border px-1.5 py-0.5 font-mono text-[9.5px] tracking-[0.14em] uppercase"
-      style={{ borderColor: `${color}55`, color }}
+      style={{ borderColor: `color-mix(in srgb, ${color} 33%, transparent)`, color }}
     >
       {children}
     </span>
@@ -345,7 +345,7 @@ export const MemoryInspectorModal = ({ open, onClose, operatorLabel = 'owner' }:
             exit={{ opacity: 0, y: 12, scale: 0.98 }}
             transition={{ duration: 0.22, ease: HUD_EASE }}
             onClick={(event) => event.stopPropagation()}
-            className="relative flex max-h-[82vh] w-full max-w-[860px] flex-col overflow-hidden rounded-2xl border border-sky-core/25 bg-surface/90 shadow-e4 ring-1 ring-sky-core/10 backdrop-blur-2xl"
+            className="relative flex h-dvh max-h-none w-full max-w-[860px] flex-col overflow-hidden rounded-none border border-sky-core/25 bg-surface/90 shadow-e4 ring-1 ring-sky-core/10 backdrop-blur-2xl sm:h-auto sm:max-h-[86dvh] sm:rounded-2xl"
           >
             <InstrumentFrame />
             {/* header */}

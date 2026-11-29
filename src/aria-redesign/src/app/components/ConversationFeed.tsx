@@ -103,9 +103,10 @@ function FloatingCore({
 
   return (
     <>
-      {/* State halo — la presencia respirando detrás del core, solo en reposo. */}
+      {/* State halo — la presencia respirando detrás del core, solo en reposo.
+          Sin saltos: halo oculto en alturas cortas (FASE 4). */}
       <div
-        className="pointer-events-none fixed z-30 size-[380px] rounded-full"
+        className="pointer-events-none fixed z-30 size-[380px] rounded-full [@media(max-height:480px)]:hidden"
         style={{
           left: 'calc(50% - 190px)',
           top: 'calc(42% - 190px)',
@@ -117,22 +118,25 @@ function FloatingCore({
         }}
       />
 
+      {/* Migración del core SOLO por transform (FASE 4): animar left/top
+          repinta el layout en cada frame — translate+scale repinta nada. */}
       <div
-        className="pointer-events-none fixed left-0 top-0 z-40"
+        className="pointer-events-none fixed left-0 top-0 z-40 max-sm:hidden"
         style={{
           transformOrigin: 'top left',
-          transition: 'left 720ms cubic-bezier(0.22,1,0.36,1), top 720ms cubic-bezier(0.22,1,0.36,1), transform 720ms cubic-bezier(0.22,1,0.36,1)',
-          left: active ? 48 : 'calc(50% - 80px)',
-          top: active ? 2 : 'calc(42% - 80px)',
-          transform: active ? 'scale(0.175)' : 'scale(1)',
+          transition: 'transform 720ms cubic-bezier(0.22,1,0.36,1)',
+          transform: active
+            ? 'translate(48px, 2px) scale(0.175)'
+            : `translate(calc(50vw - 80px), calc(42vh - 80px)) scale(1)`,
         }}
       >
         <CognitiveCore size={160} state={state} amplitude={amplitude} />
       </div>
 
-      {/* Rest-state identifier — se desvanece cuando el core migra al header */}
+      {/* Rest-state identifier — se desvanece cuando el core migra al header.
+          Oculto también en alturas cortas para no chocar con el composer. */}
       <div
-        className="pointer-events-none fixed inset-x-0 z-40 text-center"
+        className="pointer-events-none fixed inset-x-0 z-40 text-center [@media(max-height:720px)]:hidden"
         style={{
           top: 'calc(42% + 96px)',
           opacity: active ? 0 : 1,

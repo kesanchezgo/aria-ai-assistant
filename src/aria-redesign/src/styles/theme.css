@@ -32,6 +32,23 @@
   --shadow-e2: 0 2px 6px -1px rgba(0, 0, 0, 0.5), 0 18px 50px -14px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --shadow-e3: 0 6px 18px -4px rgba(0, 0, 0, 0.55), 0 28px 70px -18px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.055), inset 0 26px 42px -30px rgba(255, 255, 255, 0.06);
   --shadow-e4: 0 10px 30px -6px rgba(0, 0, 0, 0.6), 0 50px 120px -24px rgba(0, 0, 0, 0.92), inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 32px 52px -34px rgba(255, 255, 255, 0.075);
+  --shadow-drop: 0 18px 40px -18px rgba(0, 0, 0, 0.85);
+  /* Posición vertical del core — media query móvil abajo. */
+  --core-y: 96px;
+}
+
+/* Reasignación Tailwind v4 (FUERA de @theme — solo custom properties ahí):
+   las utilidades .shadow-e* hornearían el valor estático si no se
+   re-declaran sobre la variable (revisión FASE 4). */
+.shadow-e1 { --tw-shadow: var(--shadow-e1); }
+.shadow-e2 { --tw-shadow: var(--shadow-e2); }
+.shadow-e3 { --tw-shadow: var(--shadow-e3); }
+.shadow-e4 { --tw-shadow: var(--shadow-e4); }
+
+@media (max-width: 639px) {
+  :root {
+    --core-y: 72px;
+  }
 }
 
 /* Tema claro: sombras frías de baja alpha + canto blanco para que el cristal
@@ -42,6 +59,7 @@
   --shadow-e2: 0 2px 6px -1px rgba(9, 12, 20, 0.06), 0 18px 44px -16px rgba(9, 12, 20, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
   --shadow-e3: 0 6px 18px -4px rgba(9, 12, 20, 0.08), 0 28px 64px -20px rgba(9, 12, 20, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 26px 42px -32px rgba(255, 255, 255, 0.6);
   --shadow-e4: 0 10px 30px -8px rgba(9, 12, 20, 0.1), 0 50px 110px -28px rgba(9, 12, 20, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 32px 52px -36px rgba(255, 255, 255, 0.7);
+  --shadow-drop: 0 14px 30px -16px rgba(9, 12, 20, 0.28);
 }
 
 :root {
@@ -717,4 +735,10 @@ textarea {
 [data-theme='light'] ::selection {
   background: rgba(3, 105, 161, 0.2);
   color: #0b0d11;
+}
+
+/* Lucide consistente: trazo fino + sin encogimiento en flexbars (FASE 4). */
+svg.lucide {
+  stroke-width: 1.6;
+  flex-shrink: 0;
 }

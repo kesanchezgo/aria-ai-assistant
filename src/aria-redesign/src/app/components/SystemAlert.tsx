@@ -80,7 +80,7 @@ export function SystemAlert({
         className="pointer-events-auto flex w-full max-w-xl items-center gap-3 overflow-hidden rounded-xl border bg-surface/80 py-2 pr-2 pl-3.5 backdrop-blur-2xl"
         style={{
           borderColor: `color-mix(in srgb, ${color} 45%, transparent)`,
-          boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${color} 20%, transparent), 0 12px 40px -16px ${color}66`,
+          boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${color} 20%, transparent), 0 12px 40px -16px color-mix(in srgb, ${color} 40%, transparent)`,
           animation: 'murmur-in 500ms cubic-bezier(0.22,1,0.36,1) both',
         }}
       >

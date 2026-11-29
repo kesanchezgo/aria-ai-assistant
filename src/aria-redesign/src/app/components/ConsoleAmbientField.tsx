@@ -140,16 +140,16 @@ function Reticle({ color, hidden }: { color: string; hidden: boolean }) {
       className="pointer-events-none fixed z-20"
       style={{
         left: '50%',
-        top: '42%',
-        width: 400,
-        height: 400,
+        top: 'var(--core-y, 42%)',
+        width: 'min(400px, 92vw)',
+        height: 'min(400px, 92vw)',
         transform: 'translate(-50%, -50%)',
         opacity: hidden ? 0 : 1,
         transition: 'opacity 700ms ease',
         color,
       }}
     >
-      <svg viewBox="0 0 400 400" width="400" height="400" fill="none">
+      <svg viewBox="0 0 400 400" width="100%" height="100%" fill="none">
         <circle cx={center} cy={center} r="120" stroke="currentColor" strokeOpacity="0.07" strokeWidth="1" />
         <circle cx={center} cy={center} r="150" stroke="currentColor" strokeOpacity="0.05" strokeWidth="1" strokeDasharray="2 7" />
         <g style={{ transformOrigin: 'center', animation: 'orbit-cw 90s linear infinite' }}>

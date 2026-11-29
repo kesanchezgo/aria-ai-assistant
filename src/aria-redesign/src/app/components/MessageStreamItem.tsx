@@ -66,7 +66,7 @@ function FocusSeal({ focus }: { focus: TurnFocus }) {
         <span className="font-mono text-[10px] tracking-[0.22em] uppercase" style={{ color }}>
           {label}
         </span>
-        <span className="h-px flex-1 max-w-[64px]" style={{ background: `linear-gradient(90deg, ${color}55, transparent)` }} />
+        <span className="h-px flex-1 max-w-[64px]" style={{ background: `linear-gradient(90deg, color-mix(in srgb, ${color} 33%, transparent), transparent)` }} />
       </div>
       {reason && (
         <div className="mt-1.5 flex items-start gap-2 pl-[4px]">

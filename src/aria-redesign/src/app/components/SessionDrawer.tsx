@@ -172,7 +172,7 @@ export default function SessionDrawer({
             role="dialog"
             aria-modal="true"
             aria-label="Sesiones de KIVA"
-            className="fixed inset-y-0 left-0 z-[81] flex w-80 max-w-[88vw] flex-col border-r bg-surface/85"
+            className="fixed inset-y-0 left-0 z-[81] flex w-full max-w-[88vw] flex-col border-r bg-surface/85 sm:w-80"
             style={{ borderColor: theme.borderDim, backdropFilter: 'blur(24px)' }}
             initial={{ x: '-100%' }}
             animate={{ x: 0 }}
