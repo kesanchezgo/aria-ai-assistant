@@ -193,7 +193,7 @@ function EmptyState({
   const canListen = !cta.disabled
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-32 z-20 flex justify-center px-6">
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--composer-height,8rem)+1rem)] z-20 flex justify-center px-6">
       <div
         className="animate-rise pointer-events-auto w-full max-w-xl"
         style={{ animationDelay: '120ms' }}
@@ -309,7 +309,7 @@ export default function ConversationFeed({
         />
       ) : null}
 
-      <div className="mx-auto min-h-full w-full max-w-3xl px-6 pb-44 pt-16">
+      <div className="mx-auto min-h-full w-full max-w-3xl px-6 pb-[calc(var(--composer-height,8rem)+3rem)] pt-16">
         <div>
           {messages.map((message, index) => (
             <MessageStreamItem

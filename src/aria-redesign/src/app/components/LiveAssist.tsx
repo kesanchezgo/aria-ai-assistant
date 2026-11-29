@@ -41,7 +41,7 @@ export function LiveAssist({
   if (!listening && !thinking && !heard) return null
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-[92px] z-30 flex justify-center px-4">
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--composer-height,6rem)+0.5rem)] z-30 flex justify-center px-4">
       <div
         className="pointer-events-auto flex max-h-[46vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border bg-surface/80 shadow-e3 backdrop-blur-2xl"
         style={{ borderColor: `${lensAccent}40`, animation: 'rise-in 280ms cubic-bezier(0.22,1,0.36,1) both' }}

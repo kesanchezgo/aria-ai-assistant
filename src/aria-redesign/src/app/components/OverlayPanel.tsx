@@ -43,8 +43,9 @@ import {
 } from '../../lib/promptPolicy'
 import { playIncomingAiSound } from '../../lib/notificationSound'
 import { normalizeTranscript } from '../../lib/transcriptNormalizer'
-import { sendWithOpenAiProvider } from '../../lib/chatProvider'
+import { sendWithOpenAiProviderStreaming } from '../../lib/chatProvider'
 import { consolidateTurn } from '../../lib/memoryBridge'
+import { SentenceTTSScheduler } from '../../lib/sentenceTTS'
 import CognitiveCore from './CognitiveCore'
 import TransparentHudView from './TransparentHudView'
 import { KivaMark } from './KivaMark'
@@ -52,6 +53,7 @@ import ListenControl from './ListenControl'
 import { faultColor, type Fault } from './SystemAlert'
 import { LENS_META, listenLabel, STATE_UI } from '../lensMeta'
 import { useProactiveLog, configureProactiveTenant } from '../../lib/proactive'
+import { conversationVisibleToOperator } from '../../lib/modeConversations'
 import { configureChatHistoryOperator } from '../../lib/chatProvider'
 
 interface OverlayPanelProps {
@@ -557,6 +559,16 @@ function ReferenceOverlayView({
   const [anchor, setAnchor] = useState<'right' | 'left'>('right')
   const [panelOpacity, setPanelOpacity] = useState(1)
   const [ghost, setGhost] = useState(false)
+  // Escape SALE del modo fantasma (FASE 3.9): sin esto el panel quedaba
+  // click-through hasta tocar el botón otra vez.
+  useEffect(() => {
+    if (!ghost) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setGhost(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [ghost])
   const state = isListening ? 'listening' : thinking ? 'thinking' : 'idle'
   const stateColor = isListening ? theme.success : thinking ? theme.warning : theme.primary
   const stateLabel = STATE_UI[state].label
@@ -1242,6 +1254,8 @@ export default function OverlayPanel({
   }, [])
 
   const overlaySpeakVoiceRef = useRef<(text: string, messageId?: number) => Promise<void>>(async () => undefined)
+  // TTS por oración del HUD (FASE 3.9): mismo contrato que la consola.
+  const hudSentenceTTSRef = useRef<SentenceTTSScheduler | null>(null)
   const overlayStopVoiceRef = useRef<() => void>(() => undefined)
 
   const speakOverlayVoice = useCallback(async (text: string, messageId?: number) => {
@@ -1575,10 +1589,29 @@ export default function OverlayPanel({
     try {
       const runtime = await loadRuntimeConfig()
       if (runtime.chat.provider === 'OpenAiCompatible') {
-        const finalText = await sendWithOpenAiProvider(overlayMode, prompt)
-        const createdId = pushMessageWithId({ role: 'ai', content: finalText, time: nowClock() })
+        // Streaming REAL por oración (FASE 3.9): primer token ~1-2s, el
+        // scheduler ES la voz, y el turno consolida en memoria como en consola.
+        const createdId = pushMessageWithId({ role: 'ai', content: '', time: nowClock() })
+        hudSentenceTTSRef.current?.stop()
+        if (runtime.voice.enabled) {
+          hudSentenceTTSRef.current = new SentenceTTSScheduler(
+            (text) => synthesizeVoiceReply({ text }),
+            Math.min(1, Math.max(0.1, runtime.voice.volume || 1.0)),
+            (state) => {
+              if (state === 'speaking') setOverlaySpeakingMessageId(createdId)
+              else setOverlaySpeakingMessageId(null)
+            },
+          )
+        }
+        let streamedText = ''
+        const finalText = await sendWithOpenAiProviderStreaming(overlayMode, prompt, (delta) => {
+          streamedText += delta
+          appendMessageDelta(createdId, delta)
+          hudSentenceTTSRef.current?.feed(delta)
+        })
+        hudSentenceTTSRef.current?.flush(finalText.slice(streamedText.length))
         void playIncomingAiSound()
-        void overlaySpeakVoiceRef.current(finalText, createdId)
+        void consolidateTurn(prompt, finalText)
         setApiMs(Math.max(1, Math.round(performance.now() - startedAt)))
         setOverlayThru(Math.round(messageTokens(finalText) / Math.max((performance.now() - startedAt) / 1000, 0.001)))
         setTokens((prev) => prev + messageTokens(finalText))
@@ -2153,6 +2186,28 @@ export default function OverlayPanel({
     })()
   }
 
+  /** Stop REAL del HUD (FASE 3.9): cancela el stream del proveedor, la
+   *  síntesis en vuelo del main y el scheduler por oración del HUD. */
+  const stopOverlayTurn = () => {
+    const lastStreamId = (window as unknown as Record<string, unknown>).__activeChatStreamId as string | undefined
+    if (lastStreamId) {
+      void window.ariaDesktop?.chatStreamAbort?.(lastStreamId)
+      ;(window as unknown as Record<string, unknown>).__activeChatStreamId = undefined
+    }
+    abortRef.current?.abort()
+    abortRef.current = null
+    hudSentenceTTSRef.current?.stop()
+    const player = overlayVoicePlayerRef.current
+    if (player) {
+      player.pause()
+      overlayVoicePlayerRef.current = null
+    }
+    overlayVoiceMessageIdRef.current = null
+    void window.ariaDesktop?.voiceStop?.()
+    setThinking(false)
+    setOverlaySpeakingMessageId(null)
+  }
+
   const sendTextMessage = async () => {
     const text = textInput.trim()
     if (!text || thinking) {
@@ -2206,6 +2261,8 @@ export default function OverlayPanel({
     : null
 
   // ── Campo holográfico (mock HudOverlay) — tarjetas con datos REALES ──
+  // Identidad real del interlocutor + meta real del motor de memoria (footer).
+  const [hudOperator, setHudOperator] = useState('')
   const [fieldCards, setFieldCards] = useState<OverlayFieldCard[]>([])
   const fieldCardIdRef = useRef(0)
   const [fieldDragId, setFieldDragId] = useState<number | null>(null)
@@ -2274,7 +2331,10 @@ export default function OverlayPanel({
         const sessionId = sessionIdRef.current
         if (client && sessionId) {
           const response = await client.listConversations(sessionId, { limit: 2, autoRecover: false })
-          const items = (response.items ?? []) as Array<{ title?: string; turns?: number }>
+          const raw = (response.items ?? []) as Array<{ id?: string; title?: string; turns?: number }>
+          // Filtro de tenant ESTRICTO en el dock de Bitácora (FASE 3.9):
+          // conversaciones de otro operador jamás se proyectan en el HUD.
+          const items = raw.filter((s) => !s.id || conversationVisibleToOperator(String(s.id), hudOperator || 'owner'))
           spawnFieldCards(items.length
             ? items.map((s) => ({ tag: 'BITÁCORA', color: '#10b981', text: `${s.title || 'Sesión sin título'}${typeof s.turns === 'number' ? ` · ${s.turns} intercambios` : ''}` }))
             : [{ tag: 'BITÁCORA', color: '#10b981', text: 'Sin capítulos para este interlocutor todavía.' }])
@@ -2289,7 +2349,7 @@ export default function OverlayPanel({
     } catch {
       // El dock nunca rompe el HUD.
     }
-  }, [spawnFieldCards])
+  }, [spawnFieldCards, hudOperator])
 
   // Respuestas de KIVA se materializan como tarjetas en el campo (mock).
   const lastReplyIdRef = useRef<number | null>(null)
@@ -2389,7 +2449,7 @@ export default function OverlayPanel({
                       type="button"
                       onClick={() => dismissFieldCard(c.id)}
                       title="Descartar"
-                      className="flex size-5 items-center justify-center rounded-md text-ink-600 opacity-0 transition-all duration-200 group-hover/card:opacity-100 hover:bg-white/[0.08] hover:text-ink-100 active:scale-90"
+                      className="flex size-5 items-center justify-center rounded-md text-ink-600 opacity-100 transition-all duration-200 hover:bg-white/[0.08] hover:text-ink-100 active:scale-90 sm:opacity-0 sm:group-hover/card:opacity-100"
                     >
                       <svg width="11" height="11" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M6 6l12 12M18 6L6 18" /></svg>
                     </button>
@@ -2415,8 +2475,6 @@ export default function OverlayPanel({
     </>
   )
 
-  // Identidad real del interlocutor + meta real del motor de memoria (footer).
-  const [hudOperator, setHudOperator] = useState('')
   const [memoryMeta, setMemoryMeta] = useState<{ dimensions: number; onnx: boolean } | null>(null)
   useEffect(() => {
     let alive = true
@@ -2597,6 +2655,7 @@ export default function OverlayPanel({
         textInput={textInput}
         onTextInput={setTextInput}
         onSendText={() => void sendTextMessage()}
+        onStopText={stopOverlayTurn}
         speaking={overlaySpeakingMessageId !== null}
         onSpeakLast={hudSpeakLast}
         opacity={opacity}

@@ -34,6 +34,8 @@ interface TransparentHudViewProps {
   textInput: string
   onTextInput: (value: string) => void
   onSendText: () => void
+  /** Stop real: cancela stream/TTS/síntesis del turno en vuelo (FASE 3.9). */
+  onStopText?: () => void
   speaking: boolean
   onSpeakLast: () => void
   opacity: number
@@ -96,6 +98,7 @@ export default function TransparentHudView({
   textInput,
   onTextInput,
   onSendText,
+  onStopText,
   speaking,
   onSpeakLast,
   opacity,
@@ -107,7 +110,7 @@ export default function TransparentHudView({
   overlayScalePct,
   onZoomOut,
   onZoomIn,
-  onZoomReset,
+
   onBackToPanel,
   fault = null,
   pendingCount = 0,
@@ -578,23 +581,45 @@ export default function TransparentHudView({
             <form
               onSubmit={(event) => {
                 event.preventDefault()
-                onSendText()
+                // stop REAL cuando hay turno en vuelo (FASE 3.9): el botón
+                // ámbar ya no es decorativo
+                if (thinking && onStopText) onStopText()
+                else onSendText()
               }}
-              className="flex items-center gap-2 rounded-2xl border border-hairline bg-surface-deep/60 px-3 py-2 transition-colors duration-200 focus-within:border-sky-core/40 focus-within:shadow-[0_0_0_1px_rgba(56,189,248,0.18)]"
+              className="flex flex-col gap-1.5 rounded-2xl border border-hairline bg-surface-deep/60 px-3 py-2 transition-colors duration-200 focus-within:border-sky-core/40 focus-within:shadow-[0_0_0_1px_rgba(56,189,248,0.18)]"
             >
-              <input
+              <textarea
                 autoFocus
+                rows={1}
                 value={textInput}
                 onChange={(event) => onTextInput(event.target.value)}
-                onKeyDown={(event) => { if (event.key === 'Escape') setKeyboardOpen(false) }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') setKeyboardOpen(false)
+                  // Guardia IME + Shift+Enter = salto de línea (⇧ENTER · SALTO)
+                  if (!event.nativeEvent.isComposing && event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault()
+                    if (thinking && onStopText) onStopText()
+                    else onSendText()
+                  }
+                }}
                 placeholder={`Consulta · ${lens.label}…`}
-                className="min-w-0 flex-1 bg-transparent text-[13px] text-ink-100 placeholder:text-ink-600 focus:outline-none"
+                ref={(el) => {
+                  if (!el) return
+                  const max = window.innerWidth >= 640 ? 128 : 96
+                  el.style.height = '0px'
+                  el.style.height = `${Math.min(max, Math.max(36, el.scrollHeight))}px`
+                }}
+                wrap="soft"
+                className="min-h-[36px] w-full resize-none bg-transparent py-1 text-[13px] leading-relaxed text-ink-100 placeholder:text-ink-600 focus:outline-none"
                 aria-label="Mensaje para KIVA"
               />
-              <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-hairline px-1 py-0.5" title={`Zoom de interfaz · ${overlayScalePct}%`}>
-                <button type="button" onClick={onZoomOut} aria-label="Reducir zoom" className="flex h-5 w-5 items-center justify-center rounded-md font-mono text-[9px] text-ink-600 transition-all hover:bg-white/[0.06] hover:text-ink-100 active:scale-90">−</button>
-                <button type="button" onClick={onZoomReset} className="rounded px-1 font-mono text-[9px] text-ink-600 transition-all hover:bg-white/[0.06] hover:text-ink-100 active:scale-90">{overlayScalePct}%</button>
-                <button type="button" onClick={onZoomIn} aria-label="Aumentar zoom" className="flex h-5 w-5 items-center justify-center rounded-md font-mono text-[9px] text-ink-600 transition-all hover:bg-white/[0.06] hover:text-ink-100 active:scale-90">+</button>
+              <div className="flex items-center gap-2 border-t border-hairline pt-1.5">
+                <span className="font-mono text-[8px] tracking-[0.14em] text-ink-600">⇧ENTER · SALTO</span>
+                <div className="ml-auto flex shrink-0 items-center gap-1">
+                  <span className="mr-1 font-mono text-[8px] tracking-[0.12em] text-ink-600">ZOOM {overlayScalePct}%</span>
+                  <button type="button" onClick={onZoomOut} aria-label="Reducir zoom" className="flex h-5 w-5 items-center justify-center rounded-md font-mono text-[9px] text-ink-600 transition-all hover:bg-white/[0.06] hover:text-ink-100 active:scale-90">−</button>
+                  <button type="button" onClick={onZoomIn} aria-label="Aumentar zoom" className="flex h-5 w-5 items-center justify-center rounded-md font-mono text-[9px] text-ink-600 transition-all hover:bg-white/[0.06] hover:text-ink-100 active:scale-90">+</button>
+                </div>
               </div>
               <button type="button" onClick={() => setKeyboardOpen(false)} title="Volver a voz" aria-label="Volver a voz" className="flex size-7 shrink-0 items-center justify-center rounded-lg text-ink-600 transition-all hover:bg-white/[0.06] hover:text-ink-100 active:scale-90">
                 <svg width="14" height="14" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M12 18v3M8 21h8M5 6h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z" /><path d="M8 9h.01M12 9h.01M16 9h.01M8 12h8" /></svg>
