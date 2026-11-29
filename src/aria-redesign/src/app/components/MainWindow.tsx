@@ -67,6 +67,7 @@ import {
   conversationVisibleToOperator,
 } from '../../lib/modeConversations'
 import { composeMurmurs, recordMurmur, configureProactiveTenant } from '../../lib/proactive'
+import { configureChatHistoryOperator } from '../../lib/chatProvider'
 import { StreamingSTT } from '../../lib/streamingSTT'
 import { SentenceTTSScheduler } from '../../lib/sentenceTTS'
 import { buildBargeInLatencyReport } from '../../lib/bargeIn'
@@ -1602,6 +1603,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       const runtime = await loadRuntimeConfig()
       setOperatorLabel(runtime.memory.active_operator)
       configureProactiveTenant(runtime.memory.active_operator)
+      configureChatHistoryOperator(runtime.memory.active_operator)
       if (runtime.chat.provider === 'OpenAiCompatible') {
         const probe = await probeRuntimeChat()
         setApiConnection(probe.ok ? 'online' : 'offline')
@@ -1632,6 +1634,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       setTranscriptionRuntime(backend.runtime.transcription)
       setOperatorLabel(backend.runtime.memory.active_operator)
       configureProactiveTenant(backend.runtime.memory.active_operator)
+      configureChatHistoryOperator(backend.runtime.memory.active_operator)
 
       const targetMic = backend.runtime.audio.targetSource === 'Microphone'
       setSysAudio(!targetMic)
@@ -1829,6 +1832,8 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     // El log proactivo también es por-tenant: los murmullos y recordatorios
     // del planner del operador saliente no cruzan al nuevo.
     configureProactiveTenant(confirmed)
+    // El historial L0 del proveedor también es por-operador (revisión A4).
+    configureChatHistoryOperator(confirmed)
     play('toggle')
     toast(
       `Interlocutor · ${confirmed === 'owner' ? 'OWNER' : confirmed === 'mateo' ? 'FAMILY · MATEO' : 'STRANGER'}`,

@@ -6,6 +6,7 @@ import {
   normalizeChatResponseData,
   toChatMessages,
 } from '../src/aria-redesign/electron/main/chatCompat'
+import type { ChatInputItem } from '../src/aria-redesign/electron/main/chatCompat'
 
 test('endpoint classification', () => {
   assert.equal(isResponsesEndpoint('responses'), true)
@@ -51,4 +52,32 @@ test('completions responses normalize into the responses shape', () => {
 
   const passthrough = { output_text: 'ya viene shaped' }
   assert.equal(normalizeChatResponseData('responses', passthrough), passthrough)
+})
+
+test('A6: toChatMessages normaliza input_text/output_text a { type: text } con imagen', () => {
+  const messages = toChatMessages('instrucciones', [
+    {
+      role: 'user',
+      content: [
+        { type: 'input_text', text: 'Analiza esta captura y dime qué observas.' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,QUJD' } },
+      ],
+    } as unknown as ChatInputItem,
+  ])
+  const userMessage = messages.find((m) => m.role === 'user')
+  assert.ok(userMessage)
+  const parts = userMessage.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
+  assert.equal(parts[0].type, 'text', "la parte de texto debe ser { type: 'text' } en Chat Completions (input_text da 400)")
+  assert.equal(parts[0].text, 'Analiza esta captura y dime qué observas.')
+  assert.equal(parts[1].type, 'image_url')
+  assert.equal(parts[1].image_url?.url, 'data:image/png;base64,QUJD')
+})
+
+test('A6: sin imagen el texto plano se aplana como siempre (Responses intacto)', () => {
+  const messages = toChatMessages(undefined, [
+    { role: 'assistant', content: [{ type: 'output_text', text: 'respuesta previa' }] } as unknown as ChatInputItem,
+    { role: 'user', content: [{ type: 'input_text', text: 'pregunta' }] } as unknown as ChatInputItem,
+  ])
+  assert.equal(messages[0].content, 'respuesta previa')
+  assert.equal(messages[1].content, 'pregunta')
 })

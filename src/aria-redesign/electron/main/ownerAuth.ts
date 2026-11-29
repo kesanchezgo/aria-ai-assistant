@@ -1,17 +1,28 @@
 /**
- * Verificación real del propietario (auditoría FASE 1.1): el botón "Soy el
- * dueño" que cualquier operador secundario podía pulsar NO es verificación.
+ * Verificación real del propietario (auditoría FASE 1.1 + revisión A2).
  * El dueño define un PIN la primera vez; la credencial vive como hash
  * PBKDF2-SHA512 salado en userData (nunca el PIN en claro; nunca en
  * appsettings). La elevación a OWNER pasa SIEMPRE por aquí, salvo el bypass
  * exclusivo del acceptance (KIVA_ACCEPTANCE=1 y no empaquetado).
  *
- * Módulo libre de Electron: el path del fichero de credencial lo inyecta
- * main (app.getPath('userData')) para poder testearlo con node:test.
+ * Todo el hashing es pbkdf2 ASÍNCRONO y el IO es fs/promises con mode 0o600:
+ * una verificación de 210k iteraciones sincrónica congelaría el main process
+ * de Electron en pleno turno. Módulo libre de Electron: el path de la
+ * credencial lo inyecta main (app.getPath('userData') o el sandbox).
  */
-import { pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { pbkdf2, randomBytes, timingSafeEqual } from 'node:crypto'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { promisify } from 'node:util'
+
+const pbkdf2Async = promisify(pbkdf2) as (
+  password: string | Buffer,
+  salt: string | Buffer,
+  iterations: number,
+  keylen: number,
+  digest: string,
+) => Promise<Buffer>
 
 export interface OwnerCredential {
   v: 1
@@ -25,33 +36,42 @@ export const PBKDF2_ITERATIONS = 210_000
 export const PIN_MIN_LENGTH = 4
 export const PIN_MAX_LENGTH = 64
 
+/** Normalización ÚNICA del PIN: el mismo recorte en validar, crear y
+ *  verificar — jamás recortar al crear y dejar sin recortar al verificar
+ *  (desajuste reproducido por la revisión: ' 4242 ' fallaba el verify). */
+function normalizePin(pin: string): string {
+  return typeof pin === 'string' ? pin.trim() : ''
+}
+
 export function validatePin(pin: string): { ok: boolean; error?: string } {
-  if (typeof pin !== 'string' || pin.trim().length < PIN_MIN_LENGTH) {
+  const normalized = normalizePin(pin)
+  if (normalized.length < PIN_MIN_LENGTH) {
     return { ok: false, error: `El PIN del dueño necesita al menos ${PIN_MIN_LENGTH} caracteres.` }
   }
-  if (pin.length > PIN_MAX_LENGTH) {
+  if (normalized.length > PIN_MAX_LENGTH) {
     return { ok: false, error: `El PIN del dueño no puede superar ${PIN_MAX_LENGTH} caracteres.` }
   }
   return { ok: true }
 }
 
-export function hashPin(pin: string, saltHex: string, iterations: number = PBKDF2_ITERATIONS): string {
-  return pbkdf2Sync(pin, Buffer.from(saltHex, 'hex'), iterations, 32, 'sha512').toString('hex')
+export async function hashPin(pin: string, saltHex: string, iterations: number = PBKDF2_ITERATIONS): Promise<string> {
+  const derived = await pbkdf2Async(normalizePin(pin), Buffer.from(saltHex, 'hex'), iterations, 32, 'sha512')
+  return derived.toString('hex')
 }
 
-export function createCredential(pin: string): OwnerCredential {
+export async function createCredential(pin: string): Promise<OwnerCredential> {
   const saltHex = randomBytes(16).toString('hex')
   return {
     v: 1,
     saltHex,
-    hashHex: hashPin(pin, saltHex),
+    hashHex: await hashPin(pin, saltHex),
     iterations: PBKDF2_ITERATIONS,
     createdAt: new Date().toISOString(),
   }
 }
 
-export function verifyPin(credential: OwnerCredential, pin: string): boolean {
-  const candidate = Buffer.from(hashPin(pin, credential.saltHex, credential.iterations), 'hex')
+export async function verifyPin(credential: OwnerCredential, pin: string): Promise<boolean> {
+  const candidate = Buffer.from(await hashPin(pin, credential.saltHex, credential.iterations), 'hex')
   const stored = Buffer.from(credential.hashHex, 'hex')
   if (candidate.length !== stored.length) return false
   return timingSafeEqual(candidate, stored)
@@ -63,11 +83,11 @@ export function credentialPath(userDataDir: string): string {
   return `${userDataDir}/owner-credential.json`
 }
 
-export function loadCredential(userDataDir: string): OwnerCredential | null {
+export async function loadCredential(userDataDir: string): Promise<OwnerCredential | null> {
   const path = credentialPath(userDataDir)
   if (!existsSync(path)) return null
   try {
-    const raw = JSON.parse(readFileSync(path, 'utf-8')) as OwnerCredential
+    const raw = JSON.parse(await readFile(path, 'utf-8')) as OwnerCredential
     if (raw?.v !== 1 || typeof raw.saltHex !== 'string' || typeof raw.hashHex !== 'string') return null
     return raw
   } catch {
@@ -75,24 +95,24 @@ export function loadCredential(userDataDir: string): OwnerCredential | null {
   }
 }
 
-export function saveCredential(userDataDir: string, credential: OwnerCredential): void {
+/** Escritura atómica (tmp+rename) con permisos de dueño únicamente (0o600). */
+async function saveCredential(userDataDir: string, credential: OwnerCredential): Promise<void> {
   const path = credentialPath(userDataDir)
   const tmpPath = `${path}.tmp`
-  writeFileSync(tmpPath, `${JSON.stringify(credential, null, 2)}\n`, 'utf-8')
-  renameSync(tmpPath, path)
+  await writeFile(tmpPath, `${JSON.stringify(credential, null, 2)}\n`, { encoding: 'utf-8', mode: 0o600 })
+  await rename(tmpPath, path)
 }
 
-/** Escritura atómica con directorio creado si no existe (primer arranque). */
-export function ensureCredential(userDataDir: string, pin: string): { ok: boolean; error?: string } {
+export async function ensureCredential(userDataDir: string, pin: string): Promise<{ ok: boolean; error?: string }> {
   const check = validatePin(pin)
   if (!check.ok) return { ok: false, error: check.error }
   try {
     const path = credentialPath(userDataDir)
     const dir = dirname(path)
     if (!existsSync(dir)) {
-      mkdirSync(dir, { recursive: true })
+      await mkdir(dir, { recursive: true })
     }
-    saveCredential(userDataDir, createCredential(pin.trim()))
+    await saveCredential(userDataDir, await createCredential(pin))
     return { ok: true }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) }

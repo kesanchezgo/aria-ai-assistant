@@ -33,6 +33,7 @@ import { KivaWordmark } from './KivaMark'
 import { InstrumentFrame } from './InstrumentFrame'
 import { LockOverlay } from './LockOverlay'
 import { ConsentDialog } from './ConsentDialog'
+import { clearChatHistory } from '../../lib/chatProvider'
 import { AmbientSlider, AmbientToggle, useAmbientFlag } from './AmbientSettings'
 
 type SettingsTab =
@@ -863,29 +864,33 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
   // devuelve null y cancelaría siempre): el consentimiento pasa por
   // ConsentDialog kind="reset" con keyword, y la confirmación nativa de
   // electron/memory/ipc.ts sigue actuando por encima.
-  const runFactoryReset = async () => {
+  const runFactoryReset = async (): Promise<boolean> => {
     if (!window.ariaDesktop?.memoryFactoryReset) {
       setMemoryResetState('error')
       setMemoryResetMessage('El reset de memoria solo está disponible en la aplicación de escritorio.')
-      return
+      return false
     }
     setMemoryResetState('resetting')
     setMemoryResetMessage('Borrando memoria y verificando índices...')
+    // El reset de fábrica también vacía el L0 del proveedor para TODOS los
+    // operadores y claves legadas (revisión A4).
+    clearChatHistory()
     const result = await window.ariaDesktop.memoryFactoryReset({ confirmed: true })
     if (!result.ok || !result.data) {
       setMemoryResetState('error')
       setMemoryResetMessage(result.error || 'No se pudo completar el reset.')
-      return
+      return false
     }
     const remaining = Object.entries(result.data.after).filter(([, count]) => count !== 0)
     if (remaining.length === 0) {
       setMemoryResetState('ok')
       setMemoryResetMessage(`Memoria reiniciada. Esquema v${result.data.userVersion} conservado.`)
       window.setTimeout(() => setMemoryResetState((prev) => (prev === 'ok' ? 'idle' : prev)), 4000)
-      return
+      return true
     }
     setMemoryResetState('error')
     setMemoryResetMessage(`Reset incompleto: quedan ${remaining.map(([table, count]) => `${table}=${count}`).join(', ')}.`)
+    return false
   }
 
   const runProbe = async () => {
@@ -1992,8 +1997,10 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
                     }}
                     onConfirm={() => {
                       void (async () => {
-                        await runFactoryReset()
-                        setResetDialogOpen(false)
+                        // Solo cierra si el reset SUCEDIÓ: con error el
+                        // diálogo permanece mostrando el motivo (revisión A7).
+                        const ok = await runFactoryReset()
+                        if (ok) setResetDialogOpen(false)
                       })()
                     }}
                   />

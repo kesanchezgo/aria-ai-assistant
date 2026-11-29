@@ -72,8 +72,32 @@ test('tenant: clearProactiveLog solo limpia el tenant activo', () => {
   clearProactiveLog()
 })
 
+test('snapshot memoizado: Object.is estable entre llamadas (bucle infinito A1)', () => {
+  configureProactiveTenant('owner')
+  clearProactiveLog()
+  // log vacío: el primer snapshot y el segundo deben ser LA MISMA referencia
+  const emptyA = snapshotProactiveLog()
+  const emptyB = snapshotProactiveLog()
+  assert.equal(Object.is(emptyA, emptyB), true, 'referencia estable con log vacío')
+
+  recordMurmur({ id: 'memo-a', text: 'x' })
+  const withEntry1 = snapshotProactiveLog()
+  const withEntry2 = snapshotProactiveLog()
+  assert.equal(Object.is(withEntry1, withEntry2), true, 'referencia estable con entradas')
+  assert.equal(withEntry1.length, 1)
+
+  // cambio de tenant: referencia nueva válida, estable dentro del tenant
+  configureProactiveTenant('mateo')
+  const mateo1 = snapshotProactiveLog()
+  const mateo2 = snapshotProactiveLog()
+  assert.equal(Object.is(mateo1, mateo2), true, 'referencia estable tras cambiar tenant')
+  assert.notEqual(Object.is(mateo1, withEntry1), true)
+  clearProactiveLog()
+})
+
 test('tenant: owner normalizado y reconfiguración idempotente', () => {
   configureProactiveTenant('owner')
+  clearProactiveLog()
   recordMurmur({ id: 'idem', text: 'x' })
   configureProactiveTenant('  owner  ')
   configureProactiveTenant('')

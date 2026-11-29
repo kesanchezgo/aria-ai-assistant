@@ -51,7 +51,7 @@ import { KivaMark } from './KivaMark'
 import ListenControl from './ListenControl'
 import { faultColor, type Fault } from './SystemAlert'
 import { LENS_META, listenLabel, STATE_UI } from '../lensMeta'
-import { useProactiveLog } from '../../lib/proactive'
+import { useProactiveLog, configureProactiveTenant } from '../../lib/proactive'
 
 interface OverlayPanelProps {
   onBackToPanel: () => void
@@ -2429,6 +2429,37 @@ export default function OverlayPanel({
     return () => {
       alive = false
     }
+  }, [])
+
+  // A5: el HUD escucha aria:operator-changed — sin esto mantenía msgs, las
+  // tarjetas holográficas y hudOperator del operador ANTERIOR cuando el
+  // cambio se hizo desde la consola.
+  const lastHudOperatorRef = useRef('')
+  useEffect(() => {
+    const unsubscribe = window.ariaDesktop?.onOperatorChanged?.((ev) => {
+      if (lastHudOperatorRef.current === ev.operator) return
+      lastHudOperatorRef.current = ev.operator
+      // operaciones en vuelo del operador saliente: stream, voz y escucha
+      abortRef.current?.abort()
+      abortRef.current = null
+      const player = overlayVoicePlayerRef.current
+      if (player) {
+        player.pause()
+        overlayVoicePlayerRef.current = null
+      }
+      overlayVoiceMessageIdRef.current = null
+      void window.ariaDesktop?.voiceStop?.()
+      setIsListening(false)
+      setThinking(false)
+      setOverlaySpeakingMessageId(null)
+      // contexto del operador saliente fuera de la vista del HUD
+      setMsgs([])
+      setFieldCards((prev) => prev.map((c) => ({ ...c, fresh: false })))
+      setTextInput('')
+      setHudOperator(ev.operator)
+      configureProactiveTenant(ev.operator)
+    })
+    return () => unsubscribe?.()
   }, [])
   // Log proactivo compartido por localStorage entre ventanas → badge REAL del radar.
   const proactiveEntries = useProactiveLog()

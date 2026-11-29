@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import type { RefObject } from 'react'
 import { clearTaskContext } from '../../lib/runtimeBridge'
 import { toast } from '../../lib/toast'
+import { clearChatHistory } from '../../lib/chatProvider'
 import { clearStoredModeConversations, rememberConversationTenant, setStoredModeConversation } from '../../lib/modeConversations'
 import type { PromptMode } from '../../lib/promptPolicy'
 import { formatBackendStatus } from '../../lib/backendSession'
@@ -75,6 +76,10 @@ export function useWorkspaceSessions(params: UseWorkspaceSessionsParams) {
   const handleNewSession = useCallback(async () => {
     const current = paramsRef.current
     toast('Nueva línea de tiempo', { tone: 'ok' })
+    // El L0 que el proveedor ve también se vacía (revisión A4): sin esto,
+    // los últimos 24 turnos crudos del operador viajaban como contexto del
+    // nuevo turno aunque la UI mostrara una línea de tiempo limpia.
+    clearChatHistory({ operator: current.operatorLabel })
     const client = current.apiClientRef.current
     const sessionId = current.sessionIdRef.current
     if (!client || !sessionId) {

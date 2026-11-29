@@ -2377,6 +2377,17 @@ const hardenWebContents = (contents: Electron.WebContents) => {
 let displayCaptureArmedUntil = 0
 
 app.whenReady().then(async () => {
+  // A3 (carrera de arranque): currentOperator se hidrata desde appsettings
+  // ANTES de registrar handlers o crear ventanas — una get-runtime-config
+  // temprana del renderer ya ve el operador persistido, no el default 'owner'
+  // (que permitía reentrar en owner sin PIN tras reiniciar en un secundario).
+  try {
+    const bootSettings = await loadSettings()
+    currentOperator = bootSettings.settings?.Memory?.ActiveOperator?.trim() || 'owner'
+  } catch {
+    currentOperator = 'owner'
+  }
+
   // CSP base: sin object/frame remotos, connect solo a orígenes locales + fonts.
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     callback({
@@ -2453,15 +2464,20 @@ app.whenReady().then(async () => {
     }
     const pin = typeof payload?.pin === 'string' ? payload.pin : ''
     const userDataDir = activeUserDataDir()
-    const credential = loadCredential(userDataDir)
+    const credential = await loadCredential(userDataDir)
 
     if (payload?.setup === true) {
-      // Primer uso: el dueño DEFINE el PIN. Si ya existe credencial, no se
-      // sobreescribe desde aquí (habría que borrar el fichero manualmente).
+      // BRECHA DE SECUESTRO (revisión A2): un operador secundario NO puede
+      // definir el PIN del dueño. La definición exige sesión OWNER vigente;
+      // si la sesión no es owner y no hay credencial, la elevación es
+      // imposible por diseño (el dueño real define su PIN estando en owner).
+      if (currentOperator !== 'owner') {
+        return { ok: false, error: 'Definir el PIN del dueño exige la sesión OWNER vigente.' }
+      }
       if (credential) {
         return { ok: false, error: 'Ya existe un PIN de dueño; verifícalo en lugar de definir uno nuevo.' }
       }
-      const created = ensureCredential(userDataDir, pin)
+      const created = await ensureCredential(userDataDir, pin)
       if (!created.ok) {
         return { ok: false, error: created.error }
       }
@@ -2472,7 +2488,7 @@ app.whenReady().then(async () => {
     if (!credential) {
       return { ok: false, error: 'No hay PIN de dueño configurado; define uno primero.', needsSetup: true }
     }
-    if (!verifyPin(credential, pin)) {
+    if (!(await verifyPin(credential, pin))) {
       // Fricción creciente por intentos fallidos (análogo server-side del
       // rate limit): 0.5s por fallo acumulado, techo 5s.
       ownerPinFailures += 1
@@ -2492,19 +2508,35 @@ app.whenReady().then(async () => {
     if (!nextOperator || nextOperator === currentOperator) {
       return { ok: true, operator: nextOperator || currentOperator }
     }
+    const acceptanceSandbox = process.env.KIVA_ACCEPTANCE === '1' && !app.isPackaged
     if (nextOperator === 'owner') {
       // Elevación a OWNER: el bypass EXCLUSIVO es el sandbox desatendido del
       // acceptance. Fuera de él, la verificación es real (PIN del dueño con
       // hash PBKDF2 en userData) — el botón "Soy el dueño" que cualquier
       // operador podía pulsar NO es verificación y se eliminó.
-      if (process.env.KIVA_ACCEPTANCE === '1' && !app.isPackaged) {
+      if (acceptanceSandbox) {
         return commitOperator(nextOperator)
       }
+      if (!ownerCredentialConfigured()) {
+        // Sin credencial en disco jamás se ofrece setup desde una sesión no
+        // owner (secuestro, revisión A2): la elevación es imposible por diseño.
+        return {
+          ok: false,
+          needsOwnerAuth: true,
+          setup: false,
+          error: 'No hay PIN de dueño configurado; el dueño real debe definirlo desde su sesión OWNER.',
+        }
+      }
+      return { ok: false, needsOwnerAuth: true, setup: false, error: 'Verificación del dueño requerida.' }
+    }
+    if (currentOperator === 'owner' && !acceptanceSandbox && !ownerCredentialConfigured()) {
+      // El dueño NO abandona la sesión OWNER sin credencial: si la abandona,
+      // un secundario podría quedarse el equipo y el dueño real quedaría
+      // fuera (no habría forma de verificar). Define el PIN primero.
       return {
         ok: false,
-        needsOwnerAuth: true,
-        setup: !ownerCredentialConfigured(),
-        error: 'Verificación del dueño requerida.',
+        needsOwnerSetup: true,
+        error: 'Define tu PIN de dueño antes de abandonar la sesión OWNER.',
       }
     }
     return commitOperator(nextOperator)
@@ -2602,7 +2634,15 @@ app.whenReady().then(async () => {
       if (isResponsesEndpoint(chat.endpoint)) {
         return { ok: false, error: 'La visión requiere un endpoint de chat/completions (el endpoint activo no soporta image_url).' }
       }
-      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1280, height: 720 } })
+      // Resolución de captura: 1280x720 sobre un escritorio 2560x1440 dejaba el
+// texto pequeño (el nonce K4-XXXX del acceptance era ilegible para el VL y
+// respondía "no hay código"). A resolución nativa del primario el OCR deja
+// de ser el cuello (payload ~2x: sigue cabiendo en el turno).
+      const primary = screen.getPrimaryDisplay()
+      const sources = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: { width: primary.size.width, height: primary.size.height },
+      })
       if (!sources[0]?.thumbnail) {
         return { ok: false, error: 'No se pudo capturar la pantalla.' }
       }
@@ -2783,6 +2823,19 @@ app.whenReady().then(async () => {
 `, 'utf-8')
           await rename(tmpPath, writable.settingsPath)
           invalidateSettingsCache()
+          // El toggle FREEZE OWNER STYLOMETRY surte efecto en caliente: el
+          // tenant del servicio se actualiza con el valor guardado, sin tocar
+          // la autoridad de sesión (currentOperator queda intacto — A3).
+          try {
+            const service = await getMemoryService()
+            service.setTenantContext({
+              active_operator: currentOperator,
+              freeze_owner_stylometry:
+                ((next as AppSettings).Memory as { FreezeOwnerStylometry?: boolean } | undefined)?.FreezeOwnerStylometry === true,
+            })
+          } catch {
+            // la memoria degrada; el guardado de settings no se bloquea
+          }
 
           return {
             ok: true,

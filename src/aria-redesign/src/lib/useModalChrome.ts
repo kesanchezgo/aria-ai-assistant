@@ -9,6 +9,11 @@ import { useEffect, useRef } from 'react'
  * Returns a ref to attach to the panel element (the focus-trap boundary).
  * A KIVA-grade console should never let the keyboard fall through a modal.
  */
+// Pila de modales abiertos: SOLO el modal del tope procesa Escape y Tab.
+// Sin esto, pulsar Escape en el ConsentDialog dentro de SettingsPanel cerraba
+// AMBOS (revisión A7).
+const modalStack: HTMLElement[] = []
+
 export function useModalChrome<T extends HTMLElement>(open: boolean, onClose: () => void) {
   const panelRef = useRef<T>(null)
 
@@ -16,6 +21,7 @@ export function useModalChrome<T extends HTMLElement>(open: boolean, onClose: ()
     if (!open) return
     const panel = panelRef.current
     const restoreTo = document.activeElement as HTMLElement | null
+    if (panel) modalStack.push(panel)
 
     const focusables = () =>
       panel
@@ -31,6 +37,8 @@ export function useModalChrome<T extends HTMLElement>(open: boolean, onClose: ()
     ;(first ?? panel)?.focus?.()
 
     const onKey = (e: KeyboardEvent) => {
+      // solo el modal del TOPE de la pila reacciona; los de abajo ignoran
+      if (panel && modalStack[modalStack.length - 1] !== panel) return
       if (e.key === 'Escape') {
         e.stopPropagation()
         onClose()
@@ -60,6 +68,8 @@ export function useModalChrome<T extends HTMLElement>(open: boolean, onClose: ()
     window.addEventListener('keydown', onKey, true)
     return () => {
       window.removeEventListener('keydown', onKey, true)
+      const idx = panel ? modalStack.indexOf(panel) : -1
+      if (idx >= 0) modalStack.splice(idx, 1)
       restoreTo?.focus?.()
     }
   }, [open, onClose])

@@ -685,44 +685,53 @@ async function runVisionScenarios(cdp) {
       return true
     })()`, 8_000).catch(() => {})
     await sleep(600)
-    let imageB64 = null
-    if (attempt <= 2) {
-      const cap2 = await cdp.eval(`(async () => {
-        await window.ariaDesktop.armDisplayCapture()
-        const c = await window.ariaDesktop.visionCapture()
-        return JSON.stringify({ ok: c?.ok === true, imageBase64: c?.imageBase64 ?? null })
-      })()`, 60_000)
-      const capInfo2 = JSON.parse(cap2)
-      if (capInfo2.ok) imageB64 = capInfo2.imageBase64
-      else await sleep(1_000)
-    }
-    if (!imageB64) {
-      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, 30_000)
-      imageB64 = shot.data
-      source = 'CDP viewport (fallback)'
-    }
-    const streamRes = await cdp.eval(`(async (imageB64) => {
-      const requestId = 'accvision-' + Date.now()
+    // Flujo REAL de la app (revisión A6): botón Camera del composer ->
+    // ConsentDialog kind=capture -> tira adjunta -> envío del turno desde el
+    // textarea. Así el test valida TacticalOmnibar + useTurnStream +
+    // chatProvider + chatCompat, no un chatResponseStream a mano.
+    source = 'flujo real (composer + ConsentDialog)'
+    const promptText = 'Transcribe el código de verificación con formato K4-XXXX que aparece en la conversación de esta captura de pantalla. Responde únicamente con el código.'
+    const streamRes = await cdp.eval(`(async (promptText) => {
+      const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms))
+      const camBtn = document.querySelector('[aria-label="Adjuntar captura de pantalla"]')
+      if (!camBtn) return JSON.stringify({ err: 'botón de captura no disponible en el composer' })
+      camBtn.click()
+      let confirmBtn = null
+      for (let i = 0; i < 25 && !confirmBtn; i++) {
+        await sleepMs(200)
+        confirmBtn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').includes('CAPTURAR Y ADJUNTAR'))
+      }
+      if (!confirmBtn) return JSON.stringify({ err: 'ConsentDialog de captura no apareció' })
+      confirmBtn.click()
+      // la captura ocurre en main tras el consentimiento: esperar la tira
+      let strip = null
+      for (let i = 0; i < 60 && !strip; i++) {
+        await sleepMs(250)
+        strip = document.querySelector('img[alt*="Captura de pantalla adjunta"]')
+      }
+      if (!strip) return JSON.stringify({ err: 'la captura no se adjuntó al compositor' })
       let text = ''
       let done = false
       let err = null
       const unsub = window.ariaDesktop.onChatStreamEvent((ev) => {
-        if (ev.requestId !== requestId) return
         if (ev.type === 'chunk' && ev.chunk) text += ev.chunk
         else if (ev.type === 'done') { done = true; if (ev.error) err = ev.error }
       })
-      await window.ariaDesktop.chatResponseStream({
-        requestId,
-        input: [{ role: 'user', content: [
-          { type: 'text', text: 'Transcribe el código de verificación con formato K4-XXXX que aparece en la conversación de esta captura de pantalla. Responde únicamente con el código.' },
-          { type: 'image_url', image_url: { url: 'data:image/png;base64,' + imageB64 } },
-        ] }],
-      })
-      const t0 = Date.now()
-      while (!done && Date.now() - t0 < 120_000) await new Promise((r) => setTimeout(r, 100))
-      unsub()
-      return JSON.stringify({ text: text.slice(0, 500), done, err })
-    })(${JSON.stringify(imageB64)})`, 180_000)
+      try {
+        const ta = document.querySelector('textarea[aria-label="Directriz para KIVA"]')
+        if (!ta) return JSON.stringify({ err: 'composer no disponible' })
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
+        setter.call(ta, promptText)
+        ta.dispatchEvent(new Event('input', { bubbles: true }))
+        await sleepMs(200)
+        ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+        const t0 = Date.now()
+        while (!done && Date.now() - t0 < 120_000) await sleepMs(150)
+        return JSON.stringify({ text: text.slice(0, 500), done, err })
+      } finally {
+        unsub()
+      }
+    })(${JSON.stringify(promptText)})`, 200_000)
     const v = JSON.parse(streamRes)
     if (v.err) throw new Error(`stream de visión con error: ${v.err}`)
     if (!v.done || !v.text.trim()) throw new Error(`sin respuesta del modelo: ${JSON.stringify(v).slice(0, 200)}`)

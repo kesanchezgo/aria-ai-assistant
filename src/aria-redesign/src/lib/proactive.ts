@@ -130,8 +130,20 @@ function subscribe(cb: () => void) {
 }
 
 const EMPTY: LogEntry[] = []
+// Snapshot MEMOIZADO por (log, activeTenant): useSyncExternalStore compara
+// getSnapshot() con Object.is en cada commit — devolver un array filtrado
+// nuevo en cada llamada dispara forceStoreRerender en bucle infinito
+// (React 19: "The result of getSnapshot should be cached").
+let scopedLog: LogEntry[] = EMPTY
+let scopedSource: LogEntry[] | null = null
+let scopedTenant = ''
 function snapshot() {
-  return log.filter((e) => e.tenant === activeTenant)
+  if (scopedSource !== log || scopedTenant !== activeTenant) {
+    scopedSource = log
+    scopedTenant = activeTenant
+    scopedLog = log.filter((e) => e.tenant === activeTenant)
+  }
+  return scopedLog
 }
 function serverSnapshot() {
   return EMPTY

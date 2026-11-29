@@ -12,9 +12,13 @@ export interface ChatInputItem {
   content: unknown
 }
 
+export type ChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
 export interface ChatMessageWire {
   role: 'system' | 'user' | 'assistant'
-  content: string
+  content: string | ChatContentPart[]
 }
 
 export function isResponsesEndpoint(endpoint: string): boolean {
@@ -44,10 +48,24 @@ export function toChatMessages(instructions: string | undefined, input: ChatInpu
   }
   for (const item of input) {
     if (item.role !== 'user' && item.role !== 'assistant') continue
-    // contenido multimodal (con imágenes) pasa intacto; texto se aplana
+    // contenido multimodal (con imágenes): en Chat Completions la parte de
+    // texto DEBE ser { type: 'text' } — 'input_text'/'output_text' son de
+    // Responses API y los proveedores OpenAI-compat estrictos devuelven 400
+    // (revisión A6). Las partes image_url pasan intactas.
     const hasImage = Array.isArray(item.content) && item.content.some((p) => typeof p === 'object' && p !== null && 'image_url' in p)
     if (hasImage) {
-      messages.push({ role: item.role, content: item.content as string })
+      const parts: ChatContentPart[] = (item.content as Array<Record<string, unknown>>).map((part) => {
+        if (part && typeof part === 'object' && 'image_url' in part) {
+          const url = (part as { image_url?: { url?: unknown } }).image_url?.url
+          return {
+            type: 'image_url' as const,
+            image_url: { url: typeof url === 'string' ? url : '' },
+          }
+        }
+        const text = typeof (part as { text?: unknown }).text === 'string' ? (part as { text: string }).text : ''
+        return { type: 'text' as const, text }
+      })
+      messages.push({ role: item.role, content: parts })
     } else {
       messages.push({ role: item.role, content: itemText(item) })
     }

@@ -12,7 +12,46 @@ const STORAGE_KEY = 'aria-chat-history-v1'
 const MAX_TURNS = 24
 const MAX_CHARACTERS = 40_000
 
-const historyKey = (provider: ChatProvider, mode: PromptMode) => `${provider}:${mode}`
+/**
+ * Autoridad de operador del historial L0 (revisión A4): los turnos que el
+ * proveedor ve como contexto son PER OPERADOR CONFIRMADO. Sin esto, owner
+ * hablaba, cambiaba a stranger y el modelo recibía los 24 turnos crudos de
+ * owner como input[] del turno de stranger — fuga de L0 entre tenants.
+ * MainWindow fija la autoridad en el arranque y en cada transición
+ * confirmada (applyConfirmedOperator), igual que configureProactiveTenant.
+ */
+let historyOperator = 'owner'
+export function configureChatHistoryOperator(operator: string) {
+  historyOperator = operator.trim() || 'owner'
+}
+
+const historyKey = (provider: ChatProvider, mode: PromptMode) => `${historyOperator}:${provider}:${mode}`
+
+/** Vacía el historial L0 enviado al proveedor. Sin opciones: TODO (factory
+ *  reset, incluidas claves legadas sin operador). Con operator: solo ese
+ *  interlocutor; con mode además solo ese modo ("NUEVA LÍNEA DE TIEMPO"). */
+export function clearChatHistory(options?: { operator?: string; mode?: PromptMode }) {
+  try {
+    if (!options?.operator) {
+      window.localStorage.removeItem(STORAGE_KEY)
+      return
+    }
+    const histories = readHistories()
+    // clave histórica: `${operator}:${provider}:${mode}`
+    const operatorPrefix = `${options.operator}:`
+    const modeSuffix = options.mode ? `:${options.mode}` : ''
+    for (const key of Object.keys(histories)) {
+      const matchesOperator = key.startsWith(operatorPrefix)
+      const matchesMode = modeSuffix ? key.endsWith(modeSuffix) : true
+      if (matchesOperator && matchesMode) {
+        delete histories[key]
+      }
+    }
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(histories))
+  } catch {
+    /* storage unavailable */
+  }
+}
 
 const readHistories = (): Record<string, StoredTurn[]> => {
   try {

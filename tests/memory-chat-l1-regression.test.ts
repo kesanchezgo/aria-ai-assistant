@@ -255,7 +255,9 @@ test('real chat API persists user corrections across turns, never assistant echo
   assert.ok(fake.memoryCalls.includes('memoryContext'))
   assert.ok(fake.memoryCalls.includes('memoryConsolidate'))
   const histories = JSON.parse(fake.storage.get('aria-chat-history-v1')!)
-  assert.equal(histories['OpenAiCompatible:code'].length, steps.length * 2)
+  // Revisión A4: la clave del historial lleva el operador confirmado como
+  // prefijo (owner:OpenAiCompatible:code) — el L0 del proveedor es por-operador.
+  assert.equal(histories['owner:OpenAiCompatible:code'].length, steps.length * 2)
 })
 
 for (const failure of ['disabled', 'config-rejected'] as const) {
@@ -274,7 +276,7 @@ for (const failure of ['disabled', 'config-rejected'] as const) {
     assert.deepEqual(fake.memoryCalls, [])
     assert.deepEqual(fake.writes, [])
     const histories = JSON.parse(fake.storage.get('aria-chat-history-v1')!)
-    assert.deepEqual(histories['OpenAiCompatible:code'], [
+    assert.deepEqual(histories['owner:OpenAiCompatible:code'], [
       { role: 'user', content: prompt }, { role: 'assistant', content: fake.state.reply },
     ])
   })

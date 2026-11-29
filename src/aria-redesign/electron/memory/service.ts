@@ -143,7 +143,11 @@ export class MemoryService {
   }
 
   setTenantContext(tenant: Partial<MemoryTenantConfig>): void {
-    this.tenant = normalizeMemoryTenantConfig(tenant)
+    // Parcial SOBRE lo vigente: un { active_operator } aislado NO puede
+    // resetear freeze_owner_stylometry a false (revisión A3 — el toggle
+    // FREEZE OWNER STYLOMETRY dejaba de surtir efecto tras un cambio de
+    // operador). Los parciales viejos que venían completos siguen funcionando.
+    this.tenant = normalizeMemoryTenantConfig({ ...this.tenant, ...tenant })
     this.tools.setTenantContext(this.tenant)
     this.stylo.setTenantContext(this.tenant)
   }
