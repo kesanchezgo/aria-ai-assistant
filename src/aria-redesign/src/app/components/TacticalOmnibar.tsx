@@ -27,6 +27,10 @@ interface TacticalOmnibarProps {
   focusAccent?: string
   isAuto?: boolean
   placeholder?: string
+  /** Captura adjunta con consentimiento: tira revisable sobre el composer. */
+  capturePreview?: string | null
+  onAttachCapture?: () => void
+  onRemoveCapture?: () => void
 }
 
 const STATE_COLOR = {
@@ -61,6 +65,9 @@ export default function TacticalOmnibar({
   onToggleListening,
   onSetSource,
   onOpenPalette,
+  capturePreview,
+  onAttachCapture,
+  onRemoveCapture,
   focusLabel = 'Libre',
   focusAccent,
   isAuto = true,
@@ -189,6 +196,45 @@ export default function TacticalOmnibar({
             </button>
           ) : null
         )}
+
+        {/* captura adjunta con consentimiento: miniatura revisable; la
+            imagen viaja SOLO en el próximo turno y se puede retirar */}
+        {capturePreview ? (
+          <div className="flex shrink-0 items-center gap-2 self-center rounded-lg border border-hairline px-1.5 py-1">
+            <img
+              src={`data:image/png;base64,${capturePreview}`}
+              alt="Captura de pantalla adjunta para el próximo turno"
+              className="h-7 w-11 rounded object-cover"
+            />
+            <span className="hidden font-mono text-[9px] tracking-[0.14em] text-ink-600 lg:block">ADJUNTA</span>
+            <button
+              type="button"
+              onClick={onRemoveCapture}
+              title="Retirar captura"
+              aria-label="Retirar captura adjunta"
+              className="rounded p-0.5 text-ink-600 transition-colors hover:text-rose-warn"
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+        ) : null}
+
+        {!capturePreview && onAttachCapture ? (
+          <button
+            type="button"
+            onClick={onAttachCapture}
+            title="Adjuntar captura con consentimiento"
+            aria-label="Adjuntar captura de pantalla"
+            className="flex size-8 shrink-0 items-center justify-center self-center rounded-lg border border-hairline text-ink-600 transition-colors hover:border-sky-core/35 hover:text-sky-core"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M4 7h3l2-2h6l2 2h3v12H4V7z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+              <circle cx="12" cy="13" r="3.2" stroke="currentColor" strokeWidth="1.6" />
+            </svg>
+          </button>
+        ) : null}
 
         <ListenControl
           listening={listening}

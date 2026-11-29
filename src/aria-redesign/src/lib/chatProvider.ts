@@ -157,15 +157,24 @@ export const sendWithOpenAiProviderStreaming = async (
   onDelta: (delta: string) => void,
   abortSignal?: AbortSignal,
   chatMessageId?: number,
+  /** Captura adjunta (consentimiento previo): el ÚLTIMO turno user viaja
+   *  multimodal (input_text + image_url), igual que el comando de visión. */
+  imageBase64?: string,
 ): Promise<string> => {
   const provider: ChatProvider = 'OpenAiCompatible'
   const histories = readHistories()
   const previous = trimHistory(histories[historyKey(provider, mode)] || [])
   const pending = trimHistory([...previous, { role: 'user', content: prompt }])
-  const input = pending.map((turn) => ({
-    role: turn.role,
-    content: [{ type: turn.role === 'assistant' ? 'output_text' : 'input_text', text: turn.content }],
-  }))
+  const input = pending.map((turn, index) => {
+    const content: Array<Record<string, unknown>> = [
+      { type: turn.role === 'assistant' ? 'output_text' : 'input_text', text: turn.content },
+    ]
+    // solo el turno ACTUAL (último, role user) lleva la captura adjunta
+    if (index === pending.length - 1 && turn.role === 'user' && imageBase64) {
+      content.push({ type: 'image_url', image_url: { url: `data:image/png;base64,${imageBase64}` } })
+    }
+    return { role: turn.role, content }
+  })
   const instructions = await buildMemoryInstructions(prompt, modeInstructions(mode), mode)
   const bridge = window.ariaDesktop
   if (!bridge?.chatResponseStream || !bridge?.onChatStreamEvent) {

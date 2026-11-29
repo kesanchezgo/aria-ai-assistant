@@ -91,6 +91,7 @@ export interface TurnStreamDeps<F = unknown> {
     onDelta: (delta: string) => void,
     abortSignal?: AbortSignal,
     chatMessageId?: number,
+    imageBase64?: string,
   ) => Promise<string>
   consolidateTurn: (prompt: string, reply: string) => Promise<unknown>
 }
@@ -100,6 +101,9 @@ export interface TurnStreamParams {
   fallbackText: string
   signal?: AbortSignal
   allowRecovery?: boolean
+  /** Captura adjunta con consentimiento: viaja SOLO en este turno y el
+   *  llamador la retira al confirmar el envío. */
+  imageBase64?: string
 }
 
 // ── helpers puros movidos desde MainWindow.tsx (verbatim) ──────────────────
@@ -223,7 +227,7 @@ export const parseMessagePayloadMeta = (payload: unknown) => {
 // ── el ciclo del turno ─────────────────────────────────────────────────────
 
 export const runTurnStream = async <F = unknown>(deps: TurnStreamDeps<F>, params: TurnStreamParams): Promise<void> => {
-  const { prompt, fallbackText, signal, allowRecovery = true } = params
+  const { prompt, fallbackText, signal, allowRecovery = true, imageBase64 } = params
   const startedAt = performance.now()
   const voiceSynth = async (text: string) => deps.synthesizeVoiceReply({ text })
   deps.setThinking(true)
@@ -252,12 +256,12 @@ export const runTurnStream = async <F = unknown>(deps: TurnStreamDeps<F>, params
           streamedText += delta
           deps.appendMessageDelta(createdId, delta)
           deps.sentenceTTSRef.current?.feed(delta)
-        }, signal, createdId)
+        }, signal, createdId, imageBase64)
         deps.sentenceTTSRef.current?.flush(finalText.slice(streamedText.length))
       } else {
         finalText = await deps.sendWithOpenAiProviderStreaming(deps.activeMode, prompt, (delta) => {
           deps.appendMessageDelta(createdId, delta)
-        }, signal, createdId)
+        }, signal, createdId, imageBase64)
       }
       deps.play('seal')
       const apiMs = Math.max(1, Math.round(performance.now() - startedAt))

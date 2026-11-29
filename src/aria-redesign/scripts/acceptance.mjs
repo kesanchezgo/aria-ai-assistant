@@ -633,6 +633,18 @@ async function runVisionScenarios(cdp) {
   }
   report('4a. Visión: arm + captura de pantalla real', true, `PNG base64 ${capInfo.len} chars`)
 
+  // 4b preparación: el overlay de Welcome cubre el feed en un perfil fresco
+  // (sandbox) y escondió el nonce en corridas previas. Marcarlo como visto y
+  // recargar ANTES de escribir el nonce (4a ya se completó; el reload es
+  // inofensivo para 1/2/5 porque ocurre dentro del escenario 4).
+  await cdp.eval(`(async () => {
+    try { window.localStorage.setItem('kiva-welcomed', '1') } catch { /* sin storage */ }
+    window.location.reload()
+    return true
+  })()`).catch(() => {})
+  await cdp.waitFor('app lista tras descartar Welcome', `document.querySelector('textarea') !== null`, 30_000)
+  await sleep(1_500)
+
   // 4b: correspondencia imagen↔descripción. Dejar un nonce visible en el feed
   // (por el chat real), traer la ventana KIVA al frente (si otra ventana del
   // usuario está en primer plano, la captura no muestra el nonce) y pedirle

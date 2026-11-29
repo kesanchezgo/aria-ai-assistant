@@ -107,10 +107,10 @@ const harness = (overrides: Partial<TurnStreamDeps> = {}): TestHarness => {
     checkBackendSessionHealth: async () => ({ healthy: true }),
     recoverConversationAfterDeletion: async () => true,
 
-    sendWithOpenAiProviderStreaming: async (_mode, _prompt, onDelta) => {
+    sendWithOpenAiProviderStreaming: async (_mode, _prompt, onDelta, _signal, _id, imageBase64) => {
       onDelta('Hola')
       onDelta(' mundo')
-      streams.push('ok')
+      streams.push(imageBase64 ? `img:${imageBase64.length}` : 'ok')
       return 'Hola mundo'
     },
     consolidateTurn: async (prompt, reply) => {
@@ -372,6 +372,13 @@ test('looksLikeMissingSession reconoce 404 y body session-not-found', async () =
 })
 
 // ── 6. helpers puros movidos ───────────────────────────────────────────────
+
+test('captura adjunta: imageBase64 viaja SOLO al turno que la lleva', async () => {
+  const h = harness()
+  await runTurnStream(h.deps, { prompt: 'con imagen', fallbackText: 'f', imageBase64: 'QUJD' })
+  await runTurnStream(h.deps, { prompt: 'sin imagen', fallbackText: 'f' })
+  assert.deepEqual(h.streams, ['img:4', 'ok'], 'el turno adjuntado lleva la imagen; el siguiente no')
+})
 
 test('parseMessagePayloadMeta: detecta conversation_deleted en error y detail', async () => {
   const { parseMessagePayloadMeta } = await import('../src/lib/turnStream')

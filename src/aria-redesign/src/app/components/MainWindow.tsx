@@ -75,9 +75,9 @@ import { LiveAssist } from './LiveAssist'
 import { normalizeTranscript } from '../../lib/transcriptNormalizer'
 import { useAudioCapture, decodeBlobToWaveBytes } from '../hooks/useAudioCapture'
 import { useWorkspaceSessions } from '../hooks/useWorkspaceSessions'
-import { consolidateTurn } from '../../lib/memoryBridge'
 import ModePresetManagerModal from './ModePresetManagerModal'
 import { OwnerPinDialog } from './OwnerPinDialog'
+import { ConsentDialog } from './ConsentDialog'
 import { Toaster } from './Toaster'
 import { AmbientMurmur } from './AmbientMurmur'
 import { useAmbientFlag, useAmbientNumber } from './AmbientSettings'
@@ -878,50 +878,42 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   // El botón del composer es send/stop: mientras piensa, aborta el stream.
   // Visión: captura pantalla → envía al modelo de visión → respuesta en chat.
   // Formato: Chat Completions (text + image_url). No soporta Responses API.
-  const runVisionCapture = async () => {
-    // Visión requiere endpoint Chat Completions (input_image no funciona
-    // con Responses API). Verificar antes de capturar.
-    const rt = await loadRuntimeConfig()
-    if (!/chat\/completions/i.test(rt.chat.endpoint)) {
-      toast('Visión requiere endpoint Chat Completions. Cambia el endpoint en Settings.', { accent: '#f59e0b' })
-      return
-    }
-    await window.ariaDesktop?.armDisplayCapture?.()
-    const capture = await window.ariaDesktop?.visionCapture?.()
-    if (!capture?.ok || !capture.imageBase64) {
-      toast(capture?.error || 'No se pudo capturar la pantalla.', { accent: '#f59e0b' })
-      return
-    }
-    addMessage({ role: 'audio', content: '📹 Ver mi pantalla', time: nowClock() })
-    play('send')
-    setThinking(true)
-    const createdId = addMessage({ role: 'ai', content: '', time: nowClock(), focus: turnFocusRef.current ?? undefined })
-    const requestId = `vision-${Date.now()}`
-    let fullText = ''
-    let done = false
-    const unsub = window.ariaDesktop?.onChatStreamEvent?.((ev) => {
-      if (ev.requestId !== requestId) return
-      if (ev.type === 'chunk' && ev.chunk) { fullText += ev.chunk; appendMessageDelta(createdId, ev.chunk) }
-      else if (ev.type === 'done') done = true
-    })
+  // ── Captura adjunta con consentimiento (auditoría FASE 2.4) ──
+  // Sustituye al envío ciego de runVisionCapture: la imagen se captura tras
+  // el consentimiento explícito, se muestra como tira revisable y viaja SOLO
+  // en el próximo turno enviado desde el composer (unificado por turnStream).
+  const [capture, setCapture] = useState<string | null>(null)
+  const [captureConsentOpen, setCaptureConsentOpen] = useState(false)
+  const [captureBusy, setCaptureBusy] = useState(false)
+  const [captureConsentError, setCaptureConsentError] = useState<string | null>(null)
+
+  const handleAttachCapture = async () => {
+    setCaptureBusy(true)
+    setCaptureConsentError(null)
     try {
-      await window.ariaDesktop?.chatResponseStream?.({
-        requestId,
-        input: [{ role: 'user', content: [
-          { type: 'text', text: 'Describe lo que ves en esta pantalla y señala algo relevante.' },
-          { type: 'image_url', image_url: { url: `data:image/png;base64,${capture.imageBase64}` } },
-        ] as unknown as string }],
-      })
-      const t0 = Date.now()
-      while (!done && Date.now() - t0 < 90_000) { await new Promise((r) => setTimeout(r, 100)) }
-      if (fullText.trim()) {
-        play('seal')
-        void consolidateTurn('Describe la pantalla', fullText).then(() => attachMemoryFootprint(createdId))
-        setTurnStats((prev) => ({ ok: prev.ok + 1, total: prev.total + 1 }))
+      // Verificación en el diálogo: provider + endpoint chat/completions
+      // (input_image no funciona con Responses API).
+      const rt = await loadRuntimeConfig()
+      if (rt.chat.provider !== 'OpenAiCompatible' || !/chat\/completions/i.test(rt.chat.endpoint)) {
+        setCaptureConsentError('La captura requiere el proveedor OpenAiCompatible con endpoint chat/completions. Ajusta el endpoint en Settings.')
+        return
       }
+      await window.ariaDesktop?.armDisplayCapture?.()
+      const shot = await window.ariaDesktop?.visionCapture?.()
+      if (!shot?.ok || !shot.imageBase64) {
+        setCaptureConsentError(shot?.error || 'No se pudo capturar la pantalla.')
+        return
+      }
+      setCapture(shot.imageBase64)
+      setCaptureConsentOpen(false)
+      // Compositor vacío: prellenar la intención SIN enviar automáticamente.
+      setInputText((prev) => (prev.trim() ? prev : 'Analiza esta captura y dime qué observas.'))
+      toast('Captura adjunta · solo para el próximo turno', { accent: '#38bdf8' })
     } catch (error) {
-      addMessage({ role: 'ai', content: `Error de visión: ${error instanceof Error ? error.message : String(error)}`, time: nowClock() })
-    } finally { unsub?.(); setThinking(false) }
+      setCaptureConsentError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setCaptureBusy(false)
+    }
   }
 
   const handleOmniSubmit = () => {
@@ -1817,6 +1809,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     setLiveThroughput(null)
     setSpeakingMessageId(null)
     setOperatorLabel(confirmed)
+    setCapture(null)
     // El log proactivo también es por-tenant: los murmullos y recordatorios
     // del planner del operador saliente no cruzan al nuevo.
     configureProactiveTenant(confirmed)
@@ -1921,7 +1914,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     }
 
     const fallback = buildFallbackReply(effectiveMode, clean)
-    void sendPromptWithBackend(promptPayload, fallback)
+    // La captura adjunta viaja SOLO en este turno y se retira al enviarlo.
+    void sendPromptWithBackend(promptPayload, fallback, undefined, true, capture ?? undefined)
+    setCapture(null)
   }
 
   const onInputKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -2370,7 +2365,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       { id: 'operator-owner', label: 'Operador: owner', group: 'Interlocutor', keywords: 'creator tenant', active: operatorLabel === 'owner', run: () => handleOperatorChange('owner') },
       { id: 'operator-mateo', label: 'Operador: family: Mateo', group: 'Interlocutor', keywords: 'familia tenant', active: operatorLabel === 'mateo', run: () => handleOperatorChange('mateo') },
       { id: 'operator-stranger', label: 'Operador: stranger', group: 'Interlocutor', keywords: 'externo tenant', active: operatorLabel === 'stranger', run: () => handleOperatorChange('stranger') },
-      { id: 'vision-capture', label: 'Ver mi pantalla (visión)', group: 'Diagnóstico', keywords: 'pantalla vision screenshot ver capture', accent: '#38bdf8', run: () => void runVisionCapture() },
+      { id: 'vision-capture', label: 'Ver mi pantalla (visión)', group: 'Diagnóstico', keywords: 'pantalla vision screenshot ver capture', accent: '#38bdf8', run: () => setCaptureConsentOpen(true) },
       { id: 'diag-recover', label: 'Restablecer subsistema en fallo', group: 'Diagnóstico', keywords: 'recuperar reconectar reintentar recover enlace', accent: '#10b981', run: recoverFault },
       { id: 'overlay', label: 'Abrir vista overlay', group: 'Sistema', keywords: 'hud flotante', run: onSwitchToOverlay },
     ]
@@ -2489,6 +2484,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
                 setMicOn(nextMicOn)
               }}
               onOpenPalette={() => setShowCommandPalette(true)}
+              capturePreview={capture}
+              onAttachCapture={() => setCaptureConsentOpen(true)}
+              onRemoveCapture={() => setCapture(null)}
               operatorLabel={operatorLabel}
               onOperatorChange={handleOperatorChange}
               focusLabel={omniLens.label}
@@ -2617,6 +2615,19 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         onNewSession={handleNewSession}
       />
 
+      <ConsentDialog
+        open={captureConsentOpen}
+        kind="capture"
+        title="Adjuntar captura de pantalla"
+        message="KIVA capturará tu pantalla una vez. La imagen se adjunta solo al próximo turno que envíes y puedes retirarla antes de enviarla desde la tira del compositor. Nada se procesa fuera de ese turno."
+        confirmLabel="CAPTURAR Y ADJUNTAR"
+        busy={captureBusy}
+        error={captureConsentError}
+        onClose={() => {
+          if (!captureBusy) setCaptureConsentOpen(false)
+        }}
+        onConfirm={() => void handleAttachCapture()}
+      />
       <OwnerPinDialog
         open={ownerAuth.open}
         setup={ownerAuth.setup}

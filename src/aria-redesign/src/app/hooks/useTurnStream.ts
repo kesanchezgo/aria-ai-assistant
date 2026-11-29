@@ -47,6 +47,7 @@ export const useTurnStream = <F = unknown>(inputs: UseTurnStreamInputs<F>) => {
     fallbackText: string,
     signal?: AbortSignal,
     allowRecovery = true,
+    imageBase64?: string,
   ) => {
     const deps: TurnStreamDeps<F> = {
       ...inputs,
@@ -55,7 +56,7 @@ export const useTurnStream = <F = unknown>(inputs: UseTurnStreamInputs<F>) => {
       sendWithOpenAiProviderStreaming,
       consolidateTurn,
     }
-    await runTurnStream(deps, { prompt, fallbackText, signal, allowRecovery })
+    await runTurnStream(deps, { prompt, fallbackText, signal, allowRecovery, imageBase64 })
   }
   return { sendPromptWithBackend }
 }
