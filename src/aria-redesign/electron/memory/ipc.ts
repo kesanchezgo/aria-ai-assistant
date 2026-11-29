@@ -84,6 +84,7 @@ export function registerMemoryIpc(
       guard(async () => {
         const service = await getMemoryService()
         if (payload?.kind === 'profile') return service.listProfile(payload.limit ?? 100)
+        if (payload?.kind === 'aspirations') return service.listAspirations(payload.limit ?? 50)
         return service.listEpisodic(payload?.query ?? null, payload?.limit ?? 50)
       }),
   )

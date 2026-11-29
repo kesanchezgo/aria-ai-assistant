@@ -428,6 +428,14 @@ export class AspirationsLedger {
     return { id: row.id, category: row.category, statement: row.statement, status: row.status, notes: row.notes }
   }
 
+  /** Listado COMPLETO del ledger (workbench, revisión R6): todas las filas
+   *  — active, evolving Y achieved — ordenadas por updated_at DESC. */
+  list(limit = 50): Aspiration[] {
+    return (this.db.prepare(`SELECT id, category, statement, status, notes FROM aspirations_ledger ORDER BY updated_at DESC LIMIT ?`).all(limit) as Array<{
+      id: string; category: string; statement: string; status: string; notes: string | null
+    }>).map((r) => ({ id: r.id, category: r.category, statement: r.statement, status: r.status, notes: r.notes }))
+  }
+
   /** Aspiraciones activas por resonancia temática (keyword) para el turno. */
   resonant(query: string, limit = 3): Aspiration[] {
     const terms = query.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((t) => t.length > 3).slice(0, 6)

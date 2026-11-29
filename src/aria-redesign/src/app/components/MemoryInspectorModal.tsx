@@ -5,6 +5,7 @@ import { HUD_EASE } from '../motionTokens'
 import { useTheme } from '../ThemeContext'
 import { InstrumentFrame } from './InstrumentFrame'
 import { MemoryWorkbench, type WorkbenchKind } from './MemoryWorkbench'
+import { useModalChrome } from '../../lib/useModalChrome'
 
 const ICON = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
 
@@ -175,15 +176,6 @@ interface EpisodicRow {
   subject_type?: string
 }
 
-interface ProfileRow {
-  id: string
-  keyName: string
-  category: string
-  factValue: string
-  confidence: number
-  updatedAt: string
-}
-
 interface EngineStatus {
   dbPath: string
   modelId: string
@@ -196,13 +188,6 @@ interface EngineStatus {
   taskByMode?: Record<string, number>
 }
 
-interface TaskRow {
-  scope: string
-  projectId: string | null
-  keyName: string
-  valueJson: string
-  updatedAt: string
-}
 
 /* Colores de estado = los del mock (emerald-ok / amber-tac / rose-warn). */
 const STATUS_COLORS: Record<string, string> = {
@@ -223,8 +208,6 @@ export const MemoryInspectorModal = ({ open, onClose, operatorLabel = 'owner' }:
   const [tab, setTab] = useState<InspectorTab>('memorias')
   const [query, setQuery] = useState('')
   const [episodic, setEpisodic] = useState<EpisodicRow[]>([])
-  const [profile, setProfile] = useState<ProfileRow[]>([])
-  const [taskRows, setTaskRows] = useState<TaskRow[]>([])
   const [status, setStatus] = useState<EngineStatus | null>(null)
   const [loading, setLoading] = useState(false)
   const [ledgerOrder, setLedgerOrder] = useState('')
@@ -235,14 +218,27 @@ export const MemoryInspectorModal = ({ open, onClose, operatorLabel = 'owner' }:
   // Borrado permanente (memorias): alertdialog inline, jamás window.confirm.
   const [eraseConfirm, setEraseConfirm] = useState<{ id: string; summary: string } | null>(null)
   const [eraseBusy, setEraseBusy] = useState(false)
+  // Pila de modales: el inspector reacciona a Escape/Tab SOLO cuando no hay
+  // confirmación activa encima (revisión R7).
+  const inspectorPanelRef = useModalChrome<HTMLDivElement>(open && !eraseConfirm, onClose)
+  const [eraseMsg, setEraseMsg] = useState<string | null>(null)
   const erasePermanently = async (id: string) => {
     setEraseBusy(true)
     try {
-      await window.ariaDesktop?.memoryErase?.({ id, reason: 'explicit-user' })
-    } finally {
+      const res = await window.ariaDesktop?.memoryErase?.({ id, reason: 'explicit-user' })
+      if (res?.ok === true) {
+        setEraseMsg(null)
+        setEraseConfirm(null)
+        void refresh()
+      } else {
+        // Rechazo visible (p. ej. cancelación del diálogo nativo o memoria
+        // inmutable): el diálogo NO se cierra en silencio (revisión R3).
+        setEraseBusy(false)
+        setEraseMsg(res?.error || 'El borrado no se completó (cancelado o rechazado).')
+      }
+    } catch (error) {
       setEraseBusy(false)
-      setEraseConfirm(null)
-      void refresh()
+      setEraseMsg(error instanceof Error ? error.message : String(error))
     }
   }
 
@@ -253,21 +249,13 @@ export const MemoryInspectorModal = ({ open, onClose, operatorLabel = 'owner' }:
     setLoading(true)
     try {
       const bridge = window.ariaDesktop
-      const [statusResult, episodicResult, profileResult, taskResult] = await Promise.all([
+      const [statusResult, episodicResult] = await Promise.all([
         bridge?.memoryStatus?.(),
         bridge?.memoryList?.({ kind: 'episodic', query: query.trim() || undefined, limit: 50 }),
-        bridge?.memoryList?.({ kind: 'profile', limit: 100 }),
-        bridge?.memoryTaskGet?.({}),
       ])
-      if (statusResult?.ok && statusResult.data) setStatus(statusResult.data as unknown as EngineStatus)
-      if (episodicResult?.ok && Array.isArray(episodicResult.data)) {
+      if (statusResult?.ok === true && statusResult.data) setStatus(statusResult.data as unknown as EngineStatus)
+      if (episodicResult?.ok === true && Array.isArray(episodicResult.data)) {
         setEpisodic(episodicResult.data as unknown as EpisodicRow[])
-      }
-      if (profileResult?.ok && Array.isArray(profileResult.data)) {
-        setProfile(profileResult.data as unknown as ProfileRow[])
-      }
-      if (taskResult?.ok && Array.isArray(taskResult.data)) {
-        setTaskRows(taskResult.data as unknown as TaskRow[])
       }
     } catch {
       // el inspector degrada a vacio, nunca rompe la app
@@ -277,25 +265,11 @@ export const MemoryInspectorModal = ({ open, onClose, operatorLabel = 'owner' }:
   }, [query])
 
   useEffect(() => {
-    if (!open) return
-    const handleEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', handleEscape)
-    return () => window.removeEventListener('keydown', handleEscape)
-  }, [onClose, open])
-
-  useEffect(() => {
     if (open) void refresh()
   }, [open, refresh])
 
   const invalidate = async (id: string) => {
     await window.ariaDesktop?.memoryInvalidate?.({ id })
-    void refresh()
-  }
-
-  const removePreference = async (keyName: string) => {
-    await window.ariaDesktop?.memoryDeletePreference?.({ keyName })
     void refresh()
   }
 
@@ -362,6 +336,7 @@ export const MemoryInspectorModal = ({ open, onClose, operatorLabel = 'owner' }:
           onClick={onClose}
         >
           <motion.div
+            ref={inspectorPanelRef}
             role="dialog"
             aria-modal="true"
             aria-label="Inspector de memoria"
@@ -507,29 +482,29 @@ export const MemoryInspectorModal = ({ open, onClose, operatorLabel = 'owner' }:
                             {item.status}
                           </span>
                           {canWrite && item.status === 'active' && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => void invalidate(item.id)}
-                                title="Invalidar (queda en el ledger para auditoría)"
-                                className="flex size-6 items-center justify-center rounded text-ink-600 transition-colors hover:bg-white/[0.05] hover:text-rose-warn"
-                              >
-                                <CloseIcon size={12} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setEraseConfirm({
-                                    id: item.id,
-                                    summary: item.summary,
-                                  })
-                                }
-                                title="Borrar permanentemente (irrecuperable)"
-                                className="flex size-6 items-center justify-center rounded text-ink-600 transition-colors hover:bg-white/[0.05] hover:text-rose-warn"
-                              >
-                                <TrashIcon />
-                              </button>
-                            </>
+                            <button
+                              type="button"
+                              onClick={() => void invalidate(item.id)}
+                              title="Invalidar (queda en el ledger para auditoría)"
+                              className="flex size-6 items-center justify-center rounded text-ink-600 transition-colors hover:bg-white/[0.05] hover:text-rose-warn"
+                            >
+                              <CloseIcon size={12} />
+                            </button>
+                          )}
+                          {canWrite && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEraseConfirm({
+                                  id: item.id,
+                                  summary: item.summary,
+                                })
+                              }
+                              title="Borrar permanentemente (irrecuperable, cualquier estado)"
+                              className="flex size-6 items-center justify-center rounded text-ink-600 transition-colors hover:bg-white/[0.05] hover:text-rose-warn"
+                            >
+                              <TrashIcon />
+                            </button>
                           )}
                         </div>
                         <p className="mt-2 text-[14px] leading-[1.65] tracking-[-0.004em] text-pretty text-ink-100">{item.summary}</p>
@@ -538,58 +513,8 @@ export const MemoryInspectorModal = ({ open, onClose, operatorLabel = 'owner' }:
                     ))}
                   </div>
                 )
-              ) : tab === 'hechos' ? (
-                profile.length === 0 ? (
-                  <Empty text="Sin hechos permanentes todavía." />
-                ) : (
-                  <div className="space-y-3">
-                    {profile.map((fact) => (
-                      <article key={fact.id} className="flex items-start gap-3 rounded-lg border border-hairline bg-surface-deep/40 p-3.5 transition-colors hover:border-hairline-strong">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Chip color="var(--color-emerald-ok)">{fact.category}</Chip>
-                            <span className="font-mono text-[11px] tracking-[0.08em] text-sky-core">{fact.keyName}</span>
-                          </div>
-                          <p className="mt-1.5 text-[14px] leading-[1.65] tracking-[-0.004em] text-pretty text-ink-100">{fact.factValue}</p>
-                        </div>
-                        <div className="flex shrink-0 flex-col items-end gap-2">
-                          <span className="font-mono text-[10px] tracking-wide text-ink-400 tabular-nums">
-                            conf {fact.confidence.toFixed(2)}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => void removePreference(fact.keyName)}
-                            title="Eliminar hecho"
-                            className="flex size-6 items-center justify-center rounded text-ink-600 transition-colors hover:bg-white/[0.05] hover:text-rose-warn"
-                          >
-                            <TrashIcon />
-                          </button>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                )
               ) : WORKBENCH_TABS[tab] ? (
                 <MemoryWorkbench kind={WORKBENCH_TABS[tab]} operatorLabel={operatorLabel} />
-              ) : tab === 'tarea' ? (
-                taskRows.length === 0 ? (
-                  <Empty text="Sin estado de tarea por proyecto todavía. Se llena solo al conversar." />
-                ) : (
-                  <div className="space-y-3">
-                    {taskRows.map((item, index) => (
-                      <article key={`${item.scope}-${item.keyName}-${String(index)}`} className="rounded-lg border border-hairline bg-surface-deep/40 p-3.5">
-                        <div className="flex items-center gap-2">
-                          <Chip>{item.scope}{item.projectId ? `/${item.projectId}` : ''}</Chip>
-                          <span className="font-mono text-[11px] tracking-[0.08em] text-emerald-ok">{item.keyName}</span>
-                          <span className="ml-auto font-mono text-[10px] tracking-wide text-ink-600">{item.updatedAt.slice(0, 10)}</span>
-                        </div>
-                        <pre className="mt-2 overflow-x-auto rounded-md border border-hairline bg-obsidian/50 p-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-ink-400">
-                          {item.valueJson.slice(0, 600)}
-                        </pre>
-                      </article>
-                    ))}
-                  </div>
-                )
               ) : (
                 <div className="space-y-4">
                   {!canWrite ? (
@@ -670,37 +595,73 @@ export const MemoryInspectorModal = ({ open, onClose, operatorLabel = 'owner' }:
         </motion.div>
       )}
       {eraseConfirm ? (
-        <div role="alertdialog" aria-modal="true" aria-label="Borrado permanente" className="fixed inset-0 z-[90] flex items-center justify-center bg-obsidian/70 p-4 backdrop-blur-sm" onClick={(e) => e.stopPropagation()}>
-          <div className="w-full max-w-sm rounded-2xl border border-hairline bg-surface/95 p-5 shadow-e3" onClick={(e) => e.stopPropagation()}>
-            <p className="font-mono text-[10px] tracking-[0.18em]" style={{ color: 'var(--color-rose-warn)' }}>
-              CONFIRMACIÓN
-            </p>
-            <h3 className="mt-1.5 text-sm font-semibold text-ink-100">Borrar esta memoria permanentemente</h3>
-            <p className="mt-2 text-[12.5px] leading-relaxed text-ink-400">
-              Invalidar conserva trazabilidad en el ledger; BORRAR es irrecuperable. La memoria «{eraseConfirm.summary.slice(0, 120)}» desaparecerá sin copia.
-            </p>
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={eraseBusy}
-                onClick={() => setEraseConfirm(null)}
-                className="rounded-md border border-hairline px-3 py-1.5 font-mono text-[10px] tracking-[0.12em] text-ink-400 transition-colors hover:text-ink-100 disabled:opacity-50"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={eraseBusy}
-                onClick={() => void erasePermanently(eraseConfirm.id)}
-                className="rounded-md border px-3 py-1.5 font-mono text-[10px] tracking-[0.12em] transition-all duration-200 active:scale-[0.98] disabled:opacity-40"
-                style={{ borderColor: 'var(--color-rose-warn)', color: 'var(--color-rose-warn)' }}
-              >
-                {eraseBusy ? 'BORRANDO…' : 'BORRAR PARA SIEMPRE'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <EraseConfirmDialog
+          summary={eraseConfirm.summary}
+          busy={eraseBusy}
+          error={eraseMsg}
+          onCancel={() => {
+            setEraseConfirm(null)
+            setEraseMsg(null)
+          }}
+          onConfirm={() => void erasePermanently(eraseConfirm.id)}
+        />
       ) : null}
     </AnimatePresence>
+  )
+}
+
+
+/** Confirmación de borrado permanente: useModalChrome — mientras está
+ *  abierta, el inspector de debajo ignora Escape/Tab (revisión R7). */
+function EraseConfirmDialog({
+  summary,
+  busy,
+  error,
+  onCancel,
+  onConfirm,
+}: {
+  summary: string
+  busy: boolean
+  error: string | null
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const panelRef = useModalChrome<HTMLDivElement>(true, onCancel)
+  return (
+    <div role="alertdialog" aria-modal="true" aria-label="Borrado permanente" className="fixed inset-0 z-[90] flex items-center justify-center bg-obsidian/70 p-4 backdrop-blur-sm">
+      <div ref={panelRef} tabIndex={-1} className="w-full max-w-sm rounded-2xl border border-hairline bg-surface/95 p-5 shadow-e3 outline-none">
+        <p className="font-mono text-[10px] tracking-[0.18em]" style={{ color: 'var(--color-rose-warn)' }}>
+          CONFIRMACIÓN
+        </p>
+        <h3 className="mt-1.5 text-sm font-semibold text-ink-100">Borrar esta memoria permanentemente</h3>
+        <p className="mt-2 text-[12.5px] leading-relaxed text-ink-400">
+          Invalidar conserva trazabilidad en el ledger; BORRAR es irrecuperable. La memoria «{summary.slice(0, 120)}» desaparecerá sin copia.
+        </p>
+        {error ? (
+          <p role="alert" className="mt-3 rounded-md border px-3 py-2 text-[11.5px]" style={{ borderColor: 'var(--color-rose-warn)', color: 'var(--color-rose-warn)' }}>
+            {error}
+          </p>
+        ) : null}
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onCancel}
+            className="rounded-md border border-hairline px-3 py-1.5 font-mono text-[10px] tracking-[0.12em] text-ink-400 transition-colors hover:text-ink-100 disabled:opacity-50"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onConfirm}
+            className="rounded-md border px-3 py-1.5 font-mono text-[10px] tracking-[0.12em] transition-all duration-200 active:scale-[0.98] disabled:opacity-40"
+            style={{ borderColor: 'var(--color-rose-warn)', color: 'var(--color-rose-warn)' }}
+          >
+            {busy ? 'BORRANDO…' : 'BORRAR PARA SIEMPRE'}
+          </button>
+        </div>
+      </div>
+    </div>
   )
 }

@@ -55,7 +55,8 @@ export const SetTaskContextSchema = z.object({
 })
 
 export const GetTaskContextSchema = z.object({
-  scope: z.enum(TASK_SCOPES),
+  // scope OPCIONAL (revisión R4): sin scope, listado completo del operador.
+  scope: z.enum(TASK_SCOPES).optional(),
   projectId: z.string().nullish(),
   keyName: z.string().min(1).max(120).optional(),
   operatorId: z.string().min(1).max(120).optional(),
@@ -140,7 +141,9 @@ export const SearchEpisodicMemorySchema = z.object({
 })
 
 export const SearchForensicStoreSchema = z.object({
-  query: z.string().min(1),
+  // query OPCIONAL (revisión R5): sin query, listado de los últimos
+  // artefactos respetando el gate de tenant (scope <> 'personal').
+  query: z.string().min(1).optional(),
   startDate: z.string().optional(),
   endDate: z.string().optional(),
   filePath: z.string().optional(),
@@ -185,6 +188,8 @@ export interface TaskContextItem {
   valueJson: string
   updatedAt: string
   operatorId: string
+  /** ISO de expiración (purga oportunista previa) — nulo si el registro no caduca. */
+  expiresAt: string | null
 }
 
 /**
@@ -404,7 +409,7 @@ export class MemoryTools {
       .run(randomUUID(), input.scope, input.projectId ?? null, operatorId, input.keyName, input.valueJson)
     const row = this.db
       .prepare(
-        `SELECT scope, project_id, operator_id, key_name, value_json, updated_at FROM task_context
+        `SELECT scope, project_id, operator_id, key_name, value_json, updated_at, expires_at FROM task_context
          WHERE scope = ? AND operator_id = ? AND ((? IS NULL AND project_id IS NULL) OR project_id = ?) AND key_name = ?`,
       )
       .get(input.scope, operatorId, input.projectId ?? null, input.projectId ?? null, input.keyName) as {
@@ -414,6 +419,7 @@ export class MemoryTools {
       key_name: string
       value_json: string
       updated_at: string
+      expires_at: string | null
     }
     return {
       scope: row.scope,
@@ -422,6 +428,7 @@ export class MemoryTools {
       valueJson: row.value_json,
       updatedAt: row.updated_at,
       operatorId: row.operator_id,
+      expiresAt: row.expires_at ?? null,
     }
   }
 
@@ -455,20 +462,33 @@ export class MemoryTools {
     const operatorId = this.tenant.active_operator === 'owner'
       ? (input.operatorId ?? 'owner')
       : this.tenant.active_operator
-    const rows = this.db
-      .prepare(
-        `SELECT scope, project_id, operator_id, key_name, value_json, updated_at FROM task_context
-         WHERE scope = ? AND operator_id = ? AND ((? IS NULL AND project_id IS NULL) OR project_id = ?)
-           AND (? IS NULL OR key_name = ?)
-         ORDER BY updated_at DESC LIMIT 50`,
-      )
-      .all(input.scope, operatorId, input.projectId ?? null, input.projectId ?? null, input.keyName ?? null, input.keyName ?? null) as Array<{
+    // scope OPCIONAL (revisión R4): sin scope, TODAS las tareas vigentes del
+    // operador activo (el workbench lista el conjunto completo).
+    const rows = (
+      input.scope === undefined || input.scope === null
+        ? this.db
+            .prepare(
+              `SELECT scope, project_id, operator_id, key_name, value_json, updated_at, expires_at FROM task_context
+               WHERE operator_id = ?
+               ORDER BY updated_at DESC LIMIT 100`,
+            )
+            .all(operatorId)
+        : this.db
+            .prepare(
+              `SELECT scope, project_id, operator_id, key_name, value_json, updated_at, expires_at FROM task_context
+               WHERE scope = ? AND operator_id = ? AND ((? IS NULL AND project_id IS NULL) OR project_id = ?)
+                 AND (? IS NULL OR key_name = ?)
+               ORDER BY updated_at DESC LIMIT 100`,
+            )
+            .all(input.scope, operatorId, input.projectId ?? null, input.projectId ?? null, input.keyName ?? null, input.keyName ?? null)
+    ) as Array<{
       scope: string
       project_id: string | null
       operator_id: string
       key_name: string
       value_json: string
       updated_at: string
+      expires_at: string | null
     }>
     return rows.map((row) => ({
       scope: row.scope,
@@ -477,6 +497,7 @@ export class MemoryTools {
       valueJson: row.value_json,
       updatedAt: row.updated_at,
       operatorId: row.operator_id,
+      expiresAt: row.expires_at ?? null,
     }))
   }
 
@@ -560,13 +581,15 @@ export class MemoryTools {
     if (this.tenant.active_operator !== 'owner') {
       conditions.push("c.scope <> 'personal'")
     }
-    const match = buildFtsQuery(input.query)
-    if (match) {
-      conditions.push('c.id IN (SELECT m.artifact_id FROM forensic_fts f JOIN forensic_fts_map m ON m.fts_rowid = f.rowid WHERE forensic_fts MATCH ?)')
-      params.push(match)
-    } else {
-      conditions.push('c.compressed = 0 AND instr(CAST(c.raw_payload AS TEXT), ?) > 0')
-      params.push(input.query)
+    if (input.query !== undefined) {
+      const match = buildFtsQuery(input.query)
+      if (match) {
+        conditions.push('c.id IN (SELECT m.artifact_id FROM forensic_fts f JOIN forensic_fts_map m ON m.fts_rowid = f.rowid WHERE forensic_fts MATCH ?)')
+        params.push(match)
+      } else {
+        conditions.push('c.compressed = 0 AND instr(CAST(c.raw_payload AS TEXT), ?) > 0')
+        params.push(input.query)
+      }
     }
     if (input.startDate) {
       conditions.push('c.timestamp >= ?')
@@ -584,7 +607,7 @@ export class MemoryTools {
       .prepare(
         `SELECT c.id, c.timestamp, c.event_type, c.session_id, c.file_path, c.sha256_hash, c.compressed, c.raw_payload, c.metadata_json
          FROM cold_forensic_store c
-         WHERE ${conditions.join(' AND ')}
+         ${conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''}
          ORDER BY c.timestamp DESC
          LIMIT ${FORENSIC_MATCH_LIMIT}`,
       )

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useModalChrome } from '../../lib/useModalChrome'
 
 /**
  * MemoryWorkbench — las vistas avanzadas del inspector (auditoría FASE 2.5).
@@ -31,6 +32,16 @@ const input =
   'mt-1 w-full rounded-md border border-hairline bg-obsidian px-3 py-1.5 font-mono text-xs text-ink-100 outline-none focus:border-sky-core/60'
 const button =
   'rounded-md border px-3 py-1.5 font-mono text-[10px] tracking-[0.12em] transition-all duration-200 active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed'
+
+/** searchForensic devuelve { results: [...] }; tolera también un array
+ *  directo por robustez (revisión R5). */
+function forensicItemsFrom(data: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(data)) return data as Array<Record<string, unknown>>
+  if (data && typeof data === 'object' && Array.isArray((data as { results?: unknown[] }).results)) {
+    return (data as { results: Array<Record<string, unknown>> }).results
+  }
+  return []
+}
 
 const WritableNotice = () => (
   <p className="rounded-md border border-hairline px-3 py-2 text-[11.5px] text-ink-400">
@@ -132,11 +143,21 @@ export function MemoryWorkbench({ kind, operatorLabel = 'owner' }: { kind: Workb
           const r = (await bridge?.memoryIdentity?.()) as WorkbenchResult<Record<string, unknown>> | undefined
           if (alive && r?.ok && r.data) setIdentity(r.data)
         } else if (kind === 'forensic') {
-          const r = (await bridge?.memoryForensicSearch?.({ query: forensicQuery.trim() || undefined, limit: 50 })) as WorkbenchResult<unknown[]> | undefined
-          if (alive && r?.ok && Array.isArray(r.data)) setForensicRows(r.data as Array<Record<string, unknown>>)
+          // Sin query: listado de los últimos artefactos (gate de tenant en
+          // el servicio). searchForensic devuelve { results } (revisión R5).
+          const r = (await bridge?.memoryForensicSearch?.({ query: forensicQuery.trim() || undefined, limit: 50 })) as WorkbenchResult | undefined
+          if (alive && r?.ok === true) {
+            const items = forensicItemsFrom(r.data)
+            setForensicRows(items)
+          } else if (alive && r?.ok === false) {
+            setNotice({ tone: 'warn', text: r.error || 'No se pudo leer el archivo forense.' })
+          }
         } else if (kind === 'aspirations') {
-          const r = (await bridge?.memoryContext?.({ query: 'aspiraciones', limit: 10 })) as WorkbenchResult<{ aspirations?: unknown[] }> | undefined
-          if (alive && r?.ok && Array.isArray(r.data?.aspirations)) setAspirations(r.data.aspirations as Array<Record<string, unknown>>)
+          // Listado COMPLETO del ledger (active/evolving/achieved) — SOLO
+          // owner (revisión R6): resonant(query, 2) truncaba a 2 filas.
+          const r = (await bridge?.memoryList?.({ kind: 'aspirations', limit: 50 })) as WorkbenchResult<unknown[]> | undefined
+          if (alive && r?.ok === true && Array.isArray(r.data)) setAspirations(r.data as Array<Record<string, unknown>>)
+          else if (alive && r?.ok === false) setNotice({ tone: 'warn', text: r.error || 'El ledger de aspiraciones es owner-only.' })
         }
       } catch {
         /* las vistas degradan a vacío */
@@ -166,18 +187,24 @@ export function MemoryWorkbench({ kind, operatorLabel = 'owner' }: { kind: Workb
   const consolidateTurn = () =>
     void run(async () => {
       const r = (await window.ariaDesktop?.memoryConsolidate?.({ prompt: ctxPrompt.trim(), reply: ctxReply.trim() })) as WorkbenchResult | undefined
-      setNotice(r?.ok !== false ? { tone: 'ok', text: 'Turno consolidado en L2.' } : { tone: 'warn', text: r?.error || 'No se pudo consolidar.' })
-      if (r?.ok !== false) {
+      if (r?.ok === true) {
+        setNotice({ tone: 'ok', text: 'Turno consolidado en L2.' })
         setCtxPrompt('')
         setCtxReply('')
+      } else {
+        setNotice({ tone: 'warn', text: r?.error || 'No se pudo consolidar.' })
       }
     })
 
   const observeStyle = () =>
     void run(async () => {
       const r = (await window.ariaDesktop?.memoryStyloObserve?.({ text: styloText.trim() })) as WorkbenchResult | undefined
-      setNotice(r?.ok !== false ? { tone: 'ok', text: 'Estilo observado y sumado a la huella.' } : { tone: 'warn', text: r?.error || 'No se pudo observar el estilo.' })
-      if (r?.ok !== false) setStyloText('')
+      if (r?.ok === true) {
+        setNotice({ tone: 'ok', text: 'Estilo observado y sumado a la huella.' })
+        setStyloText('')
+      } else {
+        setNotice({ tone: 'warn', text: r?.error || 'No se pudo observar el estilo.' })
+      }
     })
 
   const addFact = () =>
@@ -189,11 +216,13 @@ export function MemoryWorkbench({ kind, operatorLabel = 'owner' }: { kind: Workb
         confidence: 1,
         source: 'explicit',
       })) as WorkbenchResult | undefined
-      setNotice(r?.ok !== false ? { tone: 'ok', text: 'Hecho registrado.' } : { tone: 'warn', text: r?.error || 'No se pudo registrar.' })
-      if (r?.ok !== false) {
+      if (r?.ok === true) {
+        setNotice({ tone: 'ok', text: 'Hecho registrado.' })
         setFactKey('')
         setFactValue('')
         reload()
+      } else {
+        setNotice({ tone: 'warn', text: r?.error || 'No se pudo registrar el hecho.' })
       }
     })
 
@@ -206,19 +235,25 @@ export function MemoryWorkbench({ kind, operatorLabel = 'owner' }: { kind: Workb
         valueJson: JSON.stringify({ value: taskValue.trim() }),
         ttlSeconds: ttl,
       })) as WorkbenchResult | undefined
-      setNotice(r?.ok !== false ? { tone: 'ok', text: `Registro de tarea guardado (caduca en ${ttl}s).` } : { tone: 'warn', text: r?.error || 'No se pudo guardar.' })
-      if (r?.ok !== false) {
+      if (r?.ok === true) {
+        setNotice({ tone: 'ok', text: `Registro de tarea guardado (caduca en ${ttl}s).` })
         setTaskKey('')
         setTaskValue('')
         reload()
+      } else {
+        setNotice({ tone: 'warn', text: r?.error || 'No se pudo guardar la tarea.' })
       }
     })
 
   const clearTaskScope = () =>
     void run(async () => {
       const r = (await window.ariaDesktop?.memoryTaskClear?.({ scope: clearScope })) as WorkbenchResult | undefined
-      setNotice(r?.ok !== false ? { tone: 'ok', text: `Contexto de tarea «${clearScope}» vaciado.` } : { tone: 'warn', text: r?.error || 'No se pudo vaciar.' })
-      reload()
+      if (r?.ok === true) {
+        setNotice({ tone: 'ok', text: `Contexto de tarea «${clearScope}» vaciado.` })
+        reload()
+      } else {
+        setNotice({ tone: 'warn', text: r?.error || 'No se pudo vaciar el contexto de tarea.' })
+      }
     })
 
   const savePerson = () =>
@@ -231,8 +266,12 @@ export function MemoryWorkbench({ kind, operatorLabel = 'owner' }: { kind: Workb
         trustScore: Number(pTrust) || 0.5,
         friction: pFriction.trim() || undefined,
       })) as WorkbenchResult | undefined
-      setNotice(r?.ok !== false ? { tone: 'ok', text: 'Interlocutor registrado.' } : { tone: 'warn', text: r?.error || 'No se pudo registrar.' })
-      if (r?.ok !== false) reload()
+      if (r?.ok === true) {
+        setNotice({ tone: 'ok', text: 'Interlocutor registrado.' })
+        reload()
+      } else {
+        setNotice({ tone: 'warn', text: r?.error || 'No se pudo registrar el interlocutor.' })
+      }
     })
 
   const lookupPerson = () =>
@@ -249,10 +288,12 @@ export function MemoryWorkbench({ kind, operatorLabel = 'owner' }: { kind: Workb
         category: aspCategory,
         status: aspStatus,
       })) as WorkbenchResult | undefined
-      setNotice(r?.ok !== false ? { tone: 'ok', text: 'Aspiración registrada.' } : { tone: 'warn', text: r?.error || 'No se pudo registrar.' })
-      if (r?.ok !== false) {
+      if (r?.ok === true) {
+        setNotice({ tone: 'ok', text: 'Aspiración registrada.' })
         setAspStatement('')
         reload()
+      } else {
+        setNotice({ tone: 'warn', text: r?.error || 'No se pudo registrar la aspiración.' })
       }
     })
 
@@ -264,10 +305,12 @@ export function MemoryWorkbench({ kind, operatorLabel = 'owner' }: { kind: Workb
         sessionId: fSession.trim() || 'manual',
         payload: fPayload,
       })) as WorkbenchResult | undefined
-      setNotice(r?.ok !== false ? { tone: 'ok', text: 'Artefacto forense sellado con hash.' } : { tone: 'warn', text: r?.error || 'No se pudo sellar.' })
-      if (r?.ok !== false) {
+      if (r?.ok === true) {
+        setNotice({ tone: 'ok', text: 'Artefacto forense sellado con hash.' })
         setFPayload('')
         reload()
+      } else {
+        setNotice({ tone: 'warn', text: r?.error || 'No se pudo sellar el artefacto.' })
       }
     })
 
@@ -380,9 +423,14 @@ export function MemoryWorkbench({ kind, operatorLabel = 'owner' }: { kind: Workb
                           message: 'Se elimina de forma permanente del perfil. Esta acción no conserva copia.',
                           onConfirm: () =>
                             void run(async () => {
-                              await window.ariaDesktop?.memoryDeletePreference?.({ keyName: String(fact.keyName ?? '') })
+                              const res = (await window.ariaDesktop?.memoryDeletePreference?.({ keyName: String(fact.keyName ?? '') })) as WorkbenchResult | undefined
                               setConfirm(null)
-                              reload()
+                              if (res?.ok === true) {
+                                reload()
+                                setNotice({ tone: 'ok', text: 'Hecho eliminado.' })
+                              } else {
+                                setNotice({ tone: 'warn', text: res?.error || 'La eliminación no se completó (cancelada o rechazada).' })
+                              }
                             }),
                         })
                       }
@@ -603,10 +651,14 @@ export function MemoryWorkbench({ kind, operatorLabel = 'owner' }: { kind: Workb
               onChange={(e) => setForensicQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && forensicQuery.trim()) {
-                  const r = window.ariaDesktop?.memoryForensicSearch?.({ query: forensicQuery.trim(), limit: 50 }) as Promise<WorkbenchResult<unknown[]> | undefined>
+                  const r = window.ariaDesktop?.memoryForensicSearch?.({ query: forensicQuery.trim(), limit: 50 }) as Promise<WorkbenchResult | undefined>
                   void run(async () => {
                     const res = await r
-                    if (res?.ok && Array.isArray(res.data)) setForensicRows(res.data as Array<Record<string, unknown>>)
+                    if (res?.ok === true) {
+                      setForensicRows(forensicItemsFrom(res.data))
+                    } else {
+                      setNotice({ tone: 'warn', text: res?.error || 'No se pudo buscar en el archivo forense.' })
+                    }
                   })
                 }
               }}
@@ -620,8 +672,12 @@ export function MemoryWorkbench({ kind, operatorLabel = 'owner' }: { kind: Workb
               style={{ borderColor: 'var(--color-sky-core)', color: 'var(--color-sky-core)' }}
               onClick={() =>
                 void run(async () => {
-                  const res = (await window.ariaDesktop?.memoryForensicSearch?.({ query: forensicQuery.trim(), limit: 50 })) as WorkbenchResult<unknown[]> | undefined
-                  if (res?.ok && Array.isArray(res.data)) setForensicRows(res.data as Array<Record<string, unknown>>)
+                  const res = (await window.ariaDesktop?.memoryForensicSearch?.({ query: forensicQuery.trim(), limit: 50 })) as WorkbenchResult | undefined
+                  if (res?.ok === true) {
+                    setForensicRows(forensicItemsFrom(res.data))
+                  } else {
+                    setNotice({ tone: 'warn', text: res?.error || 'No se pudo buscar en el archivo forense.' })
+                  }
                 })
               }
             >
@@ -633,8 +689,17 @@ export function MemoryWorkbench({ kind, operatorLabel = 'owner' }: { kind: Workb
               {forensicRows.map((row, i) => (
                 <article key={String(row.id ?? i)} className="rounded-lg border border-hairline bg-surface-deep/40 p-3">
                   <div className="flex items-center gap-2">
-                    <span className="rounded border border-hairline px-1.5 py-0.5 font-mono text-[9.5px] text-ink-400">{String(row.event_type ?? row.eventType ?? 'artifact')}</span>
+                    <span className="rounded border border-hairline px-1.5 py-0.5 font-mono text-[9.5px] text-ink-400">{String(row.eventType ?? row.event_type ?? 'artifact')}</span>
                     <span className="font-mono text-[10px] text-ink-600">{String(row.timestamp ?? '')}</span>
+                    <span
+                      className="rounded border px-1.5 py-0.5 font-mono text-[9px] tracking-[0.1em]"
+                      style={{
+                        borderColor: row.integrity === 'verified' ? 'var(--color-emerald-ok)' : 'var(--color-rose-warn)',
+                        color: row.integrity === 'verified' ? 'var(--color-emerald-ok)' : 'var(--color-rose-warn)',
+                      }}
+                    >
+                      {String(row.integrity ?? 'unknown')}
+                    </span>
                     {operatorLabel === 'owner' ? (
                       <button
                         type="button"
@@ -647,9 +712,15 @@ export function MemoryWorkbench({ kind, operatorLabel = 'owner' }: { kind: Workb
                             message: 'El artefacto se destruye SIN copia ni trazabilidad posterior (a diferencia de invalidar). Confirma solo si entiendes la diferencia.',
                             onConfirm: () =>
                               void run(async () => {
-                                await window.ariaDesktop?.memoryForensicPurge?.({ id: String(row.id ?? ''), reason: 'explicit-user' })
-                                setConfirm(null)
-                                reload()
+                                const res = (await window.ariaDesktop?.memoryForensicPurge?.({ id: String(row.id ?? ''), reason: 'explicit-user' })) as WorkbenchResult | undefined
+                                if (res?.ok === true) {
+                                  setConfirm(null)
+                                  reload()
+                                  setNotice({ tone: 'ok', text: 'Artefacto purgado de forma irreversible.' })
+                                } else {
+                                  setConfirm(null)
+                                  setNotice({ tone: 'warn', text: res?.error || 'La purga no se completó (cancelada o rechazada).' })
+                                }
                               }),
                           })
                         }
@@ -660,7 +731,7 @@ export function MemoryWorkbench({ kind, operatorLabel = 'owner' }: { kind: Workb
                       </button>
                     ) : null}
                   </div>
-                  <p className="mt-1 break-words font-mono text-[11px] text-ink-300">{String(row.payload_preview ?? row.payload ?? '')}</p>
+                  <p className="mt-1 break-words font-mono text-[11px] text-ink-300">{String(row.content ?? '')}</p>
                 </article>
               ))}
             </div>
@@ -701,26 +772,39 @@ export function MemoryWorkbench({ kind, operatorLabel = 'owner' }: { kind: Workb
         </>
       ) : null}
 
-      {/* alertdialog inline compartido para las destrucciones */}
-      {confirm ? (
-        <div role="alertdialog" aria-modal="true" aria-label={confirm.title} className="fixed inset-0 z-[90] flex items-center justify-center bg-obsidian/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-2xl border border-hairline bg-surface/95 p-5 shadow-e3">
-            <p className="font-mono text-[10px] tracking-[0.18em]" style={{ color: 'var(--color-rose-warn)' }}>
-              CONFIRMACIÓN
-            </p>
-            <h3 className="mt-1.5 text-sm font-semibold text-ink-100">{confirm.title}</h3>
-            <p className="mt-2 text-[12.5px] leading-relaxed text-ink-400">{confirm.message}</p>
-            <div className="mt-4 flex justify-end gap-2">
-              <button type="button" onClick={() => setConfirm(null)} className={`${button} text-ink-400`} style={{ borderColor: 'var(--color-hairline)' }}>
-                Cancelar
-              </button>
-              <button type="button" onClick={confirm.onConfirm} className={button} style={{ borderColor: 'var(--color-rose-warn)', color: 'var(--color-rose-warn)' }}>
-                CONFIRMAR
-              </button>
-            </div>
-          </div>
+      {confirm ? <ConfirmAlertDialog confirm={confirm} onClose={() => setConfirm(null)} /> : null}
+    </div>
+  )
+}
+
+
+/** Confirmación destructiva del workbench: useModalChrome (pila de modales,
+ *  Escape/Tab solo en el tope — revisión R7). */
+function ConfirmAlertDialog({
+  confirm,
+  onClose,
+}: {
+  confirm: { title: string; message: string; onConfirm: () => void }
+  onClose: () => void
+}) {
+  const panelRef = useModalChrome<HTMLDivElement>(true, onClose)
+  return (
+    <div role="alertdialog" aria-modal="true" aria-label={confirm.title} className="fixed inset-0 z-[90] flex items-center justify-center bg-obsidian/70 p-4 backdrop-blur-sm">
+      <div ref={panelRef} tabIndex={-1} className="w-full max-w-sm rounded-2xl border border-hairline bg-surface/95 p-5 shadow-e3 outline-none">
+        <p className="font-mono text-[10px] tracking-[0.18em]" style={{ color: 'var(--color-rose-warn)' }}>
+          CONFIRMACIÓN
+        </p>
+        <h3 className="mt-1.5 text-sm font-semibold text-ink-100">{confirm.title}</h3>
+        <p className="mt-2 text-[12.5px] leading-relaxed text-ink-400">{confirm.message}</p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" onClick={onClose} className={`${button} text-ink-400`} style={{ borderColor: 'var(--color-hairline)' }}>
+            Cancelar
+          </button>
+          <button type="button" onClick={confirm.onConfirm} className={button} style={{ borderColor: 'var(--color-rose-warn)', color: 'var(--color-rose-warn)' }}>
+            CONFIRMAR
+          </button>
         </div>
-      ) : null}
+      </div>
     </div>
   )
 }

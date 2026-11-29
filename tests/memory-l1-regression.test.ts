@@ -264,12 +264,23 @@ test('five NULL upserts become one row; omitted/null, empty and named projects r
         const row = rows[0]
         identity ??= { id: row.id, rowid: row.rowid }
         assert.deepEqual({ id: row.id, rowid: row.rowid }, identity)
-        assert.deepEqual(saved, { scope, projectId, keyName: row.key_name, valueJson, updatedAt: row.updated_at, operatorId: 'owner' })
+        // Revisión R4: saved ahora lleva expiresAt (ISO de TTL); el núcleo
+        // identidad/valor se verifica por campo y el TTL por aritmética.
+        assert.equal(typeof saved.expiresAt, 'string')
+        assert.deepEqual([saved.scope, saved.projectId, saved.keyName, saved.valueJson, saved.updatedAt, saved.operatorId], [scope, projectId, row.key_name, valueJson, row.updated_at, 'owner'])
         assert.equal(row.value_json, valueJson)
         const ttl = (ttlSeconds ?? TASK_TTL_SECONDS[scope]) * 1000
+        assert.equal(Date.parse(saved.expiresAt!) - Date.parse(row.updated_at), ttl)
         assert.equal(Date.parse(row.expires_at!) - Date.parse(row.updated_at), ttl)
         assert.ok(Date.parse(row.updated_at) >= before && Date.parse(row.updated_at) <= after)
-        assert.deepEqual(tools.getTaskContext({ scope, projectId, keyName: 'fact_db_port' }), [saved])
+        // Revisión R4: TaskContextItem ahora expone expiresAt (ISO de TTL).
+        const fetched = tools.getTaskContext({ scope, projectId, keyName: 'fact_db_port' })
+        assert.equal(fetched.length, 1)
+        assert.equal(fetched[0].expiresAt, saved.expiresAt)
+        assert.ok(fetched[0].expiresAt, 'expiresAt no vacío con ttl definido')
+        const { expiresAt: _drop, ...savedCore } = saved
+        const { expiresAt: _drop2, ...fetchedCore } = fetched[0]
+        assert.deepEqual([fetchedCore], [savedCore])
       }
     }
   }

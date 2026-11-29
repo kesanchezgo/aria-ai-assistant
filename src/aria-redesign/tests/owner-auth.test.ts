@@ -11,6 +11,7 @@ import os from 'node:os'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
+  hasCredential,
   validatePin,
   hashPin,
   createCredential,
@@ -84,6 +85,14 @@ test('persistencia: PIN demasiado corto no crea credencial', async () => {
   const created = await ensureCredential(dir, 'abc')
   assert.equal(created.ok, false)
   assert.equal(await loadCredential(dir), null, 'sin fichero parcial')
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('R1: hasCredential es asíncrono real — false sin fichero, true tras definir', async () => {
+  const dir = tempDir()
+  assert.equal(await hasCredential(dir), false, 'sin owner-credential.json NO debe reportar configurado')
+  await ensureCredential(dir, '4242')
+  assert.equal(await hasCredential(dir), true, 'tras ensureCredential SÍ debe reportar configurado')
   fs.rmSync(dir, { recursive: true, force: true })
 })
 

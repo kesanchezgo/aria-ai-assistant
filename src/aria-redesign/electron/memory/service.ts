@@ -70,6 +70,11 @@ export interface EpisodicListItem {
   summary: string
   rationale: string | null
   status: MemoryStatus
+  /** Tenant/privacidad expuestos para el inspector (chips + SELLADA). */
+  privacy_tier?: string
+  is_immutable?: number
+  subject_type?: string
+  operator_id?: string
 }
 
 export interface ProfileListItem extends MemoryFact {
@@ -345,9 +350,9 @@ export class MemoryService {
     return { kernel: this.kernel(), facts: this.facts(24, query), memories, task, voice, styleConstraints: styleConstraintBlock(this.db), register, interlocutor, aspirations }
   }
 
-  /** L1: estado vivo de la tarea del modo actual. Vacio si no hay scope. */
+  /** L1: estado vivo de la tarea. SIN scope: TODAS las tareas vigentes del
+   *  operador activo (listado completo del workbench, revisión R4). */
   taskContext(scope?: string, projectId?: string | null, operatorId?: string): TaskContextItem[] {
-    if (!scope) return []
     try {
       return this.tools.getTaskContext({
         scope,
@@ -404,11 +409,16 @@ export class MemoryService {
         summary: memory.summary,
         rationale: memory.rationale,
         status: memory.status,
+        privacy_tier: memory.privacy_tier,
+        is_immutable: memory.is_immutable,
+        subject_type: memory.subject_type,
+        operator_id: memory.operator_id,
       }))
     }
     const rows = this.db
       .prepare(
-        `SELECT id, timestamp, scope, project_id, session_id, author, category, summary, rationale, status
+        `SELECT id, timestamp, scope, project_id, session_id, author, category, summary, rationale, status,
+                privacy_tier, is_immutable, subject_type, operator_id
          FROM episodic_memory
          WHERE (subject_type = 'CREATOR' AND privacy_tier IN ('PUBLIC_LEGACY', 'FAMILY_ONLY', 'CONFIDENTIAL_VAULT')
                 AND ? = 'owner')
@@ -428,7 +438,20 @@ export class MemoryService {
       summary: String(row['summary']),
       rationale: (row['rationale'] as string | null) ?? null,
       status: row['status'] as unknown as EpisodicListItem['status'],
+      privacy_tier: (row['privacy_tier'] as string | undefined) ?? undefined,
+      is_immutable: (row['is_immutable'] as number | undefined) ?? undefined,
+      subject_type: (row['subject_type'] as string | undefined) ?? undefined,
+      operator_id: (row['operator_id'] as string | undefined) ?? undefined,
     }))
+  }
+
+  /** Listado COMPLETO del ledger de aspiraciones — SOLO owner (revisión R6):
+   *  active, evolving y achieved, ordenadas por updated_at DESC. */
+  listAspirations(limit = 50): Array<{ id: string; category: string; statement: string; status: string; notes: string | null }> {
+    if (this.tenant.active_operator !== 'owner') {
+      throw new Error(`aspirations ledger is owner-only for operator ${this.tenant.active_operator}`)
+    }
+    return this.aspirations.list(limit)
   }
 
   listProfile(limit = 100): ProfileListItem[] {

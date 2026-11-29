@@ -23,7 +23,7 @@ import { getAgentTools, executeAgentTool } from './tools-agent'
 import type { ToolAuditEntry } from './tools-agent'
 import { runAgentStreamLoop } from './agentLoop'
 import { applyWhisperFileSelection } from './whisperFile'
-import { decideOwnerVerify, decideSetOperator, ensureCredential, loadCredential, validatePin, verifyPin } from './ownerAuth'
+import { decideOwnerVerify, decideSetOperator, ensureCredential, hasCredential, loadCredential, validatePin, verifyPin } from './ownerAuth'
 import { DEFAULT_VOICE_ENGINE, isKnownVoiceEngine } from '../../src/shared/voiceDefaults'
 
 interface AppSettings {
@@ -2449,13 +2449,15 @@ app.whenReady().then(async () => {
     return { ok: true, operator: nextOperator }
   }
 
-  const ownerCredentialConfigured = () => loadCredential(activeUserDataDir()) !== null
+  // Lectura REAL y asíncrona de la credencial (revisión R1): la forma
+  // síncrona devolvía configured:true al 100% (Promise !== null).
+  const ownerCredentialConfigured = () => hasCredential(activeUserDataDir())
 
-  ipcMain.handle('aria:owner-auth-status', (event) => {
+  ipcMain.handle('aria:owner-auth-status', async (event) => {
     if (!assertMainSender(event)) {
       return { ok: false, error: 'Canal no autorizado para esta ventana.' }
     }
-    return { ok: true, configured: ownerCredentialConfigured() }
+    return { ok: true, configured: await ownerCredentialConfigured() }
   })
 
   ipcMain.handle('aria:owner-verify', async (event, payload: { pin?: string; setup?: boolean }) => {

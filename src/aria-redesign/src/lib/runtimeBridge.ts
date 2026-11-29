@@ -397,7 +397,7 @@ interface AriaDesktopBridge {
   memoryConsolidate?: (payload: { prompt?: string; reply?: string }) => Promise<MemoryIpcResult<{ logged: boolean }>>
   memoryIdentity?: () => Promise<MemoryIpcResult<IdentityContextPayload>>
   memoryList?: (payload: {
-    kind?: 'episodic' | 'profile'
+    kind?: 'episodic' | 'profile' | 'aspirations'
     query?: string
     limit?: number
   }) => Promise<MemoryIpcResult<Array<Record<string, unknown>>>>

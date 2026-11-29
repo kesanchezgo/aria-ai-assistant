@@ -205,3 +205,10 @@ export function decideOwnerVerify(
   }
   return { kind: 'commit', operator: 'owner' }
 }
+
+/** Lectura ASÍNCRONA real de la existencia de credencial: la forma síncrona
+ *  `loadCredential(dir) !== null` comparaba una Promise contra null y devolvía
+ *  true al 100% (deadlock del dueño reproducido por la revisión PASO 0). */
+export async function hasCredential(userDataDir: string): Promise<boolean> {
+  return (await loadCredential(userDataDir)) !== null
+}
