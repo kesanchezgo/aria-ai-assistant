@@ -412,6 +412,8 @@ interface AriaDesktopBridge {
   memoryDeletePreference?: (payload: { keyName?: string }) => Promise<MemoryIpcResult<{ deleted: boolean }>>
   memoryForensicLog?: (payload: Record<string, unknown>) => Promise<MemoryIpcResult<{ id: string; sha256: string; compressed: boolean; bytes: number }>>
   memoryForensicSearch?: (payload: Record<string, unknown>) => Promise<MemoryIpcResult<{ results: unknown[] }>>
+  memoryErase?: (payload: { id?: string; reason?: string }) => Promise<MemoryIpcResult<{ erased: boolean }>>
+  memoryForensicPurge?: (payload: { id?: string; reason?: string }) => Promise<MemoryIpcResult<{ purged: boolean }>>
 }
 
 declare global {
