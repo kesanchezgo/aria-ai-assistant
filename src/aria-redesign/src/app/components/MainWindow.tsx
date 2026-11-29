@@ -77,6 +77,7 @@ import { useAudioCapture, decodeBlobToWaveBytes } from '../hooks/useAudioCapture
 import { useWorkspaceSessions } from '../hooks/useWorkspaceSessions'
 import { consolidateTurn } from '../../lib/memoryBridge'
 import ModePresetManagerModal from './ModePresetManagerModal'
+import { OwnerPinDialog } from './OwnerPinDialog'
 import { Toaster } from './Toaster'
 import { AmbientMurmur } from './AmbientMurmur'
 import { useAmbientFlag, useAmbientNumber } from './AmbientSettings'
@@ -1826,13 +1827,45 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     )
   }, [stopListening])
 
+  // Verificación real del dueño: main responde needsOwnerAuth cuando la
+  // elevación exige el PIN (setup=true la primera vez, verify después).
+  const [ownerAuth, setOwnerAuth] = useState<{ open: boolean; setup: boolean; busy: boolean; error: string | null }>({
+    open: false,
+    setup: false,
+    busy: false,
+    error: null,
+  })
+
+  const submitOwnerPin = (pin: string) => {
+    setOwnerAuth((prev) => ({ ...prev, busy: true, error: null }))
+    void (async () => {
+      const result = await window.ariaDesktop?.ownerVerify?.({ pin, setup: ownerAuth.setup })
+      if (result?.ok && result.operator) {
+        setOwnerAuth({ open: false, setup: false, busy: false, error: null })
+        applyConfirmedOperator(result.operator)
+        return
+      }
+      if (result?.needsSetup) {
+        setOwnerAuth({ open: true, setup: true, busy: false, error: null })
+        return
+      }
+      setOwnerAuth((prev) => ({ ...prev, busy: false, error: result?.error || 'PIN incorrecto.' }))
+    })().catch(() => {
+      setOwnerAuth((prev) => ({ ...prev, busy: false, error: 'No se pudo verificar con el proceso principal.' }))
+    })
+  }
+
   const handleOperatorChange = (operator: string) => {
     const nextOperator = operator.trim() || 'owner'
     // La UI JAMÁS cambia el operador antes de la confirmación de main: si el
-    // dueño cancela el diálogo, label, L0 y permisos quedan intactos.
+    // dueño cancela el PIN, label, L0 y permisos quedan intactos.
     void (async () => {
       const result = await window.ariaDesktop?.setOperator?.(nextOperator)
       if (!result?.ok) {
+        if (result?.needsOwnerAuth) {
+          setOwnerAuth({ open: true, setup: result.setup === true, busy: false, error: null })
+          return
+        }
         toast(result?.error || 'No se pudo cambiar el operador.', { tone: 'warn', accent: '#f59e0b' })
         return
       }
@@ -2584,6 +2617,14 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         onNewSession={handleNewSession}
       />
 
+      <OwnerPinDialog
+        open={ownerAuth.open}
+        setup={ownerAuth.setup}
+        busy={ownerAuth.busy}
+        error={ownerAuth.error}
+        onClose={() => setOwnerAuth({ open: false, setup: false, busy: false, error: null })}
+        onSubmit={submitOwnerPin}
+      />
       <ModePresetManagerModal
         key={`${managerTab}-${showModePresetManager ? 'open' : 'closed'}`}
         open={showModePresetManager}

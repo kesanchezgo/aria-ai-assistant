@@ -45,7 +45,11 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
   armDisplayCapture: () => ipcRenderer.invoke('aria:arm-display-capture'),
   acceptanceIdentity: () => ipcRenderer.invoke('aria:acceptance-identity') as Promise<{ runId: string | null; dbPath: string | null; acceptance: boolean }>,
   setOperator: (operator: string) =>
-    ipcRenderer.invoke('aria:set-operator', operator) as Promise<{ ok: boolean; operator?: string; error?: string }>,
+    ipcRenderer.invoke('aria:set-operator', operator) as Promise<{ ok: boolean; operator?: string; error?: string; needsOwnerAuth?: boolean; setup?: boolean }>,
+  ownerAuthStatus: () =>
+    ipcRenderer.invoke('aria:owner-auth-status') as Promise<{ ok: boolean; configured?: boolean; error?: string }>,
+  ownerVerify: (payload: { pin: string; setup?: boolean }) =>
+    ipcRenderer.invoke('aria:owner-verify', payload) as Promise<{ ok: boolean; operator?: string; error?: string; needsSetup?: boolean }>,
   onOperatorChanged: (listener: (ev: { operator: string }) => void) => {
     const wrapped = (_event: unknown, ev: { operator: string }) => listener(ev)
     ipcRenderer.on('aria:operator-changed', wrapped)

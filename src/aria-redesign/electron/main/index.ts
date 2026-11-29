@@ -23,6 +23,7 @@ import { getAgentTools, executeAgentTool } from './tools-agent'
 import type { ToolAuditEntry } from './tools-agent'
 import { runAgentStreamLoop } from './agentLoop'
 import { applyWhisperFileSelection } from './whisperFile'
+import { ensureCredential, loadCredential, verifyPin } from './ownerAuth'
 import { DEFAULT_VOICE_ENGINE, isKnownVoiceEngine } from '../../src/shared/voiceDefaults'
 
 interface AppSettings {
@@ -2402,37 +2403,15 @@ app.whenReady().then(async () => {
   }))
   // Cambio de operador controlado por main: renderer lo solicita, main
   // autentica (diálogo nativo para owner) y actualiza sesión + servicio.
-  ipcMain.handle('aria:set-operator', async (event, operator: string) => {
-    if (!assertMainSender(event)) {
-      return { ok: false, error: 'Canal no autorizado para esta ventana.' }
-    }
-    const nextOperator = typeof operator === 'string' ? operator.trim() : ''
-    if (!nextOperator || nextOperator === currentOperator) {
-      return { ok: true, operator: nextOperator || currentOperator }
-    }
-    if (nextOperator === 'owner') {
-      // El acceptance corre desatendido: bypass EXCLUSIVO del sandbox no empaquetado.
-      if (process.env.KIVA_ACCEPTANCE === '1' && !app.isPackaged) {
-        // sin estado aquí: la elevación real ocurre tras la escritura atómica
-      } else {
-        const { response } = await dialog.showMessageBox({
-          type: 'question',
-          buttons: ['Soy el dueño', 'Cancelar'],
-          defaultId: 1,
-          cancelId: 1,
-          title: 'KIVA — Cambio a OWNER',
-          message: '¿Confirmas que eres el dueño de KIVA?',
-          detail: 'El acceso OWNER concede acceso completo a la memoria y las herramientas del agente.',
-          noLink: true,
-        })
-        if (response !== 0) {
-          return { ok: false, error: 'Cambio a OWNER cancelado por el usuario.' }
-        }
-      }
-    }
-    // Transición atómica: currentOperator cambia SOLO después de escribir
-    // exitosamente en appsettings. Si falla, no hay estado parcial (ni en
-    // memoria ni en el tenant del servicio de memoria).
+  // ── Verificación real del propietario ──
+  // La credencial vive en el userData del perfil activo (el sandbox de
+  // acceptance usa su propio perfil vía KIVA_USER_DATA_DIR).
+  const activeUserDataDir = () => process.env.KIVA_USER_DATA_DIR || app.getPath('userData')
+  let ownerPinFailures = 0
+
+  /** Escritura atómica + estado de sesión + tenant + broadcast: la ÚNICA
+   *  vía por la que cambia el operador activo tras una verificación. */
+  const commitOperator = async (nextOperator: string): Promise<{ ok: boolean; operator?: string; error?: string }> => {
     const writeOk = await withSettingsLock(async () => {
       const writable = await loadSettingsForWrite()
       if (!writable.settingsPath || !writable.raw) return false
@@ -2457,6 +2436,78 @@ app.whenReady().then(async () => {
       }
     }
     return { ok: true, operator: nextOperator }
+  }
+
+  const ownerCredentialConfigured = () => loadCredential(activeUserDataDir()) !== null
+
+  ipcMain.handle('aria:owner-auth-status', (event) => {
+    if (!assertMainSender(event)) {
+      return { ok: false, error: 'Canal no autorizado para esta ventana.' }
+    }
+    return { ok: true, configured: ownerCredentialConfigured() }
+  })
+
+  ipcMain.handle('aria:owner-verify', async (event, payload: { pin?: string; setup?: boolean }) => {
+    if (!assertMainSender(event)) {
+      return { ok: false, error: 'Canal no autorizado para esta ventana.' }
+    }
+    const pin = typeof payload?.pin === 'string' ? payload.pin : ''
+    const userDataDir = activeUserDataDir()
+    const credential = loadCredential(userDataDir)
+
+    if (payload?.setup === true) {
+      // Primer uso: el dueño DEFINE el PIN. Si ya existe credencial, no se
+      // sobreescribe desde aquí (habría que borrar el fichero manualmente).
+      if (credential) {
+        return { ok: false, error: 'Ya existe un PIN de dueño; verifícalo en lugar de definir uno nuevo.' }
+      }
+      const created = ensureCredential(userDataDir, pin)
+      if (!created.ok) {
+        return { ok: false, error: created.error }
+      }
+      ownerPinFailures = 0
+      return commitOperator('owner')
+    }
+
+    if (!credential) {
+      return { ok: false, error: 'No hay PIN de dueño configurado; define uno primero.', needsSetup: true }
+    }
+    if (!verifyPin(credential, pin)) {
+      // Fricción creciente por intentos fallidos (análogo server-side del
+      // rate limit): 0.5s por fallo acumulado, techo 5s.
+      ownerPinFailures += 1
+      const delay = Math.min(5_000, 400 * ownerPinFailures)
+      await new Promise((r) => setTimeout(r, delay))
+      return { ok: false, error: 'PIN del dueño incorrecto.' }
+    }
+    ownerPinFailures = 0
+    return commitOperator('owner')
+  })
+
+  ipcMain.handle('aria:set-operator', async (event, operator: string) => {
+    if (!assertMainSender(event)) {
+      return { ok: false, error: 'Canal no autorizado para esta ventana.' }
+    }
+    const nextOperator = typeof operator === 'string' ? operator.trim() : ''
+    if (!nextOperator || nextOperator === currentOperator) {
+      return { ok: true, operator: nextOperator || currentOperator }
+    }
+    if (nextOperator === 'owner') {
+      // Elevación a OWNER: el bypass EXCLUSIVO es el sandbox desatendido del
+      // acceptance. Fuera de él, la verificación es real (PIN del dueño con
+      // hash PBKDF2 en userData) — el botón "Soy el dueño" que cualquier
+      // operador podía pulsar NO es verificación y se eliminó.
+      if (process.env.KIVA_ACCEPTANCE === '1' && !app.isPackaged) {
+        return commitOperator(nextOperator)
+      }
+      return {
+        ok: false,
+        needsOwnerAuth: true,
+        setup: !ownerCredentialConfigured(),
+        error: 'Verificación del dueño requerida.',
+      }
+    }
+    return commitOperator(nextOperator)
   })
   ipcMain.handle('aria:arm-display-capture', async (event) => {
     if (!assertMainSender(event)) {

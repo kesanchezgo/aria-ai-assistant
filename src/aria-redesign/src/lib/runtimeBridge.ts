@@ -326,7 +326,9 @@ interface AriaDesktopBridge {
   voiceProbe?: () => Promise<VoiceProbeResult>
   selectWhisperFile?: (kind: 'executable' | 'model') => Promise<{ ok: boolean; path?: string; error?: string }>
   voiceStop?: () => Promise<{ ok: boolean; cancelled: boolean }>
-  setOperator?: (operator: string) => Promise<{ ok: boolean; operator?: string; error?: string }>
+  setOperator?: (operator: string) => Promise<{ ok: boolean; operator?: string; error?: string; needsOwnerAuth?: boolean; setup?: boolean }>
+  ownerAuthStatus?: () => Promise<{ ok: boolean; configured?: boolean; error?: string }>
+  ownerVerify?: (payload: { pin: string; setup?: boolean }) => Promise<{ ok: boolean; operator?: string; error?: string; needsSetup?: boolean }>
   /** Evento de main tras una transición de operador CONFIRMADA: consola y
    *  HUD sincronizan con la autoridad de sesión, nunca antes. */
   onOperatorChanged?: (listener: (ev: { operator: string }) => void) => () => void
