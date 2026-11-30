@@ -34,6 +34,14 @@ interface TransparentHudViewProps {
   textInput: string
   onTextInput: (value: string) => void
   onSendText: () => void
+  /** Preferencias Settings › OVERLAY aplicadas en vivo (V3). */
+  overlayPrefs?: {
+    dockSide: 'left' | 'right'
+    messageFontSize: number
+    enableAnimations: boolean
+    enableRoleColors: boolean
+    showWaitingIndicator: boolean
+  }
   /** Captura adjunta con consentimiento: franja revisable sobre el dock. */
   capturePreview?: string | null
   onAttachCapture?: () => void
@@ -100,6 +108,7 @@ export default function TransparentHudView({
   onTextInput,
   onSendText,
   capturePreview,
+  overlayPrefs,
   onAttachCapture,
   onRemoveCapture,
   onStopText,
@@ -131,8 +140,21 @@ export default function TransparentHudView({
   const [keyboardOpen, setKeyboardOpen] = useState(false)
   const [modeOpen, setModeOpen] = useState(false)
   const [pulse, setPulse] = useState(0)
-  const [anchor, setAnchor] = useState<'center' | 'right' | 'left'>('center')
+  const [anchor, setAnchor] = useState<'center' | 'right' | 'left'>(() =>
+    overlayPrefs?.dockSide === 'left' ? 'left' : overlayPrefs?.dockSide === 'right' ? 'right' : 'center',
+  )
   const [panelPos, setPanelPos] = useState<{ x: number; y: number } | null>(null)
+  // Sincronizar dockSide SOLO si el usuario no ha arrastrado el panel.
+  // Ajuste de estado DURANTE el render (patrón React sin effect ni refs en
+  // render), respetando las reglas react-hooks 7.x.
+  const [lastDockSide, setLastDockSide] = useState<'left' | 'right' | undefined>(overlayPrefs?.dockSide)
+  if (!panelPos && overlayPrefs?.dockSide !== lastDockSide) {
+    setLastDockSide(overlayPrefs?.dockSide)
+    setAnchor(overlayPrefs?.dockSide === 'left' ? 'left' : overlayPrefs?.dockSide === 'right' ? 'right' : 'center')
+  }
+  const statusColor = (color: string) => (overlayPrefs?.enableRoleColors === false ? 'var(--color-ink-400)' : color)
+  const motionEnabled = overlayPrefs?.enableAnimations !== false
+  const messageFont = Math.max(11, Math.min(20, overlayPrefs?.messageFontSize ?? 13))
   const [dragging, setDragging] = useState(false)
   const dragOriginRef = useRef<{ px: number; py: number; bx: number; by: number } | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -311,7 +333,7 @@ export default function TransparentHudView({
       <div className="pointer-events-none fixed bottom-6 left-6 z-0 flex flex-col gap-2">
         <Readout
           label="MEM·v6"
-          value={fault?.kind === 'memory' ? 'READ-ONLY' : '121 PASS'}
+          value={fault?.kind === 'memory' ? 'READ-ONLY' : 'HOCMA · DUAL-TENANT'}
           color={fault?.kind === 'memory' ? faultColor(fault.severity) : '#a78bfa'}
         />
         <Readout label="COH" value={telemetry.coh} color="#10b981" />
@@ -447,6 +469,18 @@ export default function TransparentHudView({
             >
               <svg width="13" height="13" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M6 20V9a6 6 0 0 1 12 0v11l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5Z" /><path d="M9.5 10h.01M14.5 10h.01" /></svg>
             </button>
+            {onAttachCapture ? (
+              <button
+                type="button"
+                onClick={onAttachCapture}
+                disabled={thinking || speaking}
+                title="Adjuntar captura con consentimiento"
+                aria-label="Adjuntar captura de pantalla"
+                className={chromeButton}
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M4 7h3l2-2h6l2 2h3v12H4V7z" strokeLinejoin="round" /><circle cx="12" cy="13" r="3.2" /></svg>
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={onBackToPanel}
@@ -461,7 +495,7 @@ export default function TransparentHudView({
 
         {/* THE PRESENCE — core with a breathing state halo */}
         <div className="relative flex flex-col items-center px-6 pt-2 pb-1" data-no-drag="true">
-          <div className="pointer-events-none absolute top-0 size-36 rounded-full" style={{ background: `radial-gradient(circle, color-mix(in srgb, ${stateColor} 13%, transparent), transparent 68%)`, animation: 'halo-pulse 3.4s ease-in-out infinite' }} />
+          <div className="pointer-events-none absolute top-0 size-36 rounded-full" style={{ background: `radial-gradient(circle, color-mix(in srgb, ${stateColor} 13%, transparent), transparent 68%)`, animation: motionEnabled ? 'halo-pulse 3.4s ease-in-out infinite' : 'none' }} />
           <CognitiveCore size={88} state={state} amplitude={audioAmplitude} />
 
           {/* mode chip + live state, read at a glance */}
@@ -487,7 +521,7 @@ export default function TransparentHudView({
         {/* glanceable status strip — one line that changes with KIVA's state */}
         <div className="flex min-h-[46px] items-center justify-center px-5 pb-1 text-center" style={{ cursor: 'auto' }} data-no-drag="true">
           {isListening ? (
-            <p key={caption || 'listen'} className="flex max-w-full items-center justify-center gap-2 font-mono text-[12px] leading-snug tracking-[0.01em]" style={{ animation: 'caption-rise 240ms ease both' }}>
+            <p key={caption || 'listen'} className="flex max-w-full items-center justify-center gap-2 font-mono text-[12px] leading-snug tracking-[0.01em]" style={{ animation: motionEnabled ? 'caption-rise 240ms ease both' : 'none' }}>
               <span className="flex h-3 items-end gap-[2px]" aria-hidden="true">
                 {[0, 1, 2, 3, 4].map((index) => (
                   <span key={index} className="w-[2px] rounded-full" style={{ height: '100%', transformOrigin: 'bottom', backgroundColor: copiloting ? lens.accent : 'var(--color-emerald-ok)', opacity: 0.85, animation: `eq-bounce ${0.5 + index * 0.13}s ease-in-out infinite` }} />
@@ -499,9 +533,11 @@ export default function TransparentHudView({
               <span className="min-w-0 truncate" style={{ color: 'var(--color-ink-100)' }}>{caption}</span>
             </p>
           ) : thinking ? (
-            <p className="font-mono text-[11px] tracking-[0.1em] text-ink-400" style={{ animation: 'caption-rise 240ms ease both' }}>
+            overlayPrefs?.showWaitingIndicator === false ? <span /> : (
+            <p className="font-mono text-[11px] tracking-[0.1em] text-ink-400" style={{ animation: motionEnabled ? 'caption-rise 240ms ease both' : 'none' }}>
               consultando el grafo causal…
             </p>
+            )
           ) : lastMessage ? (
             // last turn readout — tap reads it with KIVA's voice (real TTS)
             <button
@@ -509,7 +545,7 @@ export default function TransparentHudView({
               onClick={onSpeakLast}
               title={speaking ? 'Detener voz' : 'Leer última respuesta con voz KIVA'}
               className="group/pro flex max-w-full items-center gap-2 rounded-full px-2 py-1 transition-colors duration-200 hover:bg-white/[0.04]"
-              style={{ animation: 'caption-rise 240ms ease both' }}
+              style={{ animation: motionEnabled ? 'caption-rise 240ms ease both' : 'none' }}
             >
               <span className="relative flex size-1.5 shrink-0">
                 <span className="absolute inline-flex size-full animate-ping rounded-full opacity-60" style={{ backgroundColor: speaking ? 'var(--color-emerald-ok)' : lastMessage.role === 'ai' ? '#38bdf8' : proactive.color }} />
@@ -518,7 +554,7 @@ export default function TransparentHudView({
               <span className="shrink-0 font-mono text-[8px] uppercase tracking-[0.18em]" style={{ color: speaking ? 'var(--color-emerald-ok)' : lastMessage.role === 'ai' ? '#38bdf8' : proactive.color }}>
                 {speaking ? 'voz' : lastMessage.role === 'ai' ? 'kiva' : 'tú'}
               </span>
-              <span className="truncate text-[12px] text-ink-300 group-hover/pro:text-ink-100">
+              <span className="truncate text-ink-300 group-hover/pro:text-ink-100" style={{ fontSize: messageFont }}>
                 {speaking ? 'leyendo respuesta — toca para detener' : lastMessage.content}
               </span>
             </button>
@@ -538,7 +574,7 @@ export default function TransparentHudView({
                 <span className="relative inline-flex size-1.5 rounded-full" style={{ backgroundColor: proactive.color }} />
               </span>
               <span className="shrink-0 font-mono text-[8px] tracking-[0.18em]" style={{ color: proactive.color }}>{proactive.tag}</span>
-              <span className="truncate text-[12px] text-ink-300 group-hover/pro:text-ink-100">{proactive.text}</span>
+              <span className="truncate text-ink-300 group-hover/pro:text-ink-100" style={{ fontSize: messageFont, color: statusColor('var(--color-ink-300)') }}>{proactive.text}</span>
             </button>
           )}
         </div>
@@ -785,7 +821,7 @@ export default function TransparentHudView({
 
 /** Botón Send/Stop del HUD (revisión U3.1): ámbar+cuadrado con turno en
  *  vuelo (click = onStopText), azul flecha para enviar; jamás envía vacío. */
-function HudSendStopButton({
+export function HudSendStopButton({
   busy,
   hasText,
   onStopText,

@@ -90,12 +90,26 @@ const [items, setItems] = useState<ConversationItem[]>([])
 
   // Escape/Tab viven en useModalChrome (pila de modales, U5).
 
+  // Ajuste de estado DURANTE el render: la petición entrante se recogniza
+  // cuando cambian sus entradas; el efecto solo hace el trabajo asíncrono.
+  const nextLoadRequest = open && client && sessionId ? { client, open, sessionId } : null
+  const [loadRequest, setLoadRequest] = useState(nextLoadRequest)
+  if (loadRequest?.client !== nextLoadRequest?.client
+    || loadRequest?.open !== nextLoadRequest?.open
+    || loadRequest?.sessionId !== nextLoadRequest?.sessionId) {
+    setLoadRequest(nextLoadRequest)
+    // Igual que el efecto original: solo se reinicia el estado al abrir o al
+    // cambiar de sesión; al cerrar se cancela la petición sin borrar la lista.
+    if (nextLoadRequest) {
+      setLoading(true)
+      setError('')
+    }
+  }
+
   useEffect(() => {
-    if (!open || !client || !sessionId) return
+    if (!loadRequest) return
     let cancelled = false
-    setLoading(true)
-    setError('')
-    void client.listConversations(sessionId, {
+    void loadRequest.client.listConversations(loadRequest.sessionId, {
       limit: 100,
       offset: 0,
       includeArchived: false,
@@ -114,7 +128,7 @@ const [items, setItems] = useState<ConversationItem[]>([])
     return () => {
       cancelled = true
     }
-  }, [client, open, sessionId])
+  }, [loadRequest])
 
   const visibleItems = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase()

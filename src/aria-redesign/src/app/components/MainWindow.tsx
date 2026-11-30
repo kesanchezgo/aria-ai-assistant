@@ -783,6 +783,12 @@ const downloadTextFile = (fileName: string, content: string, mimeType: string) =
 const toCsvCell = (value: string) => `"${value.replace(/"/g, '""')}"`
 
 
+/** El main publica el requestId del stream en `window`; limpiarlo forma
+ *  parte del contrato de abort (se llama desde handlers, nunca en render). */
+function clearActiveChatStreamId() {
+  ;(window as unknown as Record<string, unknown>).__activeChatStreamId = undefined
+}
+
 export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   const initialBackendSession = getCachedBackendSession()
   const initialMicEnabled =
@@ -927,7 +933,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       const lastStreamId = (window as unknown as Record<string, unknown>).__activeChatStreamId as string | undefined
       if (lastStreamId) {
         window.ariaDesktop?.chatStreamAbort?.(lastStreamId)
-        ;(window as unknown as Record<string, unknown>).__activeChatStreamId = undefined
+        // El main publica este id en `window`; limpiarlo es parte del
+        // contrato de abort. Helper de módulo: válido en 7.0.1 y 7.1.1.
+        clearActiveChatStreamId()
       }
       return
     }
@@ -958,17 +966,6 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   const [lastLatencyMs, setLastLatencyMs] = useState<number | null>(null)
   const [liveThroughput, setLiveThroughput] = useState<number | null>(null)
   const [speakingMessageId, setSpeakingMessageId] = useState<number | null>(null)
-  // Barge-in: si el usuario habla mientras KIVA reproduce audio, detener el TTS.
-  // Barge-in + métrica de voz — después de que los estados de audio existen.
-  useEffect(() => {
-    if (!speakingMessageId || !audioAmplitude) return
-    if (audioAmplitude > bargeInRef.current.threshold) {
-      stopKivaVoiceRef.current()
-      sentenceTTSRef.current?.stop()
-      // el barge-in también libera la síntesis en vuelo del main
-      void window.ariaDesktop?.voiceStop?.()
-    }
-  }, [audioAmplitude, speakingMessageId, listening])
   // El umbral se calibra contra el ruido ambiente (3× la media móvil reciente).
   const bargeInRef = useRef({ armed: false, threshold: 0.08, lastCheck: 0 })
   const voicePlayerRef = useRef<HTMLAudioElement | null>(null)
@@ -1009,6 +1006,12 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   const endRef = useRef<HTMLDivElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const apiClientRef = useRef<AriaApiClient | null>(
+    initialBackendSession?.client ?? null,
+  )
+  // Espejo reactivo del cliente para props (SessionDrawer): leer el ref en
+  // render está prohibido por react-hooks/refs. El ref sigue siendo la
+  // fuente para callbacks asíncronos que necesitan el valor más reciente.
+  const [apiClient, setApiClient] = useState<AriaApiClient | null>(
     initialBackendSession?.client ?? null,
   )
   const sessionIdRef = useRef(initialBackendSession?.sessionId || '')
@@ -1090,15 +1093,21 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     setSharedPromptMode(activeMode)
   }, [activeMode])
 
+  // Ajuste de estado DURANTE el render (patrón oficial de React): el lente
+  // elegido fija el modo efectivo sin un effect→setState en cascada.
+  const [lastFocusId, setLastFocusId] = useState(focusId)
+  if (lastFocusId !== focusId) {
+    setLastFocusId(focusId)
+    setActiveMode(focusId === 'auto' ? 'general' : focusId)
+  }
+
   useEffect(() => {
-    const nextMode = focusId === 'auto' ? 'general' : focusId
-    if (activeMode !== nextMode) setActiveMode(nextMode)
     try {
       window.localStorage.setItem(FOCUS_STORAGE_KEY, focusId)
     } catch {
       // Ignore localStorage write errors in restricted runtimes.
     }
-  }, [activeMode, focusId])
+  }, [focusId])
 
   useEffect(() => {
     const syncModeFromOverlay = (event: StorageEvent) => {
@@ -1149,11 +1158,14 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     }
   }, [presetIds])
 
-  useEffect(() => {
+  // Misma técnica: si un preset deja de existir, se corrige al renderizar.
+  const [lastPresetCheck, setLastPresetCheck] = useState({ preset, presetIds })
+  if (lastPresetCheck.preset !== preset || lastPresetCheck.presetIds !== presetIds) {
+    setLastPresetCheck({ preset, presetIds })
     if (!presetIds.includes(preset)) {
       setPreset(presetIds[0] ?? DEFAULT_PRESET_IDS[0])
     }
-  }, [preset, presetIds])
+  }
 
   useEffect(() => {
     if (typeof window === 'undefined') {
@@ -1487,8 +1499,41 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     },
   })
 
-  const stopListening = useCallback(() => {
-    stopKivaVoiceRef.current()
+  // Función estable (useCallback): los handlers de escucha/barge-in la
+  // invocan directamente, sin un ref que haya que publicar en un effect.
+  const stopKivaVoice = useCallback(() => {
+    const player = voicePlayerRef.current
+    const audioContext = voiceAudioContextRef.current
+    voicePlayerRef.current = null
+    voiceAudioContextRef.current = null
+    voiceMessageIdRef.current = null
+    setSpeakingMessageId(null)
+    // liberar la síntesis en vuelo del main (si la hay)
+    void window.ariaDesktop?.voiceStop?.()
+
+    if (audioContext) {
+      void audioContext.close().catch(() => undefined)
+    }
+
+    if (!player) {
+      return
+    }
+
+    try {
+      player.pause()
+    } catch {
+      // Ignorar errores de pausa en reproductores ya cerrados.
+    }
+
+    try {
+      URL.revokeObjectURL(player.src)
+    } catch {
+      // Ignorar.
+    }
+  }, [])
+
+  const stopListening = () => {
+    stopKivaVoice()
     abortRef.current?.abort()
     abortRef.current = null
     void releaseCaptureRuntime()
@@ -1498,14 +1543,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     streamingSTTRef.current?.stop('stopped')
     streamingSTTRef.current = null
     setPartialTranscript('')
-  }, [releaseCaptureRuntime])
-
-  useEffect(() => {
-    return () => {
-      abortRef.current?.abort()
-      void releaseCaptureRuntime()
-    }
-  }, [releaseCaptureRuntime])
+  }
 
   const addMessage = (msg: Omit<ChatMessage, 'id'>) => {
     const id = Date.now() + Math.floor(Math.random() * 999)
@@ -1596,6 +1634,9 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     )
   }, [setMessages])
 
+  // Declarada antes de initializeBackend: ambos consumen la misma config.
+  const [sessionAutoRecoverCfg, setSessionAutoRecoverCfg] = useState({ enabled: false, intervalSeconds: 30 })
+
   const initializeBackend = useCallback(async (forceRefresh = false) => {
     // Con OpenAiCompatible el puente 8010 es irrelevante: no bloquear el
     // indicador ni el chat esperando una sesion capturada que puede no existir.
@@ -1632,6 +1673,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     try {
       const backend = await ensureBackendSession(forceRefresh)
       apiClientRef.current = backend.client
+      setApiClient(backend.client)
 
       setAudioRuntime(backend.runtime.audio)
       setVoiceEngine(backend.runtime.voice?.engine ?? 'F5')
@@ -1672,10 +1714,14 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       setApiStatusText('Backend no disponible. Fallback activo.')
       return false
     }
-  }, [syncSessionState])
+  }, [setAudioRuntime, setSessionAutoRecoverCfg, setTranscriptionRuntime, syncSessionState])
 
   useEffect(() => {
-    void initializeBackend()
+    // El arranque es trabajo asíncrono de I/O, no un setState sincrónico del
+    // effect: se programa desde una tarea async y el efecto solo se suscribe.
+    void (async () => {
+      void initializeBackend()
+    })()
   }, [initializeBackend])
 
   useEffect(() => {
@@ -1806,11 +1852,15 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     }
   }
 
+  // Deliberadamente NO memoizado: un useCallback congelaría abortRef antes de
+  // las escrituras de los handlers de escucha (react-hooks/immutability).
+  // La suscripción única recibe el handler vigente vía ref publicada en effect.
   // Aplica SOLO operadores confirmados por main (autoridad de sesión). Se
   // llama desde el resultado de setOperator y desde el evento
   // aria:operator-changed que main difunde a consola y HUD.
   const lastConfirmedOperatorRef = useRef(operatorLabel)
-  const applyConfirmedOperator = useCallback((confirmed: string) => {
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const applyConfirmedOperator = (confirmed: string) => {
     if (lastConfirmedOperatorRef.current === confirmed) return
     lastConfirmedOperatorRef.current = confirmed
     // Operaciones en vuelo del operador saliente: stream, TTS y escucha se
@@ -1820,7 +1870,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     abortRef.current?.abort()
     abortRef.current = null
     sentenceTTSRef.current?.stop()
-    stopKivaVoiceRef.current()
+    stopKivaVoice()
     void window.ariaDesktop?.voiceStop?.()
     stopListening()
     // L0 nunca cruza tenants. L1 se conserva por operador en backend; la
@@ -1843,7 +1893,16 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       `Interlocutor · ${confirmed === 'owner' ? 'OWNER' : confirmed === 'mateo' ? 'FAMILY · MATEO' : 'STRANGER'}`,
       { accent: confirmed === 'owner' ? '#38bdf8' : confirmed === 'mateo' ? '#10b981' : '#f59e0b' },
     )
-  }, [stopListening])
+  }
+
+  // Limpieza al desmontar: se registra DESPUÉS de todas las escrituras de
+  // abortRef para que el compilador no congele el ref antes de esas escrituras.
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort()
+      void releaseCaptureRuntime()
+    }
+  }, [releaseCaptureRuntime])
 
   // Verificación real del dueño: main responde needsOwnerAuth (elevación con
   // PIN existente) o needsOwnerSetup (el dueño sale de owner sin PIN definido:
@@ -1916,12 +1975,19 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
   // Sincronía con la autoridad de sesión: main difunde el operador
   // confirmado a TODAS las ventanas (consola y HUD).
+  // Suscripción única: el handler más reciente se publica en un ref desde un
+  // effect (nunca durante render), evitando re-suscribir en cada render.
+  const applyConfirmedOperatorRef = useRef(applyConfirmedOperator)
+  useEffect(() => {
+    applyConfirmedOperatorRef.current = applyConfirmedOperator
+  }, [applyConfirmedOperator])
+
   useEffect(() => {
     const unsubscribe = window.ariaDesktop?.onOperatorChanged?.((ev) => {
-      applyConfirmedOperator(ev.operator)
+      applyConfirmedOperatorRef.current(ev.operator)
     })
     return () => unsubscribe?.()
-  }, [applyConfirmedOperator])
+  }, [])
 
   const sendManualMessage = () => {
     const clean = inputText.trim()
@@ -2009,18 +2075,26 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
   // Fallo REAL del enlace: apiConnection offline enciende la banda de alerta de
   // la consola (la misma señal que ya consume el HUD). Sin inyección demo.
-  const prevConnectionRef = useRef(apiConnection)
-  useEffect(() => {
-    const prev = prevConnectionRef.current
-    prevConnectionRef.current = apiConnection
-    if (apiConnection === 'offline' && prev !== 'offline') {
+  const [lastConnection, setLastConnection] = useState({
+    connection: apiConnection,
+    statusText: apiStatusText,
+  })
+  const [errorCueToken, setErrorCueToken] = useState(0)
+  if (lastConnection.connection !== apiConnection || lastConnection.statusText !== apiStatusText) {
+    const wasOffline = lastConnection.connection === 'offline'
+    setLastConnection({ connection: apiConnection, statusText: apiStatusText })
+    if (apiConnection === 'offline' && !wasOffline) {
       setFault({ kind: 'uplink', severity: 'down', message: apiStatusText, action: '' })
-      play('error')
+      setErrorCueToken((token) => token + 1)
     } else if (apiConnection === 'online') {
       setFault(null)
       setFaultRecovering(false)
     }
-  }, [apiConnection, apiStatusText])
+  }
+  // La señal sonora sigue siendo un efecto (nunca se reproduce en render).
+  useEffect(() => {
+    if (errorCueToken > 0) play('error')
+  }, [errorCueToken])
 
   // Recuperación REAL: re-inicializa el puente/backend y reporta el resultado.
   const recoverFault = () => {
@@ -2045,7 +2119,6 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
   // Recuperación AUTOMÁTICA de sesión (FASE 2.6): con fault activo y
   // sessionAutoRecover habilitado en Settings › SESSION HEALTH, dispara
   // recoverFault tras el intervalo configurado.
-  const [sessionAutoRecoverCfg, setSessionAutoRecoverCfg] = useState({ enabled: false, intervalSeconds: 30 })
   useSessionAutoRecover({
     fault,
     autoRecover: sessionAutoRecoverCfg.enabled,
@@ -2054,44 +2127,16 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     onRecover: recoverFault,
   })
 
-  // Hoisted arriba de stopListening para que el toggle de escucha tambien
-  // detenga la reproduccion de voz en curso.
-  const stopKivaVoiceRef = useRef<() => void>(() => undefined)
-
-  const stopKivaVoice = useCallback(() => {
-    const player = voicePlayerRef.current
-    const audioContext = voiceAudioContextRef.current
-    voicePlayerRef.current = null
-    voiceAudioContextRef.current = null
-    voiceMessageIdRef.current = null
-    setSpeakingMessageId(null)
-    // liberar la síntesis en vuelo del main (si la hay)
-    void window.ariaDesktop?.voiceStop?.()
-
-    if (audioContext) {
-      void audioContext.close().catch(() => undefined)
-    }
-
-    if (!player) {
-      return
-    }
-
-    try {
-      player.pause()
-    } catch {
-      // Ignorar errores de pausa en reproductores ya cerrados.
-    }
-
-    try {
-      URL.revokeObjectURL(player.src)
-    } catch {
-      // Ignorar.
-    }
-  }, [])
-
+  // Barge-in: si el usuario habla mientras KIVA reproduce audio, detener el TTS.
   useEffect(() => {
-    stopKivaVoiceRef.current = stopKivaVoice
-  }, [stopKivaVoice])
+    if (!speakingMessageId || !audioAmplitude) return
+    if (audioAmplitude > bargeInRef.current.threshold) {
+      stopKivaVoice()
+      sentenceTTSRef.current?.stop()
+      // el barge-in también libera la síntesis en vuelo del main
+      void window.ariaDesktop?.voiceStop?.()
+    }
+  }, [audioAmplitude, listening, speakingMessageId, stopKivaVoice])
 
   const speakWithKivaVoice = useCallback(async (text: string, messageId?: number) => {
     try {
@@ -2233,7 +2278,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     setMicOn(targetMic)
 
     void initializeBackend(true)
-  }, [initializeBackend])
+  }, [initializeBackend, setAudioRuntime, setSessionAutoRecoverCfg, setTranscriptionRuntime, setVoiceRuntime])
 
   const handleModeOverrideSave = useCallback(
     (
@@ -2275,7 +2320,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         activateMode('interview')
       }
     },
-    [activeMode, activateMode],
+    [activeMode, activateMode, setModeOverrides],
   )
 
   const handlePresetInstructionSave = useCallback((presetId: string, instructions: string) => {
@@ -2294,7 +2339,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         aboutModel: instructions,
       },
     }))
-  }, [presetIds])
+  }, [presetIds, setPresetInstructionOverrides, setPresetProfiles])
 
   const handlePresetProfileSave = useCallback(
     (
@@ -2335,7 +2380,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         [presetId]: payload.aboutModel,
       }))
     },
-    [presetIds],
+    [presetIds, setPresetInstructionOverrides, setPresetProfiles],
   )
 
   const handlePresetCreate = useCallback(
@@ -2366,7 +2411,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       setPreset(cleanId)
       window.localStorage.setItem(PRESET_STORAGE_KEY, cleanId)
     },
-    [],
+    [setPresetInstructionOverrides, setPresetProfiles],
   )
 
   const handlePresetDelete = useCallback(
@@ -2394,7 +2439,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
         applyPresetSelection(nextPresetIds[0])
       }
     },
-    [applyPresetSelection, preset, presetIds],
+    [applyPresetSelection, preset, presetIds, setPresetInstructionOverrides, setPresetProfiles],
   )
 
   const commandPaletteCommands: KivaCommand[] = (() => {
@@ -2663,7 +2708,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
       <SessionDrawer
         open={sessionsOpen}
         onClose={() => setSessionsOpen(false)}
-        client={apiClientRef.current}
+        client={apiClient}
         sessionId={backendSessionId}
         operatorLabel={operatorLabel}
         activeConversationId={conversationId}

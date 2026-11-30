@@ -331,7 +331,7 @@ export default function ReferenceStatusBar({
         <span className="hidden text-ink-600 sm:inline">·</span>
         <span className="hidden items-center gap-1.5 whitespace-nowrap sm:flex" style={{ color: theme.textMuted }}>
           <span style={{ color: theme.textGhost }}>MEMORY:</span>
-          <span style={{ color: theme.textPrimary }}>121 PASS / DUAL-TENANT</span>
+          <span style={{ color: theme.textPrimary }}>HOCMA · DUAL-TENANT</span>
         </span>
         <span className="hidden text-ink-600 md:inline">·</span>
         <span className="hidden items-center gap-1.5 whitespace-nowrap md:flex" style={{ color: theme.textMuted }}>
@@ -374,7 +374,7 @@ export default function ReferenceStatusBar({
                 <span className="hidden text-ink-100 sm:inline">{pinnedLens.label}</span>
                 <span
                   className="rounded-sm px-1 text-[8px] tracking-[0.1em]"
-                  style={{ color: pillAccent, backgroundColor: `${pillAccent}1f` }}
+                  style={{ color: pillAccent, backgroundColor: `color-mix(in srgb, ${pillAccent} 12%, transparent)` }}
                   title="Lente fijada"
                 >
                   FIJA
@@ -489,7 +489,7 @@ export default function ReferenceStatusBar({
                     aria-checked={selected}
                     onClick={() => { onOperatorChange(item.value); setOperatorOpen(false) }}
                     className="w-full rounded-md px-2.5 py-2 text-left transition-colors hover:bg-white/[0.05]"
-                    style={{ backgroundColor: selected ? `${meta.accent}14` : 'transparent' }}
+                    style={{ backgroundColor: selected ? `color-mix(in srgb, ${meta.accent} 8%, transparent)` : 'transparent' }}
                   >
                     <span className="flex items-center gap-2">
                       <span style={{ color: meta.accent }}><OperatorGlyph operator={item.value} /></span>

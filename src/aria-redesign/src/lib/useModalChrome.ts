@@ -11,11 +11,17 @@ import { useEffect, useRef } from 'react'
  */
 // Pila de modales abiertos: SOLO el modal del tope procesa Escape y Tab.
 // Sin esto, pulsar Escape en el ConsentDialog dentro de SettingsPanel cerraba
-// AMBOS (revisión A7).
-const modalStack: HTMLElement[] = []
+// AMBOS (revisión A7). Lógica extraída a modalStack.ts para testearla (V2).
+import { modalStack } from './modalStack'
 
 export function useModalChrome<T extends HTMLElement>(open: boolean, onClose: () => void) {
   const panelRef = useRef<T>(null)
+  // onClose suele ser una función inline de MainWindow: guardarla en un ref
+  // evita que el efecto se re-ejecute en cada render (robo de foco, V2).
+  const closeRef = useRef(onClose)
+  useEffect(() => {
+    closeRef.current = onClose
+  }, [onClose])
 
   useEffect(() => {
     if (!open) return
@@ -29,7 +35,14 @@ export function useModalChrome<T extends HTMLElement>(open: boolean, onClose: ()
             panel.querySelectorAll<HTMLElement>(
               'a[href],button:not([disabled]),textarea:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])',
             ),
-          ).filter((el) => el.offsetParent !== null || el === document.activeElement)
+          ).filter(
+            (el) =>
+              // los controles bajo [inert] no reciben foco ni cuentan en el trap
+              !el.closest('[inert]') &&
+              // offsetParent es null en position: fixed — usar getClientRects
+              (el.getClientRects().length > 0 || el === document.activeElement) &&
+              getComputedStyle(el).visibility !== 'hidden',
+          )
         : []
 
     // Move focus into the panel so the keyboard starts inside the modal.
@@ -38,10 +51,10 @@ export function useModalChrome<T extends HTMLElement>(open: boolean, onClose: ()
 
     const onKey = (e: KeyboardEvent) => {
       // solo el modal del TOPE de la pila reacciona; los de abajo ignoran
-      if (panel && modalStack[modalStack.length - 1] !== panel) return
+      if (panel && !modalStack.isTop(panel)) return
       if (e.key === 'Escape') {
         e.stopPropagation()
-        onClose()
+        closeRef.current()
         return
       }
       if (e.key !== 'Tab' || !panel) return
@@ -68,11 +81,16 @@ export function useModalChrome<T extends HTMLElement>(open: boolean, onClose: ()
     window.addEventListener('keydown', onKey, true)
     return () => {
       window.removeEventListener('keydown', onKey, true)
-      const idx = panel ? modalStack.indexOf(panel) : -1
-      if (idx >= 0) modalStack.splice(idx, 1)
-      restoreTo?.focus?.()
+      const wasTop = panel ? modalStack.isTop(panel) : false
+      if (panel) modalStack.remove(panel)
+      // Restaurar foco SOLO si este modal era el tope y el trigger sigue
+      // conectado — nunca robar el foco de una capa superior (V2).
+      if (wasTop && restoreTo?.isConnected) {
+        restoreTo.focus({ preventScroll: true })
+      }
     }
-  }, [open, onClose])
+    // SOLO [open]: el close se sincroniza en su propio efecto (V2).
+  }, [open])
 
   return panelRef
 }

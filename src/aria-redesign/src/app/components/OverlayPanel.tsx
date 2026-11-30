@@ -47,6 +47,7 @@ import { sendWithOpenAiProviderStreaming } from '../../lib/chatProvider'
 import { consolidateTurn } from '../../lib/memoryBridge'
 import { SentenceTTSScheduler } from '../../lib/sentenceTTS'
 import { ConsentDialog } from './ConsentDialog'
+import { HudSendStopButton } from './TransparentHudView'
 import CognitiveCore from './CognitiveCore'
 import TransparentHudView from './TransparentHudView'
 import { KivaMark } from './KivaMark'
@@ -88,6 +89,12 @@ const readOverlayPreferences = (): Partial<StoredOverlayPreferences> => {
     return {}
   }
 }
+
+// Telemetría REAL del turno: el reloj monótono se lee en los límites del
+// turno (inicio y consolidación), nunca durante el render del componente.
+const monotonicNowMs = () => performance.now()
+const turnElapsedMs = (startedAt: number) => Math.max(1, Math.round(performance.now() - startedAt))
+const turnElapsedSeconds = (startedAt: number) => Math.max((performance.now() - startedAt) / 1000, 0.001)
 
 const readOverlayAutoFocus = () => {
   if (typeof window === 'undefined') {
@@ -408,7 +415,14 @@ interface ReferenceOverlayViewProps {
   onSetAuto?: () => void
   /** collect (clear) the turns gathered this listen session */
   onCollectNotes?: () => void
-  /** Preferencias Settings › OVERLAY que afectan al render del caption. */
+  /** Voz actual del HUD (busy del botón Send/Stop). */
+  speaking?: boolean
+  /** Paridad con TransparentHudView: stop real + captura adjunta (V3). */
+  onStopText?: () => void
+  capturePreview?: string | null
+  onAttachCapture?: () => void
+  onRemoveCapture?: () => void
+
   showWaitingIndicator?: boolean
   enableAnimations?: boolean
 }
@@ -556,6 +570,12 @@ function ReferenceOverlayView({
   onPanelRectChange,
   onSetAuto,
   onCollectNotes,
+  speaking = false,
+  onStopText,
+  capturePreview,
+  onAttachCapture,
+  onRemoveCapture,
+
   showWaitingIndicator = true,
   enableAnimations = true,
 }: ReferenceOverlayViewProps) {
@@ -1043,37 +1063,63 @@ function ReferenceOverlayView({
         </div>
 
         {/* voice-first input — push-to-talk primary, keyboard on demand */}
+        {capturePreview ? (
+          <div data-no-drag className="flex items-center gap-3 border-b border-hairline px-3 py-2" style={{ cursor: 'auto' }}>
+            <img src={`data:image/png;base64,${capturePreview}`} alt="Captura adjunta para el próximo turno" className="h-10 w-16 rounded object-cover" />
+            <p className="font-mono text-[9px] tracking-[0.14em] text-sky-core">CAPTURA ADJUNTA · Solo el próximo turno</p>
+            <button type="button" onClick={onRemoveCapture} aria-label="Retirar captura adjunta" className="ml-auto flex size-9 items-center justify-center rounded-lg text-ink-600 hover:text-rose-warn">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
+            </button>
+          </div>
+        ) : null}
+
         <div data-no-drag className="border-t border-hairline p-3" style={{ cursor: 'auto' }}>
           {keyboardOpen ? (
             <form
-              onSubmit={(event) => { event.preventDefault(); onSendText() }}
-              className="flex items-center gap-2 rounded-2xl border border-hairline bg-surface-deep/60 px-3 py-2 transition-colors duration-200 focus-within:border-sky-core/40 focus-within:shadow-[0_0_0_1px_rgba(56,189,248,0.18)]"
+              onSubmit={(event) => {
+                event.preventDefault()
+                const busy = thinking || speaking
+                if (!busy && textInput.trim()) onSendText()
+              }}
+              className="rounded-2xl border border-hairline bg-surface-deep/60 px-3 py-2 transition-colors duration-200 focus-within:border-sky-core/40"
             >
-              <input
+              <div className={textInput.length === 0 ? 'grid grid-cols-[minmax(0,1fr)_2.25rem_2.25rem] items-center gap-2' : 'flex flex-col gap-1.5'}>
+              <textarea
                 autoFocus
+                rows={1}
                 value={textInput}
                 onChange={(event) => onTextInput(event.target.value)}
-                onKeyDown={(event) => { if (event.key === 'Escape') setKeyboardOpen(false) }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') setKeyboardOpen(false)
+                  if (!event.nativeEvent.isComposing && event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault()
+                    const busy = thinking || speaking
+                    if (!busy && textInput.trim()) onSendText()
+                  }
+                }}
                 placeholder={`Consulta · ${lens.label}…`}
-                className="min-w-0 flex-1 bg-transparent text-[13px] text-ink-100 placeholder:text-ink-600 focus:outline-none"
+                ref={(el) => {
+                  if (!el) return
+                  el.style.height = '0px'
+                  el.style.height = `${Math.min(window.innerWidth >= 640 ? 128 : 96, Math.max(36, el.scrollHeight))}px`
+                }}
+                wrap={textInput.length === 0 ? 'off' : 'soft'}
+                className="min-h-[36px] w-full resize-none bg-transparent py-1.5 text-[13px] leading-relaxed text-ink-100 placeholder:text-ink-600 focus:outline-none"
                 aria-label="Mensaje para KIVA"
               />
               <button type="button" onClick={() => setKeyboardOpen(false)} title="Volver a voz" aria-label="Volver a voz" className="flex size-7 shrink-0 items-center justify-center rounded-lg text-ink-600 transition-all hover:bg-white/[0.06] hover:text-ink-100 active:scale-90">
                 <svg width="14" height="14" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M12 18v3M8 21h8M5 6h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z" /><path d="M8 9h.01M12 9h.01M16 9h.01M8 12h8" /></svg>
               </button>
-              <button
-                type="submit"
-                aria-label="Enviar mensaje"
-                className="flex size-7 shrink-0 items-center justify-center rounded-lg text-obsidian transition-all duration-200 hover:brightness-110 active:scale-95"
-                style={{ backgroundColor: thinking ? 'var(--color-amber-tac)' : 'var(--color-sky-core)' }}
-              >
-                {thinking
-                  ? (<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>)
-                  : (<svg width="12" height="12" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS} strokeWidth={2}><path d="M5 12h14M13 6l6 6-6 6" /></svg>)}
-              </button>
+              <HudSendStopButton busy={thinking || speaking} hasText={textInput.trim().length > 0} onStopText={onStopText} />
+              </div>
             </form>
           ) : (
             <div className="flex items-center gap-2">
+              {onAttachCapture ? (
+                <button type="button" onClick={onAttachCapture} disabled={thinking || speaking} title="Adjuntar captura con consentimiento" aria-label="Adjuntar captura de pantalla" className="flex size-11 shrink-0 items-center justify-center rounded-2xl border border-hairline text-ink-400 transition-all hover:border-sky-core/40 hover:text-sky-core active:scale-95">
+                  <svg width="16" height="16" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M4 7h3l2-2h6l2 2h3v12H4V7z" strokeLinejoin="round" /><circle cx="12" cy="13" r="3.2" /></svg>
+                </button>
+              ) : null}
               {/* one intelligent listen control — press to talk; the caret is the
                   quiet source override */}
               <ListenControl variant="full" listening={isListening} onToggle={onListenToggle} sys={sysAudio} mic={micOn} onSetSource={onSetSource} />
@@ -1171,8 +1217,9 @@ export default function OverlayPanel({
   const initialMicEnabled =
     initialBackendSession?.runtime.audio.targetSource === 'Microphone'
 
-  const storedPreferencesRef = useRef(readOverlayPreferences())
-  const storedPreferences = storedPreferencesRef.current
+  // Preferencias guardadas: fuente de estado (no ref) para poder leerlas en
+  // render sin violar react-hooks/refs.
+  const [storedPreferences] = useState(readOverlayPreferences)
 
   const [overlayMode, setOverlayMode] = useState<PromptMode>(getSharedPromptMode)
   const [overlayIsAuto, setOverlayIsAuto] = useState(readOverlayAutoFocus)
@@ -1549,6 +1596,19 @@ export default function OverlayPanel({
         setApiStatusText(
           probe.ok ? `Chat · ${runtime.chat.model}` : `Chat no disponible: ${probe.error ?? 'sin respuesta'}`,
         )
+        // V3: sin puente de backend, las preferencias OVERLAY también llegan
+        // desde el runtime — si no, el HUD OpenAiCompatible corría con los
+        // valores por defecto aunque Settings guardara otros.
+        const stored = readOverlayPreferences()
+        setMaxMessages(runtime.overlay.maxMessages)
+        setOverlayPrefs({
+          dockSide: runtime.overlay.dockSide === 'Left' ? 'left' : 'right',
+          messageFontSize: runtime.overlay.messageFontSize,
+          enableAnimations: runtime.overlay.enableAnimations !== false,
+          enableRoleColors: runtime.overlay.enableRoleColors !== false,
+          showWaitingIndicator: runtime.overlay.showWaitingIndicator !== false,
+        })
+        if (typeof stored.opacity !== 'number') setOpacity(Math.round(runtime.overlay.opacity * 100))
         return probe.ok
       }
     } catch {
@@ -1577,7 +1637,7 @@ export default function OverlayPanel({
         showWaitingIndicator: backend.runtime.overlay.showWaitingIndicator !== false,
       })
 
-      const saved = storedPreferencesRef.current
+      const saved = storedPreferences
       if (typeof saved.opacity !== 'number') setOpacity(Math.round(backend.runtime.overlay.opacity * 100))
 
       const targetMic = backend.runtime.audio.targetSource === 'Microphone'
@@ -1610,10 +1670,13 @@ export default function OverlayPanel({
       setApiStatusText('Backend no disponible. Overlay en modo fallback.')
       return false
     }
-  }, [syncSessionState])
+  }, [storedPreferences, syncSessionState])
 
   useEffect(() => {
-    void initializeBackend()
+    // Arranque de I/O en tarea async: el efecto no dispara setState en su cuerpo.
+    void (async () => {
+      void initializeBackend()
+    })()
   }, [initializeBackend])
 
   const recoverConversationAfterDeletion = async (
@@ -1653,7 +1716,7 @@ export default function OverlayPanel({
     allowRecovery = true,
     imageBase64?: string,
   ) => {
-    const startedAt = performance.now()
+    const startedAt = monotonicNowMs()
     setThinking(true)
 
     try {
@@ -1682,8 +1745,8 @@ export default function OverlayPanel({
         hudSentenceTTSRef.current?.flush(finalText.slice(streamedText.length))
         void playIncomingAiSound()
         void consolidateTurn(prompt, finalText)
-        setApiMs(Math.max(1, Math.round(performance.now() - startedAt)))
-        setOverlayThru(Math.round(messageTokens(finalText) / Math.max((performance.now() - startedAt) / 1000, 0.001)))
+        setApiMs(turnElapsedMs(startedAt))
+        setOverlayThru(Math.round(messageTokens(finalText) / turnElapsedSeconds(startedAt)))
         setTokens((prev) => prev + messageTokens(finalText))
         setWords((prev) => prev + messageWords(finalText))
         setApiConnection('online')
@@ -1831,8 +1894,8 @@ export default function OverlayPanel({
         )
       }
 
-      setApiMs(Math.max(1, Math.round(performance.now() - startedAt)))
-      setOverlayThru(Math.round(messageTokens(finalText) / Math.max((performance.now() - startedAt) / 1000, 0.001)))
+      setApiMs(turnElapsedMs(startedAt))
+      setOverlayThru(Math.round(messageTokens(finalText) / turnElapsedSeconds(startedAt)))
       setTokens((prev) => prev + messageTokens(finalText))
       setWords((prev) => prev + messageWords(finalText))
       setApiConnection('online')
@@ -2520,7 +2583,7 @@ export default function OverlayPanel({
                   top: c.y,
                   width: FIELD_CARD_W,
                   cursor: held ? 'grabbing' : 'grab',
-                  borderColor: c.fresh ? `${c.color}88` : 'var(--color-hairline)',
+                  borderColor: c.fresh ? `color-mix(in srgb, ${c.color} 53%, transparent)` : 'var(--color-hairline)',
                   boxShadow: held
                     ? `0 40px 110px -20px rgba(0,0,0,0.95), 0 0 0 1px color-mix(in srgb, ${c.color} 40%, transparent)`
                     : c.fresh
@@ -2709,8 +2772,13 @@ export default function OverlayPanel({
           onPanelRectChange={setPanelRect}
           onSetAuto={onSetOverlayAuto}
           onCollectNotes={collectOverlayNotes}
+          speaking={overlaySpeakingMessageId !== null}
           showWaitingIndicator={overlayPrefs.showWaitingIndicator}
           enableAnimations={overlayPrefs.enableAnimations}
+          onStopText={stopOverlayTurn}
+          capturePreview={hudCapture}
+          onAttachCapture={() => setHudCaptureConsentOpen(true)}
+          onRemoveCapture={() => setHudCapture(null)}
         />
       </>
     )
@@ -2756,6 +2824,7 @@ export default function OverlayPanel({
         onSpeakLast={hudSpeakLast}
         opacity={opacity}
         onCycleOpacity={hudCycleOpacity}
+        overlayPrefs={overlayPrefs}
         capturePreview={hudCapture}
         onAttachCapture={() => setHudCaptureConsentOpen(true)}
         onRemoveCapture={() => setHudCapture(null)}

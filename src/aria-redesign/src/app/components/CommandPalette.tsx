@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Search } from 'lucide-react'
 import { motion } from 'motion/react'
 import { useTheme } from '../ThemeContext'
+import { useModalChrome } from '../../lib/useModalChrome'
 
 export interface KivaCommand {
   id: string
@@ -49,6 +50,9 @@ export default function CommandPalette({ open, onClose, commands }: CommandPalet
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  // Chrome de modal compartido: Tab/stack/Escape (V2); el foco inicial sigue
+  // en el buscador vía inputRef.current?.focus() tras abrir.
+  const panelRef = useModalChrome<HTMLDivElement>(open, onClose)
   const listRef = useRef<HTMLDivElement | null>(null)
 
   const filtered = useMemo(() => {
@@ -118,6 +122,7 @@ export default function CommandPalette({ open, onClose, commands }: CommandPalet
         onClick={onClose}
       />
       <motion.div
+        ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-label="Paleta de comandos"

@@ -24,7 +24,7 @@ function Row({ t }: { t: Toast }) {
       className="pointer-events-auto flex items-center gap-2.5 rounded-xl border bg-surface/85 py-2 pr-2.5 pl-3 shadow-e2 backdrop-blur-2xl"
       style={{
         borderColor: `color-mix(in srgb, ${color} 27%, transparent)`,
-        boxShadow: `inset 0 0 0 1px ${color}18, 0 18px 50px -16px rgba(0,0,0,0.9)`,
+        boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${color} 9%, transparent), 0 18px 50px -16px var(--shadow-drop)`,
         animation: 'rise-in 260ms cubic-bezier(0.22,1,0.36,1) both',
       }}
     >

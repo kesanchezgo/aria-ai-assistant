@@ -1077,10 +1077,10 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
           onClick={(event) => event.stopPropagation()}
         >
           <InstrumentFrame />
-          <div style={{ display: 'contents' }} inert={operatorLabel !== 'owner' || undefined}>
           {operatorLabel !== 'owner' ? (
             <LockOverlay operatorLabel={operatorLabel} onSwitchOwner={() => onOperatorChange?.('owner')} />
           ) : null}
+          <div style={{ display: 'contents' }} inert={operatorLabel !== 'owner' || undefined}>
           {/* left rail — horizontal scroll on mobile, column on sm+ (mock nav) */}
           <nav role="tablist" aria-label="Secciones de configuración" className="flex w-full shrink-0 flex-row items-center border-b border-hairline md:w-52 md:flex-col md:items-stretch md:border-r md:border-b-0">
             <div className="hidden border-b border-hairline px-4 py-3.5 sm:block">

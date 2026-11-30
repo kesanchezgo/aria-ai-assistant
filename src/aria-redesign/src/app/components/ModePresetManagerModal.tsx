@@ -362,7 +362,7 @@ function ReferenceLensView({
               <span className="min-w-0 flex-1">
                 <span className="flex items-center gap-1.5">
                   <span className="truncate text-[12px] text-ink-100">{displayLabel}</span>
-                  {active ? <span className="rounded-full px-1.5 py-px font-mono text-[8px] tracking-[0.12em]" style={{ color: modeCopy.color, backgroundColor: `${modeCopy.color}1f` }}>● ACTIVO</span> : null}
+                  {active ? <span className="rounded-full px-1.5 py-px font-mono text-[8px] tracking-[0.12em]" style={{ color: modeCopy.color, backgroundColor: `color-mix(in srgb, ${modeCopy.color} 12%, transparent)` }}>● ACTIVO</span> : null}
                 </span>
                 <span className="mt-0.5 block truncate font-mono text-[10px] tracking-[0.04em] text-ink-600">{displaySubtitle}</span>
                 <span className="mt-1 flex items-center gap-2 font-mono text-[9px] tracking-[0.1em] text-ink-600">
@@ -904,7 +904,7 @@ export default function ModePresetManagerModal({
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-1.5">
                           <span className="truncate text-[10px]" style={{ color: theme.primary }}>Adaptativo · KIVA decide</span>
-                          {activeModeId === 'general' ? <span className="rounded-full px-1.5 py-px font-mono text-[8px] tracking-[0.12em]" style={{ color: theme.primary, backgroundColor: `${theme.primary}1f` }}>● ACTIVO</span> : null}
+                          {activeModeId === 'general' ? <span className="rounded-full px-1.5 py-px font-mono text-[8px] tracking-[0.12em]" style={{ color: theme.primary, backgroundColor: `color-mix(in srgb, ${theme.primary} 12%, transparent)` }}>● ACTIVO</span> : null}
                         </span>
                         <span className="mt-0.5 block truncate font-mono text-[8px] tracking-[0.04em]" style={{ color: theme.textVGhost }}>Razona libre · cualquier tema, no solo los lentes · recomendado</span>
                       </span>
@@ -924,8 +924,8 @@ export default function ModePresetManagerModal({
                           onClick={() => onSelectMode(mode)}
                           className="relative w-full rounded-xl border px-3 py-2 text-left"
                           style={{
-                            backgroundColor: selected ? `${color}0f` : '#ffffff05',
-                            borderColor: selected ? `${color}30` : '#ffffff10',
+                            backgroundColor: selected ? `color-mix(in srgb, ${color} 6%, transparent)` : '#ffffff05',
+                            borderColor: selected ? `color-mix(in srgb, ${color} 19%, transparent)` : '#ffffff10',
                             opacity: mode.disabled ? 0.55 : 1,
                           }}
                         >
@@ -948,8 +948,8 @@ export default function ModePresetManagerModal({
                             ) : null}
                           </div>
                           <div className="mt-1.5 flex items-center gap-1">
-                            <Sparkles size={7} style={{ color: `${color}a5` }} />
-                            <span className="text-[7px]" style={{ color: `${color}a5` }}>
+                            <Sparkles size={7} style={{ color: `color-mix(in srgb, ${color} 65%, transparent)` }} />
+                            <span className="text-[7px]" style={{ color: `color-mix(in srgb, ${color} 65%, transparent)` }}>
                               {mode.linkedPreset || 'Sin preset vinculado'}
                             </span>
                           </div>
@@ -1017,8 +1017,8 @@ export default function ModePresetManagerModal({
                             background:
                               saveState === 'ok'
                                 ? `linear-gradient(135deg, color-mix(in srgb, ${theme.success} 13%, transparent), color-mix(in srgb, ${theme.success} 9%, transparent))`
-                                : `linear-gradient(135deg, ${theme.primary}18, ${theme.primaryDeep}18)`,
-                            borderColor: saveState === 'ok' ? `${theme.success}35` : `${theme.primary}35`,
+                                : `linear-gradient(135deg, color-mix(in srgb, ${theme.primary} 9%, transparent), color-mix(in srgb, ${theme.primaryDeep} 9%, transparent))`,
+                            borderColor: saveState === 'ok' ? `color-mix(in srgb, ${theme.success} 21%, transparent)` : `color-mix(in srgb, ${theme.primary} 21%, transparent)`,
                             color: saveState === 'ok' ? theme.success : theme.primary,
                           }}
                         >
@@ -1106,7 +1106,7 @@ export default function ModePresetManagerModal({
                                       className="flex h-8 w-8 items-center justify-center rounded-md border"
                                       style={{
                                         backgroundColor: active ? `color-mix(in srgb, ${theme.primary} 7%, transparent)` : '#ffffff05',
-                                        borderColor: active ? `${theme.primary}30` : theme.borderDim,
+                                        borderColor: active ? `color-mix(in srgb, ${theme.primary} 19%, transparent)` : theme.borderDim,
                                         color: active ? theme.primary : theme.textGhost,
                                       }}
                                     >
@@ -1180,10 +1180,10 @@ export default function ModePresetManagerModal({
                                       index < 2 ? `1px solid ${theme.borderDim}` : 'none',
                                     backgroundColor: selected
                                       ? isNew
-                                        ? `${theme.success}14`
+                                        ? `color-mix(in srgb, ${theme.success} 8%, transparent)`
                                         : isSoon
-                                          ? `${theme.warning}14`
-                                          : `${theme.primary}14`
+                                          ? `color-mix(in srgb, ${theme.warning} 8%, transparent)`
+                                          : `color-mix(in srgb, ${theme.primary} 8%, transparent)`
                                       : 'transparent',
                                     color: selected
                                       ? isNew
@@ -1204,7 +1204,7 @@ export default function ModePresetManagerModal({
                             style={{ backgroundColor: '#ffffff06', borderColor: theme.borderDim }}
                           >
                             <Sparkles size={9} style={{ color: theme.textVGhost }} />
-                            <p className="text-[9px]" style={{ color: `${theme.textVGhost}cc` }}>
+                            <p className="text-[9px]" style={{ color: `color-mix(in srgb, ${theme.textVGhost} 80%, transparent)` }}>
                               Badge automatico - se elimina solo.
                             </p>
                           </div>
@@ -1280,8 +1280,8 @@ export default function ModePresetManagerModal({
                                       }}
                                       className="flex h-[31px] w-full items-center px-3 text-left text-[12px]"
                                       style={{
-                                        backgroundColor: selected ? `${theme.primary}24` : 'transparent',
-                                        color: selected ? '#ebebff' : `${theme.textSec}cc`,
+                                        backgroundColor: selected ? `color-mix(in srgb, ${theme.primary} 14%, transparent)` : 'transparent',
+                                        color: selected ? '#ebebff' : `color-mix(in srgb, ${theme.textSec} 80%, transparent)`,
                                       }}
                                     >
                                       {option.label}
@@ -1318,8 +1318,8 @@ export default function ModePresetManagerModal({
                           onClick={() => onSelectPresetItem(presetId)}
                           className="w-full rounded-xl border px-3 py-2 text-left"
                           style={{
-                            backgroundColor: selected ? `${theme.primary}10` : '#ffffff05',
-                            borderColor: selected ? `${theme.primary}30` : '#ffffff10',
+                            backgroundColor: selected ? `color-mix(in srgb, ${theme.primary} 6%, transparent)` : '#ffffff05',
+                            borderColor: selected ? `color-mix(in srgb, ${theme.primary} 19%, transparent)` : '#ffffff10',
                           }}
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -1340,7 +1340,7 @@ export default function ModePresetManagerModal({
                               .filter(([, value]) => value !== 'default')
                               .slice(0, 3)
                               .map(([key, value]) => (
-                                <span key={key} className="rounded px-1 py-0.5 text-[6px]" style={{ backgroundColor: `${theme.primary}0f`, color: `${theme.primary}a8` }}>
+                                <span key={key} className="rounded px-1 py-0.5 text-[6px]" style={{ backgroundColor: `color-mix(in srgb, ${theme.primary} 6%, transparent)`, color: `color-mix(in srgb, ${theme.primary} 66%, transparent)` }}>
                                   {key}: {value}
                                 </span>
                               ))}
@@ -1416,8 +1416,8 @@ export default function ModePresetManagerModal({
                               background:
                                 saveState === 'ok'
                                   ? `linear-gradient(135deg, color-mix(in srgb, ${theme.success} 13%, transparent), color-mix(in srgb, ${theme.success} 9%, transparent))`
-                                  : `linear-gradient(135deg, ${theme.primary}18, ${theme.primaryDeep}18)`,
-                              borderColor: saveState === 'ok' ? `${theme.success}35` : `${theme.primary}35`,
+                                  : `linear-gradient(135deg, color-mix(in srgb, ${theme.primary} 9%, transparent), color-mix(in srgb, ${theme.primaryDeep} 9%, transparent))`,
+                              borderColor: saveState === 'ok' ? `color-mix(in srgb, ${theme.success} 21%, transparent)` : `color-mix(in srgb, ${theme.primary} 21%, transparent)`,
                               color: saveState === 'ok' ? theme.success : theme.primary,
                             }}
                           >
@@ -1509,7 +1509,7 @@ export default function ModePresetManagerModal({
                           </div>
                         </div>
 
-                        <div className="border-l pl-3" style={{ borderColor: `${theme.primary}35` }}>
+                        <div className="border-l pl-3" style={{ borderColor: `color-mix(in srgb, ${theme.primary} 21%, transparent)` }}>
                           <div className="font-mono text-[10px] tracking-[0.14em]" style={{ color: theme.primary }}>
                             KIVA IDENTITY KERNEL // LOCKED
                           </div>
