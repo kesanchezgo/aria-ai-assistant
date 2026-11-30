@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import type { AriaApiClient, ConversationItem } from '../../lib/ariaApi'
 import { conversationVisibleToOperator } from '../../lib/modeConversations'
 import { useTheme } from '../ThemeContext'
+import { useModalChrome } from '../../lib/useModalChrome'
 
 interface SessionDrawerProps {
   open: boolean
@@ -80,20 +81,14 @@ export default function SessionDrawer({
   onNewSession,
 }: SessionDrawerProps) {
   const { theme } = useTheme()
-  const [items, setItems] = useState<ConversationItem[]>([])
+    const drawerPanelRef = useModalChrome<HTMLDivElement>(open, onClose)
+const [items, setItems] = useState<ConversationItem[]>([])
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [creating, setCreating] = useState(false)
 
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose, open])
+  // Escape/Tab viven en useModalChrome (pila de modales, U5).
 
   useEffect(() => {
     if (!open || !client || !sessionId) return
@@ -172,6 +167,7 @@ export default function SessionDrawer({
             role="dialog"
             aria-modal="true"
             aria-label="Sesiones de KIVA"
+            ref={drawerPanelRef}
             className="fixed inset-y-0 left-0 z-[81] flex w-full max-w-[88vw] flex-col border-r bg-surface/85 sm:w-80"
             style={{ borderColor: theme.borderDim, backdropFilter: 'blur(24px)' }}
             initial={{ x: '-100%' }}
@@ -184,7 +180,7 @@ export default function SessionDrawer({
               <div className="min-w-0">
                 <div className="flex items-center gap-2 mono text-[11px] tracking-[0.2em]" style={{ color: theme.textSec }}>
                   MEMORY <span style={{ color: theme.textGhost }}>//</span> BITÁCORA
-                  <span className="rounded px-1.5 py-0.5 text-[9px] tracking-[0.15em]" style={{ color: operatorLabel === 'owner' ? theme.primary : theme.warning, backgroundColor: `${operatorLabel === 'owner' ? theme.primary : theme.warning}1a` }}>
+                  <span className="rounded px-1.5 py-0.5 text-[9px] tracking-[0.15em]" style={{ color: operatorLabel === 'owner' ? theme.primary : theme.warning, backgroundColor: `color-mix(in srgb, ${operatorLabel === 'owner' ? theme.primary : theme.warning} 10%, transparent)` }}>
                     {operatorLabel.toUpperCase()}
                   </span>
                 </div>

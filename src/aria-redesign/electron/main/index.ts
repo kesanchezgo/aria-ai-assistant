@@ -3615,11 +3615,13 @@ const auditToolEntry = async (entry: ToolAuditEntry): Promise<void> => {
   })
   ipcMain.handle(
     'aria:voice-synthesize',
-    async (_event, payload?: { text?: unknown; engine?: unknown; style?: unknown }) => {
+    async (_event, payload?: { text?: unknown; engine?: unknown; style?: unknown; allowWhenDisabled?: unknown }) => {
       try {
         const { settings } = await loadSettings()
         const options = normalizeVoiceOptions(settings)
-        if (!options.enabled) {
+        // PROBAR VOZ (revisión S5): probar un motor NO exige que la voz esté
+        // habilitada en appsettings — el caller opta con allowWhenDisabled.
+        if (!options.enabled && payload?.allowWhenDisabled !== true) {
           return { ok: false, error: 'Voz KIVA deshabilitada en configuracion.' }
         }
 

@@ -14,11 +14,20 @@ const button =
 
 const ENGINE_NAMES = ['F5', 'Chatterbox', 'Kokoro'] as const
 
+// Estados REALES de electron/main/voice-env.ts (revisión S5.2).
 const STATUS_COLORS: Record<string, string> = {
   ready: 'var(--color-emerald-ok)',
-  missing: 'var(--color-amber-tac)',
   installing: 'var(--color-sky-core)',
-  error: 'var(--color-rose-warn)',
+  'missing-venv': 'var(--color-amber-tac)',
+  'missing-package': 'var(--color-amber-tac)',
+  'python-missing': 'var(--color-rose-warn)',
+}
+const STATUS_LABELS: Record<string, string> = {
+  ready: 'LISTO',
+  installing: 'INSTALANDO',
+  'missing-venv': 'SIN ENTORNO',
+  'missing-package': 'SIN PAQUETE',
+  'python-missing': 'SIN PYTHON',
 }
 
 const TEST_TEXT = 'KIVA en línea. La voz está lista para acompañarte.'
@@ -30,6 +39,20 @@ export function VoiceEngines({ selectedEngine }: { selectedEngine: string }) {
   const [logLines, setLogLines] = useState<string[]>([])
   const [testing, setTesting] = useState<string | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
+  // Guard de desmonte (S5.2): los awaits de síntesis no aplican estado tras
+  // unmount; cada reproducción pausa la anterior.
+  const aliveRef = useRef(true)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+      if (audioRef.current) {
+        audioRef.current.pause()
+        audioRef.current.src = ''
+        audioRef.current = null
+      }
+    }
+  }, [])
 
   const refresh = () => {
     void (async () => {
@@ -84,7 +107,7 @@ export function VoiceEngines({ selectedEngine }: { selectedEngine: string }) {
     setNotice(null)
     void (async () => {
       try {
-        const result = await window.ariaDesktop?.voiceSynthesize?.({ text: TEST_TEXT, engine: engine as 'F5' | 'Chatterbox' | 'Kokoro' })
+        const result = await window.ariaDesktop?.voiceSynthesize?.({ text: TEST_TEXT, engine: engine as 'F5' | 'Chatterbox' | 'Kokoro', allowWhenDisabled: true })
         if (!result?.ok || !result.audioBase64) {
           setNotice({ tone: 'warn', text: `${engine}: ${result?.error || 'síntesis sin audio'}` })
           setTesting(null)
@@ -93,8 +116,14 @@ export function VoiceEngines({ selectedEngine }: { selectedEngine: string }) {
         const binary = atob(result.audioBase64)
         const bytes = new Uint8Array(binary.length)
         for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+        if (!aliveRef.current) return
         const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'audio/wav' })
         const url = URL.createObjectURL(blob)
+        // pausa limpia del clip anterior antes de reproducir otro
+        if (audioRef.current) {
+          audioRef.current.pause()
+          audioRef.current.src = ''
+        }
         const player = new Audio(url)
         audioRef.current = player
         player.onended = () => {
@@ -143,11 +172,17 @@ export function VoiceEngines({ selectedEngine }: { selectedEngine: string }) {
                   className="rounded border px-1.5 py-0.5 font-mono text-[9px] tracking-[0.12em]"
                   style={{ borderColor: STATUS_COLORS[status] ?? 'var(--color-ink-600)', color: STATUS_COLORS[status] ?? 'var(--color-ink-600)' }}
                 >
-                  {status.toUpperCase()}
+                  {STATUS_LABELS[status] ?? status.toUpperCase()}
                 </span>
                 {isSelected ? <span className="font-mono text-[9px] tracking-[0.14em] text-sky-core">SELECCIONADO</span> : null}
                 <div className="ml-auto flex gap-2">
-                  <button type="button" onClick={() => install(engine)} disabled={busy !== null} className={button} style={{ borderColor: 'var(--color-sky-core)', color: 'var(--color-sky-core)' }}>
+                  <button
+                    type="button"
+                    onClick={() => install(engine)}
+                    disabled={busy !== null || status === 'installing' || status === 'python-missing'}
+                    className={button}
+                    style={{ borderColor: 'var(--color-sky-core)', color: 'var(--color-sky-core)' }}
+                  >
                     {busy === engine ? 'TRABAJANDO…' : ready ? 'VERIFICAR' : 'INSTALAR'}
                   </button>
                   <button type="button" onClick={() => testVoice(engine)} disabled={!ready || testing !== null} className={button} style={{ borderColor: 'var(--color-emerald-ok)', color: 'var(--color-emerald-ok)' }}>

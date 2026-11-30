@@ -158,7 +158,10 @@ export default function TacticalOmnibar({
     const observer = new ResizeObserver(publish)
     observer.observe(container)
     publish()
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      document.documentElement.style.removeProperty('--composer-height')
+    }
   }, [])
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -189,9 +192,10 @@ export default function TacticalOmnibar({
     <button
       type="button"
       onClick={onAttachCapture}
+      disabled={busy}
       title="Adjuntar captura con consentimiento"
       aria-label="Adjuntar captura de pantalla"
-      className="flex size-9 shrink-0 items-center justify-center self-center rounded-lg border border-hairline text-ink-600 transition-colors hover:border-sky-core/35 hover:text-sky-core"
+      className="flex size-9 shrink-0 items-center justify-center self-center rounded-lg border border-hairline text-ink-600 transition-colors hover:border-sky-core/35 hover:text-sky-core disabled:opacity-40"
     >
       {CAMERA_GLYPH}
     </button>
@@ -229,7 +233,8 @@ export default function TacticalOmnibar({
         if (nextSysAudio !== sysAudio) onToggleSystemAudio?.()
         if (nextMicOn !== micOn) onToggleMic?.()
       })}
-      variant={withText ? 'full' : 'compact'}
+      variant="compact"
+      iconOnly={!withText}
     />
   )
 
@@ -269,7 +274,7 @@ export default function TacticalOmnibar({
 
       {!expanded ? (
         /* ESTADO COMPACTO: una sola línea en grid — 36px, wrap off, iconOnly */
-        <div className="grid grid-cols-[minmax(0,1fr)_auto_2.25rem_2.25rem] items-center gap-2 px-3 py-2.5 sm:grid-cols-[max-content_minmax(0,1fr)_auto_2.25rem_2.25rem] sm:gap-3">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto_2.25rem_2.25rem] items-center gap-2 px-3 py-2.5 sm:grid-cols-[max-content_minmax(0,1fr)_max-content_auto_2.25rem_2.25rem] sm:gap-3">
           {lensBadge}
           <textarea
             ref={textareaRef}
@@ -287,7 +292,7 @@ export default function TacticalOmnibar({
             aria-label="Directriz para KIVA"
           />
           {listening ? (
-            <span className="shrink-0 self-center font-mono text-[11px] tracking-widest text-emerald-ok tabular-nums">
+            <span className="hidden shrink-0 self-center font-mono text-[11px] tracking-widest text-emerald-ok tabular-nums sm:block">
               {fmtElapsed(elapsedSeconds)}
             </span>
           ) : (

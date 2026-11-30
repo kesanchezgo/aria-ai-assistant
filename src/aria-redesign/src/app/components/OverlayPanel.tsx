@@ -46,6 +46,7 @@ import { normalizeTranscript } from '../../lib/transcriptNormalizer'
 import { sendWithOpenAiProviderStreaming } from '../../lib/chatProvider'
 import { consolidateTurn } from '../../lib/memoryBridge'
 import { SentenceTTSScheduler } from '../../lib/sentenceTTS'
+import { ConsentDialog } from './ConsentDialog'
 import CognitiveCore from './CognitiveCore'
 import TransparentHudView from './TransparentHudView'
 import { KivaMark } from './KivaMark'
@@ -55,6 +56,7 @@ import { LENS_META, listenLabel, STATE_UI } from '../lensMeta'
 import { useProactiveLog, configureProactiveTenant } from '../../lib/proactive'
 import { conversationVisibleToOperator } from '../../lib/modeConversations'
 import { configureChatHistoryOperator } from '../../lib/chatProvider'
+import { toast } from '../../lib/toast'
 
 interface OverlayPanelProps {
   onBackToPanel: () => void
@@ -406,6 +408,9 @@ interface ReferenceOverlayViewProps {
   onSetAuto?: () => void
   /** collect (clear) the turns gathered this listen session */
   onCollectNotes?: () => void
+  /** Preferencias Settings › OVERLAY que afectan al render del caption. */
+  showWaitingIndicator?: boolean
+  enableAnimations?: boolean
 }
 
 export const REFERENCE_OVERLAY_MODE_LABELS: Record<string, string> = {
@@ -551,6 +556,8 @@ function ReferenceOverlayView({
   onPanelRectChange,
   onSetAuto,
   onCollectNotes,
+  showWaitingIndicator = true,
+  enableAnimations = true,
 }: ReferenceOverlayViewProps) {
   const { theme } = useTheme()
   const [keyboardOpen, setKeyboardOpen] = useState(false)
@@ -840,7 +847,7 @@ function ReferenceOverlayView({
       <div className="pointer-events-none fixed bottom-6 left-6 z-0 flex flex-col gap-2">
         <Readout
           label="MEM·v6"
-          value={fault?.kind === 'memory' ? 'READ-ONLY' : '121 PASS'}
+          value={fault?.kind === 'memory' ? 'READ-ONLY' : 'HOCMA · DUAL-TENANT'}
           color={fault?.kind === 'memory' ? faultColor(fault.severity) : '#a78bfa'}
         />
         <Readout label="COH" value={telemetry.coh} color="#10b981" />
@@ -861,7 +868,7 @@ function ReferenceOverlayView({
           opacity: !appeared ? 0 : ghost ? 0.5 : panelOpacity,
           borderColor: dragging ? `color-mix(in srgb, ${stateColor} 40%, transparent)` : 'var(--color-hairline)',
           boxShadow: dragging
-            ? `0 60px 160px -20px rgba(0,0,0,0.92), 0 0 0 1px ${stateColor}44`
+            ? `0 60px 160px -20px var(--shadow-drop), 0 0 0 1px color-mix(in srgb, ${stateColor} 27%, transparent)`
             : '0 50px 140px -24px rgba(0,0,0,0.92)',
           transform: `scale(${dragging ? 1.015 : appeared ? 1 : 0.96})`,
           transition: dragging
@@ -978,8 +985,8 @@ function ReferenceOverlayView({
               )}
               <span className="min-w-0 truncate" style={{ color: 'var(--color-ink-100)' }}>{caption}</span>
             </p>
-          ) : thinking ? (
-            <p className="font-mono text-[11px] tracking-[0.1em] text-ink-400" style={{ animation: 'caption-rise 240ms ease both' }}>
+          ) : thinking && showWaitingIndicator ? (
+            <p className="font-mono text-[11px] tracking-[0.1em] text-ink-400" style={{ animation: enableAnimations ? 'caption-rise 240ms ease both' : 'none' }}>
               consultando el grafo causal…
             </p>
           ) : (
@@ -1158,9 +1165,6 @@ function ReferenceOverlayView({
 export default function OverlayPanel({
   onBackToPanel,
   transparentDesktop = false,
-  overlayScalePct,
-  onOverlayZoomOut,
-  onOverlayZoomIn,
   onOverlayZoomReset,
 }: OverlayPanelProps) {
   const initialBackendSession = getCachedBackendSession()
@@ -1187,7 +1191,33 @@ export default function OverlayPanel({
     initialBackendSession?.runtime.overlay.maxMessages ?? 14,
   )
   const [isToolbarDragging, setIsToolbarDragging] = useState(false)
+  // Preferencias Settings › OVERLAY aplicadas EN VIVO (revisión U3).
+  const [overlayPrefs, setOverlayPrefs] = useState({
+    dockSide: 'right' as 'left' | 'right',
+    messageFontSize: 13,
+    enableAnimations: true,
+    enableRoleColors: true,
+    showWaitingIndicator: true,
+  })
   const [hudGhost, setHudGhost] = useState(false)
+  // Escape SALE del modo fantasma del HUD (revisión U3): si el passthrough
+  // falla al salir, se revierte y se avisa con toast.
+  useEffect(() => {
+    if (!hudGhost) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      setHudGhost(false)
+      void (async () => {
+        const res = await window.ariaDesktop?.setOverlayMousePassthrough?.(false)
+        if (res && res.ok === false) {
+          setHudGhost(true)
+          toast('No se pudo desactivar el click-through; reintenta.', { tone: 'warn', accent: '#f59e0b' })
+        }
+      })()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [hudGhost])
   const [textInput, setTextInput] = useState('')
   const [msgs, setMsgs] = useState<OverlayMessage[]>([])
   const [thinking, setThinking] = useState(false)
@@ -1256,6 +1286,38 @@ export default function OverlayPanel({
   const overlaySpeakVoiceRef = useRef<(text: string, messageId?: number) => Promise<void>>(async () => undefined)
   // TTS por oración del HUD (FASE 3.9): mismo contrato que la consola.
   const hudSentenceTTSRef = useRef<SentenceTTSScheduler | null>(null)
+  // Captura adjunta con consentimiento (revisión U3): misma tira revisable
+  // que la consola; la imagen viaja SOLO en el próximo turno del HUD.
+  const [hudCapture, setHudCapture] = useState<string | null>(null)
+  const [hudCaptureConsentOpen, setHudCaptureConsentOpen] = useState(false)
+  const [hudCaptureBusy, setHudCaptureBusy] = useState(false)
+  const [hudCaptureError, setHudCaptureError] = useState<string | null>(null)
+
+  const attachHudCapture = async () => {
+    setHudCaptureBusy(true)
+    setHudCaptureError(null)
+    try {
+      const rt = await loadRuntimeConfig()
+      if (rt.chat.provider !== 'OpenAiCompatible' || !/chat\/completions/i.test(rt.chat.endpoint)) {
+        setHudCaptureError('La captura requiere el proveedor OpenAiCompatible con endpoint chat/completions.')
+        return
+      }
+      await window.ariaDesktop?.armDisplayCapture?.()
+      const shot = await window.ariaDesktop?.visionCapture?.()
+      if (!shot?.ok || !shot.imageBase64) {
+        setHudCaptureError(shot?.error || 'No se pudo capturar la pantalla.')
+        return
+      }
+      setHudCapture(shot.imageBase64)
+      setHudCaptureConsentOpen(false)
+      setTextInput((prev) => (prev.trim() ? prev : 'Analiza esta captura y dime qué observas.'))
+      toast('Captura adjunta · solo para el próximo turno', { accent: '#38bdf8' })
+    } catch (error) {
+      setHudCaptureError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setHudCaptureBusy(false)
+    }
+  }
   const overlayStopVoiceRef = useRef<() => void>(() => undefined)
 
   const speakOverlayVoice = useCallback(async (text: string, messageId?: number) => {
@@ -1507,6 +1569,13 @@ export default function OverlayPanel({
       setAudioRuntime(backend.runtime.audio)
       setTranscriptionRuntime(backend.runtime.transcription)
       setMaxMessages(backend.runtime.overlay.maxMessages)
+      setOverlayPrefs({
+        dockSide: backend.runtime.overlay.dockSide === 'Left' ? 'left' : 'right',
+        messageFontSize: backend.runtime.overlay.messageFontSize,
+        enableAnimations: backend.runtime.overlay.enableAnimations !== false,
+        enableRoleColors: backend.runtime.overlay.enableRoleColors !== false,
+        showWaitingIndicator: backend.runtime.overlay.showWaitingIndicator !== false,
+      })
 
       const saved = storedPreferencesRef.current
       if (typeof saved.opacity !== 'number') setOpacity(Math.round(backend.runtime.overlay.opacity * 100))
@@ -1582,6 +1651,7 @@ export default function OverlayPanel({
     fallbackText: string,
     signal?: AbortSignal,
     allowRecovery = true,
+    imageBase64?: string,
   ) => {
     const startedAt = performance.now()
     setThinking(true)
@@ -1608,7 +1678,7 @@ export default function OverlayPanel({
           streamedText += delta
           appendMessageDelta(createdId, delta)
           hudSentenceTTSRef.current?.feed(delta)
-        })
+        }, signal, undefined, imageBase64 ?? hudCapture ?? undefined)
         hudSentenceTTSRef.current?.flush(finalText.slice(streamedText.length))
         void playIncomingAiSound()
         void consolidateTurn(prompt, finalText)
@@ -2222,7 +2292,9 @@ export default function OverlayPanel({
 
     setTextInput('')
     pushMessage({ role: 'audio', content: text, time: nowClock() })
-    await sendPromptWithBackend(prompt, buildFallbackReply(promptMode, text))
+    // La captura adjunta viaja SOLO en este turno y se retira al enviarlo.
+    await sendPromptWithBackend(prompt, buildFallbackReply(promptMode, text), undefined, true, hudCapture ?? undefined)
+    setHudCapture(null)
   }
 
   const onSetReferenceSource = (nextSys: boolean, nextMic: boolean) => {
@@ -2274,9 +2346,10 @@ export default function OverlayPanel({
     setFieldCards((prev) => {
       const base = prev.length
       const made = items.map((it, i) => ({ id: fieldCardIdRef.current++, ...spawnFieldPos(base + i), fresh: true, ...it }))
-      return [...prev, ...made]
+      // maxMessages de Settings › OVERLAY también recorta las tarjetas (U3)
+      return [...prev, ...made].slice(-Math.max(1, maxMessages))
     })
-  }, [])
+  }, [maxMessages])
 
   // Fade del brillo "fresh" poco después de aterrizar.
   useEffect(() => {
@@ -2380,7 +2453,7 @@ export default function OverlayPanel({
     <>
       {/* Rayos de proyección — el núcleo "lanza" las tarjetas frescas */}
       {panelRect && fieldCards.some((c) => c.fresh) && createPortal(
-        <svg className="pointer-events-none fixed inset-0 z-[54]" width="100%" height="100%">
+        <svg className="pointer-events-none fixed inset-0 z-[54] hidden sm:block" width="100%" height="100%">
           {(() => {
             const ox = panelRect.x + panelRect.width / 2
             const oy = panelRect.y + Math.min(120, panelRect.height / 3)
@@ -2405,9 +2478,30 @@ export default function OverlayPanel({
         </svg>,
         document.body,
       )}
+      {/* Bandeja apilada <640px (revisión U3): las tarjetas NO se posicionan
+          flotantes fuera de pantalla en móvil — se apilan dentro del panel. */}
+      {fieldCards.length > 0 ? (
+        <div className="border-t border-hairline px-3 py-2 sm:hidden" data-overlay-interactive="true">
+          <div className="flex items-center gap-2">
+            <p className="font-mono text-[9.5px] tracking-[0.16em] text-ink-600">CONTEXTO · {fieldCards.length}</p>
+            <button type="button" onClick={collectOverlayNotes} className="ml-auto rounded-md border border-hairline px-2 py-0.5 font-mono text-[9px] tracking-[0.12em] text-ink-400">
+              RECOGER
+            </button>
+          </div>
+          <div className="mt-1.5 flex max-h-40 flex-col gap-1.5 overflow-y-auto">
+            {fieldCards.map((c) => (
+              <div key={c.id} className="rounded-lg border border-hairline bg-surface-deep/40 p-2">
+                <p className="font-mono text-[9px] tracking-[0.16em]" style={{ color: c.color }}>{c.tag}</p>
+                <p className="mt-0.5 break-words text-[12px] leading-relaxed text-ink-300" style={{ fontSize: Math.max(11, Math.min(16, overlayPrefs.messageFontSize)) }}>{c.text}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
       {/* Tarjetas proyectadas — arrastrables, descartables, click-through seguro */}
       {fieldCards.length > 0 && createPortal(
-        <div className="pointer-events-none fixed inset-0 z-[55]">
+        <div className="pointer-events-none fixed inset-0 z-[55] hidden sm:block">
           {fieldCards.map((c) => {
             const held = fieldDragId === c.id
             return (
@@ -2428,9 +2522,9 @@ export default function OverlayPanel({
                   cursor: held ? 'grabbing' : 'grab',
                   borderColor: c.fresh ? `${c.color}88` : 'var(--color-hairline)',
                   boxShadow: held
-                    ? `0 40px 110px -20px rgba(0,0,0,0.95), 0 0 0 1px ${c.color}66`
+                    ? `0 40px 110px -20px rgba(0,0,0,0.95), 0 0 0 1px color-mix(in srgb, ${c.color} 40%, transparent)`
                     : c.fresh
-                      ? `0 26px 70px -22px rgba(0,0,0,0.9), 0 0 22px -4px ${c.color}55`
+                      ? `0 26px 70px -22px rgba(0,0,0,0.9), 0 0 22px -4px color-mix(in srgb, ${c.color} 33%, transparent)`
                       : '0 22px 60px -24px rgba(0,0,0,0.85)',
                   transform: `scale(${held ? 1.03 : 1})`,
                   transition: held ? 'box-shadow 200ms ease, border-color 200ms ease' : 'box-shadow 320ms ease, border-color 600ms ease, transform 220ms cubic-bezier(0.22,1,0.36,1)',
@@ -2460,7 +2554,7 @@ export default function OverlayPanel({
                       type="button"
                       onClick={() => { const use = c.use; if (use) setTextInput(use) }}
                       className="mt-2.5 rounded-lg border px-2.5 py-1 font-mono text-[9px] tracking-[0.16em] transition-all duration-200 hover:brightness-125 active:scale-95"
-                      style={{ color: c.color, borderColor: `${c.color}55` }}
+                      style={{ color: c.color, borderColor: `color-mix(in srgb, ${c.color} 33%, transparent)` }}
                     >
                       USAR ESTO
                     </button>
@@ -2615,6 +2709,8 @@ export default function OverlayPanel({
           onPanelRectChange={setPanelRect}
           onSetAuto={onSetOverlayAuto}
           onCollectNotes={collectOverlayNotes}
+          showWaitingIndicator={overlayPrefs.showWaitingIndicator}
+          enableAnimations={overlayPrefs.enableAnimations}
         />
       </>
     )
@@ -2660,13 +2756,14 @@ export default function OverlayPanel({
         onSpeakLast={hudSpeakLast}
         opacity={opacity}
         onCycleOpacity={hudCycleOpacity}
+        capturePreview={hudCapture}
+        onAttachCapture={() => setHudCaptureConsentOpen(true)}
+        onRemoveCapture={() => setHudCapture(null)}
         ghost={hudGhost}
         onToggleGhost={() => setHudGhost((value) => !value)}
         onDraggingChange={setIsToolbarDragging}
         runtimeTitle={hudRuntimeTitle}
-        overlayScalePct={overlayScalePct}
-        onZoomOut={onOverlayZoomOut}
-        onZoomIn={onOverlayZoomIn}
+
         onZoomReset={onOverlayZoomReset}
         onBackToPanel={onReturnToPanel}
         fault={overlayFault}
@@ -2682,6 +2779,19 @@ export default function OverlayPanel({
         onPanelRectChange={setPanelRect}
         onSetAuto={onSetOverlayAuto}
         onCollectNotes={collectOverlayNotes}
+      />
+      <ConsentDialog
+        open={hudCaptureConsentOpen}
+        kind="capture"
+        title="Adjuntar captura de pantalla"
+        message="KIVA capturará tu pantalla una vez. La imagen se adjunta solo al próximo turno que envíes desde el HUD y puedes retirarla antes de enviarla desde la franja del dock."
+        confirmLabel="CAPTURAR Y ADJUNTAR"
+        busy={hudCaptureBusy}
+        error={hudCaptureError}
+        onClose={() => {
+          if (!hudCaptureBusy) setHudCaptureConsentOpen(false)
+        }}
+        onConfirm={() => void attachHudCapture()}
       />
     </>
   )

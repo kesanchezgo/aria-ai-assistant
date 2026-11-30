@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react'
+
 import { clearProactiveLog, markActed, useProactiveLog } from '../../lib/proactive'
 import { InstrumentFrame } from './InstrumentFrame'
+import { useModalChrome } from '../../lib/useModalChrome'
 
 /** Bespoke glyph — a small radar sweep, KIVA scanning for what matters. */
 function RadarGlyph({ size = 18 }: { size?: number }) {
@@ -43,15 +44,9 @@ export function ProactiveLog({
   onSeed: (text: string) => void
 }) {
   const log = useProactiveLog()
-  const panelRef = useRef<HTMLDivElement>(null)
+  const panelRef = useModalChrome<HTMLDivElement>(open, onClose)
 
-  useEffect(() => {
-    if (!open) return
-    panelRef.current?.focus()
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
+  // Escape/Tab viven en useModalChrome (pila de modales, U5) — enfoca al abrir.
 
   if (!open) return null
 

@@ -25,7 +25,6 @@ import {
   type RuntimeConfigUpdatePayload,
   type TranscriptionEngine,
   type VoiceEngineEnvStatus,
-  type VoiceEngineInstallStatus,
   type VoiceProvisioningEngine,
 } from '../../lib/runtimeBridge'
 import { DEFAULT_API_RUNTIME_CONFIG } from '../../lib/ariaApi'
@@ -36,7 +35,9 @@ import { ConsentDialog } from './ConsentDialog'
 import { SessionOperations } from './SessionOperations'
 import { VoiceEngines } from './VoiceEngines'
 import { clearChatHistory } from '../../lib/chatProvider'
+import { resetCachedBackendSession } from '../../lib/backendSession'
 import { AmbientSlider, AmbientToggle, useAmbientFlag } from './AmbientSettings'
+import { useModalChrome } from '../../lib/useModalChrome'
 
 type SettingsTab =
   | 'appearance'
@@ -241,19 +242,6 @@ const toNumber = (value: string, fallback: number, min: number, max: number) => 
 /* ── Provisioning de engines de voz (venv local + pip, vía runtime desktop) ──
    El main revisa imports en el venv y corre `pip install`; aquí solo pintamos
    estado y disparamos la instalación. Los pesos HF son informativos. */
-const INSTALLABLE_VOICE_ENGINES: VoiceProvisioningEngine[] = ['F5', 'Chatterbox', 'Kokoro']
-
-const VOICE_ENV_CHIP: Record<
-  VoiceEngineInstallStatus,
-  { label: string; color: string; pulse?: boolean }
-> = {
-  ready: { label: 'LISTO', color: 'var(--color-emerald-ok)' },
-  'missing-package': { label: 'NO INSTALADO', color: 'var(--color-amber-tac)' },
-  installing: { label: 'INSTALANDO…', color: 'var(--color-amber-tac)', pulse: true },
-  'missing-venv': { label: 'ENTORNO FALTANTE', color: 'var(--color-rose-warn)' },
-  'python-missing': { label: 'PYTHON NO ENCONTRADO', color: 'var(--color-rose-warn)' },
-}
-
 /* ── Operator model (app real: owner / mateo / stranger) ────────────────
    Mirrors stylometry.ts: relation + trust derive the register policy; the
    tier gate (retrieval.ts) decides which memory each operator may read. */
@@ -456,7 +444,7 @@ function Field({
       className={
         stacked
           ? 'space-y-2 border-b border-hairline py-3.5'
-          : 'flex items-center justify-between gap-6 border-b border-hairline py-3.5'
+          : 'flex flex-col items-stretch gap-2 border-b border-hairline py-3.5 has-[[role=switch]]:flex-row has-[[role=switch]]:items-center sm:flex-row sm:items-center sm:justify-between sm:gap-6'
       }
     >
       <div className="min-w-0">
@@ -714,6 +702,8 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
   const { themeId, themePreference, setThemeId, setSystemTheme, contrast, setContrast } = useTheme()
   const reactorOn = useAmbientFlag('reactor')
   const [activeTab, setActiveTab] = useState<SettingsTab>('appearance')
+  // Chrome de modal compartido: Escape/Tab apilados (U5).
+  const settingsPanelRef = useModalChrome<HTMLDivElement>(open, onClose)
   const [form, setForm] = useState<SettingsState>(DEFAULTS)
   const [probeState, setProbeState] = useState<ProbeState>('idle')
   const [probeMessage, setProbeMessage] = useState('')
@@ -740,25 +730,7 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
   const [pinMsg, setPinMsg] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null)
   const [memoryResetMessage, setMemoryResetMessage] = useState('')
   const [voiceEnvStatuses, setVoiceEnvStatuses] = useState<VoiceEngineEnvStatus[]>([])
-  const [voiceInstallInFlight, setVoiceInstallInFlight] = useState<Record<string, boolean>>({})
-  const [voiceInstallLines, setVoiceInstallLines] = useState<Record<string, string>>({})
 
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-
-    const onWindowKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose()
-      }
-    }
-
-    window.addEventListener('keydown', onWindowKeyDown)
-    return () => {
-      window.removeEventListener('keydown', onWindowKeyDown)
-    }
-  }, [open, onClose])
 
   const updateField = <K extends keyof SettingsState>(key: K, value: SettingsState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }))
@@ -818,14 +790,19 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
     if (!open || activeTab !== 'voice') {
       return
     }
-    void refreshVoiceEnvStatus()
+    void (async () => {
+      await refreshVoiceEnvStatus()
+    })()
   }, [open, activeTab])
 
   // El selector ACTIVE OPERATOR refleja la autoridad de sesión confirmada
-  // (prop operatorLabel), no una promesa de cambio pendiente.
-  useEffect(() => {
-    setForm((prev) => (prev.memoryActiveOperator === operatorLabel ? prev : { ...prev, memoryActiveOperator: operatorLabel }))
-  }, [operatorLabel])
+  // (prop operatorLabel). Ajuste de estado DURANTE el render — el patrón
+  // recomendado por react-hooks v7 en lugar de un effect.
+  const [lastOperatorLabel, setLastOperatorLabel] = useState(operatorLabel)
+  if (lastOperatorLabel !== operatorLabel) {
+    setLastOperatorLabel(operatorLabel)
+    setForm((prev) => ({ ...prev, memoryActiveOperator: operatorLabel }))
+  }
 
   // Progreso de instalación en vivo (líneas de pip) + refresco al terminar.
   useEffect(() => {
@@ -836,21 +813,10 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
       if (payload.engine === 'System') {
         return
       }
-      setVoiceInstallLines((prev) => ({ ...prev, [payload.engine]: payload.line }))
+      // Las líneas de instalación las muestra VoiceEngines; aquí solo el
+      // estado en vuelo y el refresco al terminar.
       if (payload.done) {
-        setVoiceInstallInFlight((prev) => ({ ...prev, [payload.engine]: false }))
         void refreshVoiceEnvStatus()
-        // La última línea (resumen ok/fallo) se retira sola tras unos segundos.
-        window.setTimeout(() => {
-          setVoiceInstallLines((prev) => {
-            if (prev[payload.engine] !== payload.line) {
-              return prev
-            }
-            const next = { ...prev }
-            delete next[payload.engine]
-            return next
-          })
-        }, 6000)
       }
     })
     return () => {
@@ -1038,25 +1004,6 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
     setVoiceProbeMessage(result.error || 'Servicio de voz no disponible.')
   }
 
-  const runVoiceEngineInstall = async (engine: VoiceProvisioningEngine) => {
-    if (!window.ariaDesktop?.voiceEnvInstall) {
-      return
-    }
-    if (voiceInstallInFlight[engine]) {
-      return
-    }
-
-    setVoiceInstallInFlight((prev) => ({ ...prev, [engine]: true }))
-    setVoiceInstallLines((prev) => ({ ...prev, [engine]: 'Iniciando instalación…' }))
-    try {
-      await window.ariaDesktop.voiceEnvInstall(engine)
-    } catch {
-      // El main reporta el resultado por el stream de progreso.
-    } finally {
-      setVoiceInstallInFlight((prev) => ({ ...prev, [engine]: false }))
-      await refreshVoiceEnvStatus()
-    }
-  }
 
   const runSttProbe = async () => {
     setSttProbeState('loading')
@@ -1114,7 +1061,7 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        className="animate-scrim fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-8 bg-obsidian/60 backdrop-blur-sm"
+        className="animate-scrim fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 md:p-8 bg-obsidian/60 backdrop-blur-sm"
         onClick={onClose}
       >
         <motion.div
@@ -1125,19 +1072,21 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 12, scale: 0.97 }}
           transition={{ duration: 0.2, ease: HUD_EASE }}
-          className="animate-settle relative flex h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-hairline-strong bg-surface/90 shadow-e4 backdrop-blur-2xl outline-none sm:flex-row"
+          ref={settingsPanelRef}
+          className="animate-settle relative flex h-dvh max-h-none w-full max-w-4xl flex-col overflow-hidden rounded-none border border-hairline-strong bg-surface/90 shadow-e4 backdrop-blur-2xl outline-none md:h-[min(88dvh,760px)] md:flex-row md:rounded-2xl"
           onClick={(event) => event.stopPropagation()}
         >
           <InstrumentFrame />
+          <div style={{ display: 'contents' }} inert={operatorLabel !== 'owner' || undefined}>
           {operatorLabel !== 'owner' ? (
             <LockOverlay operatorLabel={operatorLabel} onSwitchOwner={() => onOperatorChange?.('owner')} />
           ) : null}
           {/* left rail — horizontal scroll on mobile, column on sm+ (mock nav) */}
-          <nav role="tablist" aria-label="Secciones de configuración" className="flex w-full shrink-0 flex-col border-b border-hairline sm:w-52 sm:border-r sm:border-b-0">
+          <nav role="tablist" aria-label="Secciones de configuración" className="flex w-full shrink-0 flex-row items-center border-b border-hairline md:w-52 md:flex-col md:items-stretch md:border-r md:border-b-0">
             <div className="hidden border-b border-hairline px-4 py-3.5 sm:block">
               <KivaWordmark size={22} color="var(--color-sky-core)" tagline="Cognitive Twin" />
             </div>
-            <div className="flex flex-1 flex-row gap-1 overflow-x-auto p-2 sm:flex-col sm:gap-0.5 sm:overflow-y-auto">
+            <div className="flex flex-1 flex-row gap-1 overflow-x-auto p-2 md:flex-col md:gap-0.5 md:overflow-y-auto">
               {TABS.map((tab) => {
                 const active = tab.id === activeTab
                 return (
@@ -1197,7 +1146,7 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
               </button>
             </div>
 
-            <div key={activeTab} role="tabpanel" className="animate-rise min-h-0 flex-1 overflow-y-auto px-6 py-1 [&>*:last-child]:border-b-0">
+            <div key={activeTab} role="tabpanel" inert={operatorLabel !== 'owner' || undefined} className="animate-rise min-h-0 flex-1 overflow-y-auto px-6 py-1 [&>*:last-child]:border-b-0">
             {activeTab === 'appearance' ? (
               <>
                 <Field label="THEME" hint="Core Obsidian / Daylight / follow OS">
@@ -1314,7 +1263,7 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
                                 className="rounded-sm px-1.5 py-0.5 font-mono text-[8px] tracking-[0.1em]"
                                 style={{
                                   color: granted ? meta.color : 'var(--color-ink-600)',
-                                  backgroundColor: granted ? `${meta.color}1a` : 'transparent',
+                                  backgroundColor: granted ? `color-mix(in srgb, ${meta.color} 10%, transparent)` : 'transparent',
                                   border: granted ? 'none' : '1px dashed var(--color-hairline)',
                                   textDecoration: granted ? 'none' : 'line-through',
                                   opacity: granted ? 1 : 0.5,
@@ -1367,7 +1316,24 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
                   <TextField wide value={form.apiSessionBundlePath} onChange={(value) => updateField('apiSessionBundlePath', value)} />
                 </Field>
 
-                <SessionOperations kind="import" />
+                <SessionOperations
+                  kind="import"
+                  bundlePath={form.apiSessionBundlePath}
+                  strict={form.apiStrictImportCheck}
+                  onBeforeImport={async () => {
+                    // S3: persistir sessionBundlePath ANTES de cargar para que
+                    // aria:load-session-bundle autorice el directorio.
+                    await window.ariaDesktop?.saveRuntimeConfig?.({
+                      api: {
+                        sessionBundlePath: form.apiSessionBundlePath.trim(),
+                        sessionImportStrictCheck: form.apiStrictImportCheck,
+                      },
+                    })
+                  }}
+                  onImported={(ok) => {
+                    if (ok) resetCachedBackendSession()
+                  }}
+                />
                 <Field label="IMPORT STRICT CHECK" help="Valida la integridad del paquete al importarlo y rechaza sesiones corruptas o con esquema incompatible en vez de cargarlas a medias.">
                   <Toggle on={form.apiStrictImportCheck} onChange={(v) => updateField('apiStrictImportCheck', v)} />
                 </Field>
@@ -1403,7 +1369,7 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
                   />
                 </Field>
 
-                <SessionOperations kind="health" />
+                <SessionOperations kind="health" warnBeforeSeconds={Number(form.sessionWarnBeforeSeconds) || 900} />
                 <Field label="CHECK INTERVAL" help="Cada cuántos segundos KIVA sondea el estado de la sesión. Intervalos más cortos detectan problemas antes a cambio de un poco más de tráfico.">
                   <Num
                     value={Number(form.sessionCheckIntervalSeconds)}
@@ -1657,9 +1623,25 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
                   <Toggle on={form.voiceEnabled} onChange={(v) => updateField('voiceEnabled', v)} />
                 </Field>
 
-                <Field label="ENGINE" help="Motor de síntesis a usar. F5 y Chatterbox clonan tu voz vía servicio local (8020); Kokoro corre en CPU (8021); System usa las voces de Windows. Determina qué opciones de abajo tienen efecto.">
-                  <SelectField value={form.voiceEngine} onChange={(value) => updateField('voiceEngine', value)} options={['F5', 'Chatterbox', 'Kokoro', 'System']} />
+                <Field label="ENGINE" help="Motor de síntesis a usar. Determina qué opciones de abajo tienen efecto.">
+                  <Segmented
+                    value={form.voiceEngine}
+                    onChange={(value) => updateField('voiceEngine', value)}
+                    options={[
+                      { k: 'F5', label: 'F5' },
+                      { k: 'Chatterbox', label: 'CHATTERBOX' },
+                      { k: 'Kokoro', label: 'KOKORO' },
+                      { k: 'System', label: 'SYSTEM' },
+                    ]}
+                  />
                 </Field>
+                <p className="border-b border-hairline pb-3 font-mono text-[10px] leading-relaxed text-ink-600">
+                  {form.voiceEngine === 'F5' || form.voiceEngine === 'Chatterbox'
+                    ? 'Clonan tu voz vía servicio local en el puerto 8020 — requieren su entorno Python instalado.'
+                    : form.voiceEngine === 'Kokoro'
+                      ? 'Corre en CPU contra el servicio local 8021 — sin clonación, latencia baja.'
+                      : 'Usa las voces del sistema (Windows TTS) — cero dependencias locales.'}
+                </p>
 
                 {selectedVoiceEnv && selectedVoiceEnv.engine !== 'System' && selectedVoiceEnv.status !== 'ready' ? (
                   <div className="border-b border-hairline py-2">
@@ -1669,74 +1651,6 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
                   </div>
                 ) : null}
 
-                <div className="border-b border-hairline py-3.5">
-                  <div className="mb-2 flex items-center justify-between gap-4">
-                    <span className="font-mono text-[11.5px] tracking-[0.07em] text-ink-100">ENTORNO LOCAL</span>
-                    <span className="font-mono text-[9px] tracking-[0.14em] text-ink-600">PYTHON · VENV · PIP</span>
-                  </div>
-                  <div className="overflow-hidden rounded-md border border-hairline">
-                    {INSTALLABLE_VOICE_ENGINES.map((engine) => {
-                      const env = voiceEnvFor(engine)
-                      const chip = env ? VOICE_ENV_CHIP[env.status] : null
-                      const installing = Boolean(voiceInstallInFlight[engine]) || env?.status === 'installing'
-                      const installDisabled =
-                        installing || env?.status === 'python-missing' || !window.ariaDesktop?.voiceEnvInstall
-                      const installLine = voiceInstallLines[engine]
-                      return (
-                        <div key={engine} className="flex items-center justify-between gap-3 border-b border-hairline px-3 py-2 last:border-b-0">
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono text-[10px] tracking-[0.14em] text-ink-100">{engine.toUpperCase()}</span>
-                              {chip ? (
-                                <span
-                                  className="inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 font-mono text-[9px] tracking-[0.12em]"
-                                  style={{
-                                    borderColor: `color-mix(in srgb, ${chip.color} 45%, transparent)`,
-                                    backgroundColor: `color-mix(in srgb, ${chip.color} 8%, transparent)`,
-                                    color: chip.color,
-                                  }}
-                                >
-                                  <span
-                                    className="size-1 rounded-full"
-                                    style={{
-                                      backgroundColor: chip.color,
-                                      animation: chip.pulse ? 'core-pulse 0.9s ease-in-out infinite' : 'none',
-                                    }}
-                                  />
-                                  {chip.label}
-                                </span>
-                              ) : (
-                                <span className="font-mono text-[9px] tracking-[0.12em] text-ink-600">VERIFICANDO…</span>
-                              )}
-                              {env?.modelCached ? (
-                                <span className="font-mono text-[9px] tracking-wide text-ink-600">· modelo en caché</span>
-                              ) : null}
-                            </div>
-                            {installLine ? (
-                              <p className="mt-1 truncate font-mono text-[9.5px] leading-relaxed text-ink-600">{installLine}</p>
-                            ) : null}
-                          </div>
-                          <button
-                            type="button"
-                            disabled={installDisabled}
-                            onClick={() => void runVoiceEngineInstall(engine)}
-                            className="inline-flex shrink-0 items-center gap-2 rounded-md border px-3 py-1.5 font-mono text-[10px] tracking-[0.12em] transition-all duration-200 hover:bg-sky-core/10 active:scale-[0.98] disabled:cursor-wait disabled:opacity-40"
-                            style={{ borderColor: 'rgba(56,189,248,0.4)', color: 'var(--color-sky-core)' }}
-                          >
-                            <span
-                              className="size-1.5 rounded-full bg-sky-core"
-                              style={{
-                                boxShadow: installing ? '0 0 6px var(--color-sky-core)' : 'none',
-                                animation: installing ? 'core-pulse 0.9s ease-in-out infinite' : 'none',
-                              }}
-                            />
-                            INSTALAR
-                          </button>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </div>
 
                 {form.voiceEngine === 'Kokoro' ? (
                   <Field label="KOKORO VOZ" help="Voces del modelo Kokoro-82M en español latino. Corre solo en CPU: libera la GPU para el chat y deja la síntesis ligera.">
@@ -2024,7 +1938,7 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
                             key={t}
                             className="rounded border px-1.5 py-0.5 font-mono text-[9.5px] tracking-[0.12em]"
                             style={{
-                              borderColor: on ? `${meta.color}55` : 'var(--color-hairline)',
+                              borderColor: on ? `color-mix(in srgb, ${meta.color} 33%, transparent)` : 'var(--color-hairline)',
                               color: on ? meta.color : 'var(--color-ink-600)',
                               opacity: on ? 1 : 0.5,
                             }}
@@ -2170,7 +2084,8 @@ export default function SettingsPanel({ open, onClose, onOpenMemory, onRuntimeSa
               </button>
             </footer>
           </div>
-        </motion.div>
+                  </div>
+          </motion.div>
       </motion.div>
 
     </AnimatePresence>
@@ -2242,7 +2157,7 @@ const formToRuntimePayload = (form: SettingsState): RuntimeConfigUpdatePayload =
       prompt: form.sttPrompt,
       timeoutSeconds: toInteger(form.sttTimeoutSeconds, DEFAULT_TRANSCRIPTION_RUNTIME_OPTIONS.timeoutSeconds, 5, 240),
     },
-    diagnostics: { outputDirectory: form.diagnosticsOutputDirectory.trim() || undefined },
+    diagnostics: { outputDirectory: form.diagnosticsOutputDirectory.trim() },
     overlay: {
       opacity: toNumber(form.overlayOpacity, DEFAULT_OVERLAY_RUNTIME_OPTIONS.opacity, 0.3, 1),
       messageFontSize: toInteger(form.overlayTextSize, DEFAULT_OVERLAY_RUNTIME_OPTIONS.messageFontSize, 10, 24),
@@ -2353,14 +2268,23 @@ function ToolAuditPanel() {
   const [rows, setRows] = useState<Array<{ tool: string; argsJson: string; result: string; ok: boolean; timestamp: string }> | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
-  useEffect(() => {
-    if (!open || rows || error) return
+  const load = () => {
     void (async () => {
       const result = await window.ariaDesktop?.toolAuditRecent?.()
-      if (result?.ok === true) setRows(result.data ?? [])
-      else setError(result?.error || 'No se pudo leer la auditoría.')
+      // S7: ok===true SIEMPRE establece filas (aunque sean []); el fallo sólo
+      // pisa el error — sin cache bloqueante de aperturas previas.
+      if (result?.ok === true) {
+        setRows(result.data ?? [])
+        setError(null)
+      } else {
+        setError(result?.error || 'No se pudo leer la auditoría.')
+      }
     })()
-  }, [open, rows, error])
+  }
+  useEffect(() => {
+    if (open) load()
+     
+  }, [open])
   if (open) {
     return (
       <div className="rounded-md border border-hairline p-3">
@@ -2386,9 +2310,14 @@ function ToolAuditPanel() {
             ))}
           </div>
         ) : null}
-        <button type="button" onClick={() => setOpen(false)} className="mt-2 rounded-md border border-hairline px-3 py-1 font-mono text-[10px] text-ink-400">
-          CERRAR
-        </button>
+        <div className="mt-2 flex gap-2">
+          <button type="button" onClick={load} className="rounded-md border px-3 py-1 font-mono text-[10px]" style={{ borderColor: 'var(--color-sky-core)', color: 'var(--color-sky-core)' }}>
+            REFRESCAR
+          </button>
+          <button type="button" onClick={() => setOpen(false)} className="rounded-md border border-hairline px-3 py-1 font-mono text-[10px] text-ink-400">
+            CERRAR
+          </button>
+        </div>
       </div>
     )
   }

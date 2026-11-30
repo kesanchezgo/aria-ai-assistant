@@ -91,11 +91,14 @@ interface ListenControlProps {
   mic: boolean
   onSetSource: (sys: boolean, mic: boolean) => void
   variant?: 'compact' | 'full'
+  /** Compacto SIN etiqueta: la celda del grid del composer no tiene ancho
+   *  para el texto (revisión U2). Default false (con texto en sm+). */
+  iconOnly?: boolean
 }
 
 const MENU_WIDTH = 208
 
-export default function ListenControl({ listening, onToggle, sys, mic, onSetSource, variant = 'compact' }: ListenControlProps) {
+export default function ListenControl({ listening, onToggle, sys, mic, onSetSource, variant = 'compact', iconOnly = false }: ListenControlProps) {
   const [open, setOpen] = useState(false)
   const [position, setPosition] = useState<{ left: number; bottom: number } | null>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
@@ -210,7 +213,7 @@ export default function ListenControl({ listening, onToggle, sys, mic, onSetSour
         onClick={onToggle}
         aria-label={listening ? 'Detener escucha' : cta.idle}
         title={listening ? `Detener · ${cta.live}` : cta.idle}
-        className="flex h-8 items-center gap-1.5 rounded-l-lg border py-0 pr-2 pl-2.5 font-mono text-[10px] tracking-[0.04em] transition-all duration-200 hover:brightness-110 active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-emerald-ok/40 focus-visible:outline-none"
+        className="flex h-9 items-center gap-1.5 rounded-l-lg border py-0 pr-2 pl-2.5 font-mono text-[10px] tracking-[0.04em] transition-all duration-200 hover:brightness-110 active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-emerald-ok/40 focus-visible:outline-none"
         style={{
           color: listening ? 'var(--color-obsidian)' : 'var(--color-ink-300)',
           backgroundColor: listening ? 'var(--color-emerald-ok)' : 'transparent',
@@ -218,7 +221,7 @@ export default function ListenControl({ listening, onToggle, sys, mic, onSetSour
         }}
       >
         {listening ? <Equalizer live tone="var(--color-obsidian)" /> : <span className="text-emerald-ok"><CurrentIcon /></span>}
-        <span className="hidden sm:inline">{listening ? cta.live : cta.idle}</span>
+        <span className={iconOnly ? 'hidden' : 'hidden sm:inline'}>{listening ? cta.live : cta.idle}</span>
       </button>
       <button
         type="button"
@@ -227,7 +230,7 @@ export default function ListenControl({ listening, onToggle, sys, mic, onSetSour
         aria-label="Cambiar fuente de audio"
         aria-expanded={open}
         title="Cambiar fuente"
-        className="flex h-8 items-center justify-center rounded-r-lg border border-l-0 px-1.5 text-ink-500 transition-colors hover:text-ink-100 disabled:opacity-30"
+        className="flex h-9 items-center justify-center rounded-r-lg border border-l-0 px-1.5 text-ink-500 transition-colors hover:text-ink-100 disabled:opacity-30"
         style={{ borderColor: 'var(--color-hairline)' }}
       >
         <Caret open={open} />

@@ -32,9 +32,10 @@
   --shadow-e2: 0 2px 6px -1px rgba(0, 0, 0, 0.5), 0 18px 50px -14px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --shadow-e3: 0 6px 18px -4px rgba(0, 0, 0, 0.55), 0 28px 70px -18px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.055), inset 0 26px 42px -30px rgba(255, 255, 255, 0.06);
   --shadow-e4: 0 10px 30px -6px rgba(0, 0, 0, 0.6), 0 50px 120px -24px rgba(0, 0, 0, 0.92), inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 32px 52px -34px rgba(255, 255, 255, 0.075);
-  --shadow-drop: 0 18px 40px -18px rgba(0, 0, 0, 0.85);
-  /* Posición vertical del core — media query móvil abajo. */
-  --core-y: 96px;
+  --shadow-drop: rgba(0, 0, 0, 0.9);
+  /* Posición vertical del core REAL (revisión U1): clamp que sube el núcleo
+     cuando la ventana es baja en vez de recortarlo arriba. */
+  --core-y: clamp(140px, calc((100dvh - 440px) / 2 + 60px), 42vh);
 }
 
 /* Reasignación Tailwind v4 (FUERA de @theme — solo custom properties ahí):
@@ -47,7 +48,7 @@
 
 @media (max-width: 639px) {
   :root {
-    --core-y: 72px;
+    --core-y: clamp(120px, calc((100dvh - 520px) / 2 + 40px), 42vh);
   }
 }
 
@@ -59,7 +60,7 @@
   --shadow-e2: 0 2px 6px -1px rgba(9, 12, 20, 0.06), 0 18px 44px -16px rgba(9, 12, 20, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
   --shadow-e3: 0 6px 18px -4px rgba(9, 12, 20, 0.08), 0 28px 64px -20px rgba(9, 12, 20, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 26px 42px -32px rgba(255, 255, 255, 0.6);
   --shadow-e4: 0 10px 30px -8px rgba(9, 12, 20, 0.1), 0 50px 110px -28px rgba(9, 12, 20, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 32px 52px -36px rgba(255, 255, 255, 0.7);
-  --shadow-drop: 0 14px 30px -16px rgba(9, 12, 20, 0.28);
+  --shadow-drop: rgba(9, 12, 20, 0.16);
 }
 
 :root {
@@ -192,6 +193,10 @@ textarea {
 }
 *:hover::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme='light'] *:hover::-webkit-scrollbar-thumb {
+  background: rgba(9, 12, 20, 0.16);
 }
 ::-webkit-scrollbar {
   width: 6px;

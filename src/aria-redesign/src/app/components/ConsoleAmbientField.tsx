@@ -204,7 +204,7 @@ export default function ConsoleAmbientField({ state, active, latencyMs, throughp
         <Readout label="LAT" value={telemetry.lat} color={frameColor} />
       </div>
       <div className="absolute bottom-28 left-9 hidden flex-col gap-2 md:flex">
-        <Readout label="MEM·v6" value={fault?.kind === 'memory' ? 'READ-ONLY' : '121 PASS'} color={fault?.kind === 'memory' ? FAULT_COLOR[fault.severity] : 'var(--color-violet-mind)'} />
+        <Readout label="MEM·v6" value={fault?.kind === 'memory' ? 'READ-ONLY' : 'HOCMA · DUAL-TENANT'} color={fault?.kind === 'memory' ? FAULT_COLOR[fault.severity] : 'var(--color-violet-mind)'} />
         <Readout label="COH" value={telemetry.coh} color="var(--color-emerald-ok)" />
       </div>
       <div className="absolute bottom-28 right-9 hidden flex-col items-end gap-2 md:flex">

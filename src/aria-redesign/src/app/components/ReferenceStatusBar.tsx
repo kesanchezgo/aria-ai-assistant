@@ -32,13 +32,13 @@ interface ReferenceStatusBarProps {
 
 /** Per-lens accent (mirrors the reference palette — general reads as steel). */
 export const FOCUS_ACCENTS: Record<string, string> = {
-  auto: '#38bdf8',
-  interview: '#38bdf8',
-  english: '#10b981',
-  meeting: '#f59e0b',
-  code: '#38bdf8',
-  debug: '#f87171',
-  writing: '#10b981',
+  auto: 'var(--color-sky-core)',
+  interview: 'var(--color-sky-core)',
+  english: 'var(--color-emerald-ok)',
+  meeting: 'var(--color-amber-tac)',
+  code: 'var(--color-sky-core)',
+  debug: 'var(--color-rose-warn)',
+  writing: 'var(--color-emerald-ok)',
   general: '#adadb6',
 }
 
@@ -52,15 +52,15 @@ export const OPERATOR_META: Record<string, {
   tiers: Array<'PUBLIC_LEGACY' | 'FAMILY_ONLY' | 'CONFIDENTIAL_VAULT'>
   canConfig: boolean
 }> = {
-  owner: { accent: '#38bdf8', trust: 1.0, relation: 'creator', tiers: ['PUBLIC_LEGACY', 'FAMILY_ONLY', 'CONFIDENTIAL_VAULT'], canConfig: true },
-  mateo: { accent: '#10b981', trust: 0.82, relation: 'family', tiers: ['PUBLIC_LEGACY', 'FAMILY_ONLY'], canConfig: false },
-  stranger: { accent: '#f59e0b', trust: 0.3, relation: 'stranger', tiers: ['PUBLIC_LEGACY'], canConfig: false },
+  owner: { accent: 'var(--color-sky-core)', trust: 1.0, relation: 'creator', tiers: ['PUBLIC_LEGACY', 'FAMILY_ONLY', 'CONFIDENTIAL_VAULT'], canConfig: true },
+  mateo: { accent: 'var(--color-emerald-ok)', trust: 0.82, relation: 'family', tiers: ['PUBLIC_LEGACY', 'FAMILY_ONLY'], canConfig: false },
+  stranger: { accent: 'var(--color-amber-tac)', trust: 0.3, relation: 'stranger', tiers: ['PUBLIC_LEGACY'], canConfig: false },
 }
 
 const TIER_META = {
   PUBLIC_LEGACY: { label: 'PÚBLICO', color: '#adadb6' },
-  FAMILY_ONLY: { label: 'FAMILIA', color: '#10b981' },
-  CONFIDENTIAL_VAULT: { label: 'BÓVEDA', color: '#38bdf8' },
+  FAMILY_ONLY: { label: 'FAMILIA', color: 'var(--color-emerald-ok)' },
+  CONFIDENTIAL_VAULT: { label: 'BÓVEDA', color: 'var(--color-sky-core)' },
 } as const
 
 const operators = [
@@ -386,7 +386,7 @@ export default function ReferenceStatusBar({
           {focusOpen ? (
             <div
               role="menu"
-              className="absolute right-0 top-[calc(100%+6px)] z-50 w-64 overflow-hidden rounded-lg border border-hairline bg-surface/95 p-1 shadow-e2 backdrop-blur-2xl"
+              className="absolute right-0 top-[calc(100%+6px)] z-50 w-64 max-w-[calc(100vw-1rem)] overflow-hidden rounded-lg border border-hairline bg-surface/95 p-1 shadow-e2 backdrop-blur-2xl"
               style={{ animation: 'rise-in 0.18s cubic-bezier(0.22,1,0.36,1) both' }}
             >
               <div className="px-2.5 pt-1.5 pb-1 font-mono text-[8.5px] leading-relaxed tracking-[0.08em] text-ink-600">
@@ -469,7 +469,7 @@ export default function ReferenceStatusBar({
           {operatorOpen ? (
             <div
               role="menu"
-              className="absolute right-0 top-[calc(100%+6px)] z-50 w-[290px] overflow-hidden rounded-lg border border-hairline bg-surface/95 p-1 shadow-e2 backdrop-blur-2xl"
+              className="absolute right-0 top-[calc(100%+6px)] z-50 w-[290px] max-w-[calc(100vw-1rem)] overflow-hidden rounded-lg border border-hairline bg-surface/95 p-1 shadow-e2 backdrop-blur-2xl"
               style={{ animation: 'rise-in 0.18s cubic-bezier(0.22,1,0.36,1) both' }}
             >
               <div className="flex items-start gap-1.5 px-2.5 pt-1.5 pb-1">
@@ -514,7 +514,7 @@ export default function ReferenceStatusBar({
                             className="rounded-sm border px-1 py-px text-[7.5px] tracking-[0.08em]"
                             style={
                               granted
-                                ? { color: tierMeta.color, borderColor: `${tierMeta.color}55` }
+                                ? { color: tierMeta.color, borderColor: `color-mix(in srgb, ${tierMeta.color} 33%, transparent)` }
                                 : { color: 'var(--color-ink-600)', borderColor: 'var(--color-hairline)', textDecoration: 'line-through' }
                             }
                           >

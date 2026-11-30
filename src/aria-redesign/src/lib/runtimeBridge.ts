@@ -338,6 +338,7 @@ interface AriaDesktopBridge {
     text?: string
     engine?: string
     style?: string
+    allowWhenDisabled?: boolean
   }) => Promise<VoiceSynthesizeResult>
   voiceEnvStatus?: () => Promise<VoiceEngineEnvStatus[]>
   voiceEnvInstall?: (
@@ -541,6 +542,7 @@ export const synthesizeVoiceReply = async (payload: {
   text: string
   engine?: string
   style?: string
+  allowWhenDisabled?: boolean
 }): Promise<VoiceSynthesizeResult> => {
   if (currentVoiceEngine === 'System') {
     systemSpeak(payload.text, 1.0)

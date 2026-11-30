@@ -108,8 +108,8 @@ function FloatingCore({
       <div
         className="pointer-events-none fixed z-30 size-[380px] rounded-full [@media(max-height:480px)]:hidden"
         style={{
-          left: 'calc(50% - 190px)',
-          top: 'calc(42% - 190px)',
+          left: 'calc(50vw - 190px)',
+          top: 'calc(var(--core-y, 42vh) - 190px)',
           background: `radial-gradient(circle, ${halo}, transparent 66%)`,
           transformOrigin: 'center',
           transition: 'opacity 600ms ease',
@@ -121,13 +121,13 @@ function FloatingCore({
       {/* Migración del core SOLO por transform (FASE 4): animar left/top
           repinta el layout en cada frame — translate+scale repinta nada. */}
       <div
-        className="pointer-events-none fixed left-0 top-0 z-40 max-sm:hidden"
+        className={`pointer-events-none fixed top-0 left-0 z-40 ${active ? 'max-sm:hidden' : '[@media(max-height:480px)]:hidden'}`}
         style={{
           transformOrigin: 'top left',
           transition: 'transform 720ms cubic-bezier(0.22,1,0.36,1)',
           transform: active
             ? 'translate(48px, 2px) scale(0.175)'
-            : `translate(calc(50vw - 80px), calc(42vh - 80px)) scale(1)`,
+            : 'translate(calc(50vw - 80px), calc(var(--core-y, 42vh) - 80px)) scale(1)',
         }}
       >
         <CognitiveCore size={160} state={state} amplitude={amplitude} />
@@ -138,7 +138,7 @@ function FloatingCore({
       <div
         className="pointer-events-none fixed inset-x-0 z-40 text-center [@media(max-height:720px)]:hidden"
         style={{
-          top: 'calc(42% + 96px)',
+          top: 'calc(var(--core-y, 42vh) + 96px)',
           opacity: active ? 0 : 1,
           transform: active ? 'translateY(8px)' : 'translateY(0)',
           transition: 'opacity 420ms ease, transform 420ms ease',
@@ -148,7 +148,7 @@ function FloatingCore({
           KIVA <span className="text-ink-600">//</span> COGNITIVE TWIN v6
         </div>
         <div className="mt-2 font-mono text-[10px] tracking-[0.2em] text-ink-600">
-          CORE OPERATIONAL · MEMORY 121 PASS · ISOLATION dual-tenant
+          CORE OPERATIONAL · HOCMA v6 · ISOLATION dual-tenant
         </div>
         <div className="mt-3 flex items-center justify-center gap-2 font-mono text-[10px] tracking-[0.28em] uppercase">
           <span

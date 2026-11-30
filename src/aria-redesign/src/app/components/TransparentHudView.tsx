@@ -34,6 +34,10 @@ interface TransparentHudViewProps {
   textInput: string
   onTextInput: (value: string) => void
   onSendText: () => void
+  /** Captura adjunta con consentimiento: franja revisable sobre el dock. */
+  capturePreview?: string | null
+  onAttachCapture?: () => void
+  onRemoveCapture?: () => void
   /** Stop real: cancela stream/TTS/síntesis del turno en vuelo (FASE 3.9). */
   onStopText?: () => void
   speaking: boolean
@@ -44,9 +48,6 @@ interface TransparentHudViewProps {
   onToggleGhost: () => void
   onDraggingChange: (dragging: boolean) => void
   runtimeTitle: string
-  overlayScalePct: number
-  onZoomOut: () => void
-  onZoomIn: () => void
   onZoomReset: () => void
   onBackToPanel: () => void
   /** active system fault — drives FAULT/DEGRADED telemetry (default null) */
@@ -98,6 +99,9 @@ export default function TransparentHudView({
   textInput,
   onTextInput,
   onSendText,
+  capturePreview,
+  onAttachCapture,
+  onRemoveCapture,
   onStopText,
   speaking,
   onSpeakLast,
@@ -107,9 +111,6 @@ export default function TransparentHudView({
   onToggleGhost,
   onDraggingChange,
   runtimeTitle,
-  overlayScalePct,
-  onZoomOut,
-  onZoomIn,
 
   onBackToPanel,
   fault = null,
@@ -332,7 +333,7 @@ export default function TransparentHudView({
           cursor: dragging ? 'grabbing' : 'grab',
           borderColor: dragging ? `color-mix(in srgb, ${stateColor} 40%, transparent)` : 'var(--color-hairline)',
           boxShadow: dragging
-            ? `0 60px 160px -20px rgba(0,0,0,0.92), 0 0 0 1px ${stateColor}44`
+            ? `0 60px 160px -20px var(--shadow-drop), 0 0 0 1px color-mix(in srgb, ${stateColor} 27%, transparent)`
             : undefined,
           transform: dragging ? 'scale(1.015)' : undefined,
           transitionProperty: dragging
@@ -363,7 +364,7 @@ export default function TransparentHudView({
             className="absolute top-2.5 left-1/2 z-10 -translate-x-1/2 rounded-full border border-hairline bg-obsidian/70 px-2 py-0.5 font-mono text-[8px] tracking-[0.24em] text-ink-400 backdrop-blur"
             title="Modo fantasma · click-through activo (el escritorio recibe el mouse)"
           >
-            GHOST · CLICK-THROUGH
+            GHOST · ESC PARA VOLVER
           </div>
         ) : null}
         <div className="pointer-events-none absolute inset-x-6 top-0 h-px" style={{ background: `linear-gradient(90deg, transparent, ${stateColor}, transparent)`, opacity: 0.6 }} />
@@ -575,65 +576,112 @@ export default function TransparentHudView({
           ))}
         </div>
 
+        {/* Franja de captura adjunta (FASE 3.9 en el HUD): revisable,
+            la imagen viaja SOLO en el próximo turno del HUD */}
+        {capturePreview ? (
+          <div className="flex items-center gap-3 border-b border-hairline px-3 py-2" style={{ cursor: 'auto' }} data-no-drag="true">
+            <img
+              src={`data:image/png;base64,${capturePreview}`}
+              alt="Captura de pantalla adjunta para el próximo turno"
+              className="h-12 w-20 rounded object-cover"
+            />
+            <div className="min-w-0">
+              <p className="font-mono text-[9.5px] tracking-[0.16em] text-sky-core">CAPTURA ADJUNTA</p>
+              <p className="truncate font-mono text-[10px] text-ink-600">Solo el próximo turno</p>
+            </div>
+            <button
+              type="button"
+              onClick={onRemoveCapture}
+              title="Retirar captura"
+              aria-label="Retirar captura adjunta"
+              className="ml-auto flex size-9 shrink-0 items-center justify-center rounded-lg text-ink-600 transition-colors hover:text-rose-warn"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+        ) : null}
+
         {/* voice-first input — push-to-talk primary, keyboard on demand */}
         <div className="border-t border-hairline p-3" style={{ cursor: 'auto' }} data-no-drag="true">
           {keyboardOpen ? (
             <form
               onSubmit={(event) => {
                 event.preventDefault()
-                // stop REAL cuando hay turno en vuelo (FASE 3.9): el botón
-                // ámbar ya no es decorativo
-                if (thinking && onStopText) onStopText()
-                else onSendText()
+                // Enter jamás detiene: solo envía con texto y sin turno en vuelo
+                const busy = thinking || speaking
+                if (!busy && textInput.trim()) onSendText()
               }}
-              className="flex flex-col gap-1.5 rounded-2xl border border-hairline bg-surface-deep/60 px-3 py-2 transition-colors duration-200 focus-within:border-sky-core/40 focus-within:shadow-[0_0_0_1px_rgba(56,189,248,0.18)]"
+              className="rounded-2xl border border-hairline bg-surface-deep/60 px-3 py-2 transition-colors duration-200 focus-within:border-sky-core/40 focus-within:shadow-[0_0_0_1px_rgba(56,189,248,0.18)]"
             >
-              <textarea
-                autoFocus
-                rows={1}
-                value={textInput}
-                onChange={(event) => onTextInput(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Escape') setKeyboardOpen(false)
-                  // Guardia IME + Shift+Enter = salto de línea (⇧ENTER · SALTO)
-                  if (!event.nativeEvent.isComposing && event.key === 'Enter' && !event.shiftKey) {
-                    event.preventDefault()
-                    if (thinking && onStopText) onStopText()
-                    else onSendText()
-                  }
-                }}
-                placeholder={`Consulta · ${lens.label}…`}
-                ref={(el) => {
-                  if (!el) return
-                  const max = window.innerWidth >= 640 ? 128 : 96
-                  el.style.height = '0px'
-                  el.style.height = `${Math.min(max, Math.max(36, el.scrollHeight))}px`
-                }}
-                wrap="soft"
-                className="min-h-[36px] w-full resize-none bg-transparent py-1 text-[13px] leading-relaxed text-ink-100 placeholder:text-ink-600 focus:outline-none"
-                aria-label="Mensaje para KIVA"
-              />
-              <div className="flex items-center gap-2 border-t border-hairline pt-1.5">
-                <span className="font-mono text-[8px] tracking-[0.14em] text-ink-600">⇧ENTER · SALTO</span>
-                <div className="ml-auto flex shrink-0 items-center gap-1">
-                  <span className="mr-1 font-mono text-[8px] tracking-[0.12em] text-ink-600">ZOOM {overlayScalePct}%</span>
-                  <button type="button" onClick={onZoomOut} aria-label="Reducir zoom" className="flex h-5 w-5 items-center justify-center rounded-md font-mono text-[9px] text-ink-600 transition-all hover:bg-white/[0.06] hover:text-ink-100 active:scale-90">−</button>
-                  <button type="button" onClick={onZoomIn} aria-label="Aumentar zoom" className="flex h-5 w-5 items-center justify-center rounded-md font-mono text-[9px] text-ink-600 transition-all hover:bg-white/[0.06] hover:text-ink-100 active:scale-90">+</button>
+              {textInput.length === 0 ? (
+                <div className="grid grid-cols-[minmax(0,1fr)_2.25rem_2.25rem] items-center gap-2">
+                  <textarea
+                    autoFocus
+                    rows={1}
+                    value={textInput}
+                    onChange={(event) => onTextInput(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') setKeyboardOpen(false)
+                      if (!event.nativeEvent.isComposing && event.key === 'Enter' && !event.shiftKey) {
+                        event.preventDefault()
+                        const busy = thinking || speaking
+                        if (!busy && textInput.trim()) onSendText()
+                      }
+                    }}
+                    placeholder={`Consulta · ${lens.label}…`}
+                    ref={(el) => {
+                      if (!el) return
+                      el.style.height = '0px'
+                      el.style.height = `${Math.min(96, Math.max(36, el.scrollHeight))}px`
+                    }}
+                    wrap="off"
+                    className="min-h-[36px] w-full resize-none overflow-hidden bg-transparent py-1.5 text-[13px] leading-relaxed text-ink-100 placeholder:text-ink-600 focus:outline-none"
+                    aria-label="Mensaje para KIVA"
+                  />
+                  <button type="button" onClick={() => setKeyboardOpen(false)} title="Volver a voz" aria-label="Volver a voz" className="flex size-9 shrink-0 items-center justify-center rounded-lg text-ink-600 transition-all hover:bg-white/[0.06] hover:text-ink-100 active:scale-90">
+                    <svg width="14" height="14" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M12 18v3M8 21h8M5 6h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z" /><path d="M8 9h.01M12 9h.01M16 9h.01M8 12h8" /></svg>
+                  </button>
+                  <HudSendStopButton busy={thinking || speaking} hasText={textInput.trim().length > 0} onStopText={onStopText} />
                 </div>
-              </div>
-              <button type="button" onClick={() => setKeyboardOpen(false)} title="Volver a voz" aria-label="Volver a voz" className="flex size-7 shrink-0 items-center justify-center rounded-lg text-ink-600 transition-all hover:bg-white/[0.06] hover:text-ink-100 active:scale-90">
-                <svg width="14" height="14" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M12 18v3M8 21h8M5 6h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z" /><path d="M8 9h.01M12 9h.01M16 9h.01M8 12h8" /></svg>
-              </button>
-              <button
-                type="submit"
-                aria-label="Enviar mensaje"
-                className="flex size-7 shrink-0 items-center justify-center rounded-lg text-obsidian transition-all duration-200 hover:brightness-110 active:scale-95"
-                style={{ backgroundColor: thinking ? 'var(--color-amber-tac)' : 'var(--color-sky-core)' }}
-              >
-                {thinking
-                  ? (<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>)
-                  : (<svg width="12" height="12" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS} strokeWidth={2}><path d="M5 12h14M13 6l6 6-6 6" /></svg>)}
-              </button>
+              ) : (
+                <>
+                  <textarea
+                    autoFocus
+                    rows={1}
+                    value={textInput}
+                    onChange={(event) => onTextInput(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') setKeyboardOpen(false)
+                      if (!event.nativeEvent.isComposing && event.key === 'Enter' && !event.shiftKey) {
+                        event.preventDefault()
+                        const busy = thinking || speaking
+                        if (!busy && textInput.trim()) onSendText()
+                      }
+                    }}
+                    placeholder={`Consulta · ${lens.label}…`}
+                    ref={(el) => {
+                      if (!el) return
+                      const max = window.innerWidth >= 640 ? 128 : 96
+                      el.style.height = '0px'
+                      el.style.height = `${Math.min(max, Math.max(36, el.scrollHeight))}px`
+                    }}
+                    wrap="soft"
+                    className="min-h-[36px] w-full resize-none bg-transparent py-1.5 text-[13px] leading-relaxed text-ink-100 placeholder:text-ink-600 focus:outline-none"
+                    aria-label="Mensaje para KIVA"
+                  />
+                  <div className="flex items-center gap-2 border-t border-hairline pt-1.5">
+                    <span className="font-mono text-[8px] tracking-[0.14em] text-ink-600">⇧ENTER · SALTO</span>
+                    <div className="ml-auto flex shrink-0 items-center gap-2">
+                      <button type="button" onClick={() => setKeyboardOpen(false)} title="Volver a voz" aria-label="Volver a voz" className="flex size-9 shrink-0 items-center justify-center rounded-lg text-ink-600 transition-all hover:bg-white/[0.06] hover:text-ink-100 active:scale-90">
+                        <svg width="14" height="14" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M12 18v3M8 21h8M5 6h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z" /><path d="M8 9h.01M12 9h.01M16 9h.01M8 12h8" /></svg>
+                      </button>
+                      <HudSendStopButton busy={thinking || speaking} hasText={textInput.trim().length > 0} onStopText={onStopText} />
+                    </div>
+                  </div>
+                </>
+              )}
             </form>
           ) : (
             <div className="flex items-center gap-2">
@@ -643,6 +691,11 @@ export default function TransparentHudView({
               <button type="button" onClick={() => setKeyboardOpen(true)} title="Escribir" aria-label="Escribir" className="flex size-11 shrink-0 items-center justify-center rounded-2xl border border-hairline text-ink-400 transition-all duration-200 hover:border-hairline-strong hover:bg-white/[0.05] hover:text-ink-100 active:scale-95">
                 <svg width="16" height="16" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><rect x="2" y="6" width="20" height="12" rx="2" /><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10" /></svg>
               </button>
+              {onAttachCapture ? (
+                <button type="button" onClick={onAttachCapture} title="Adjuntar captura con consentimiento" aria-label="Adjuntar captura de pantalla" className="flex size-11 shrink-0 items-center justify-center rounded-2xl border border-hairline text-ink-400 transition-all duration-200 hover:border-sky-core/40 hover:bg-white/[0.05] hover:text-sky-core active:scale-95">
+                  <svg width="16" height="16" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS}><path d="M4 7h3l2-2h6l2 2h3v12H4V7z" strokeLinejoin="round" /><circle cx="12" cy="13" r="3.2" /></svg>
+                </button>
+              ) : null}
             </div>
           )}
         </div>
@@ -726,5 +779,45 @@ export default function TransparentHudView({
         </div>
       )}
     </div>
+  )
+}
+
+
+/** Botón Send/Stop del HUD (revisión U3.1): ámbar+cuadrado con turno en
+ *  vuelo (click = onStopText), azul flecha para enviar; jamás envía vacío. */
+function HudSendStopButton({
+  busy,
+  hasText,
+  onStopText,
+}: {
+  busy: boolean
+  hasText: boolean
+  onStopText?: () => void
+}) {
+  const disabled = !hasText && !busy
+  if (busy) {
+    return (
+      <button
+        type="button"
+        aria-label="Stop"
+        title="Detener turno"
+        onClick={() => onStopText?.()}
+        className="flex size-9 shrink-0 items-center justify-center rounded-lg text-obsidian transition-all duration-200 hover:brightness-110 active:scale-95"
+        style={{ backgroundColor: 'var(--color-amber-tac)' }}
+      >
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
+      </button>
+    )
+  }
+  return (
+    <button
+      type="submit"
+      aria-label="Enviar mensaje"
+      disabled={disabled}
+      className="flex size-9 shrink-0 items-center justify-center rounded-lg text-obsidian transition-all duration-200 hover:brightness-110 active:scale-95 disabled:opacity-30"
+      style={{ backgroundColor: 'var(--color-sky-core)' }}
+    >
+      <svg width="12" height="12" viewBox="0 0 24 24" {...REFERENCE_ICON_PROPS} strokeWidth={2}><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+    </button>
   )
 }

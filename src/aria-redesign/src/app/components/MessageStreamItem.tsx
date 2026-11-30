@@ -139,7 +139,7 @@ const renderInline = (value: string, primary: string) => {
 
     if (segment.startsWith('`') && segment.endsWith('`')) {
       return (
-        <code key={`inline-code-${index}`} className="font-mono rounded px-1 py-0.5 text-[12px]" style={{ backgroundColor: `${primary}12`, color: primary }}>
+        <code key={`inline-code-${index}`} className="font-mono rounded px-1 py-0.5 text-[12px]" style={{ backgroundColor: `color-mix(in srgb, ${primary} 7%, transparent)`, color: primary }}>
           {segment.slice(1, -1)}
         </code>
       )

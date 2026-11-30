@@ -651,7 +651,7 @@ export function MemoryWorkbench({ kind, operatorLabel = 'owner' }: { kind: Workb
               onChange={(e) => setForensicQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && forensicQuery.trim()) {
-                  const r = window.ariaDesktop?.memoryForensicSearch?.({ query: forensicQuery.trim(), limit: 50 }) as Promise<WorkbenchResult | undefined>
+                  const r = window.ariaDesktop?.memoryForensicSearch?.({ query: forensicQuery.trim() || undefined, limit: 50 }) as Promise<WorkbenchResult | undefined>
                   void run(async () => {
                     const res = await r
                     if (res?.ok === true) {
@@ -672,7 +672,7 @@ export function MemoryWorkbench({ kind, operatorLabel = 'owner' }: { kind: Workb
               style={{ borderColor: 'var(--color-sky-core)', color: 'var(--color-sky-core)' }}
               onClick={() =>
                 void run(async () => {
-                  const res = (await window.ariaDesktop?.memoryForensicSearch?.({ query: forensicQuery.trim(), limit: 50 })) as WorkbenchResult | undefined
+                  const res = (await window.ariaDesktop?.memoryForensicSearch?.({ query: forensicQuery.trim() || undefined, limit: 50 })) as WorkbenchResult | undefined
                   if (res?.ok === true) {
                     setForensicRows(forensicItemsFrom(res.data))
                   } else {

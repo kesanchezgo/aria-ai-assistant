@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useModalChrome } from '../../lib/useModalChrome'
 import { motion } from 'motion/react'
 import {
   Briefcase,
@@ -398,7 +399,7 @@ function ReferenceLensView({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="block">
             <span className="mb-1.5 block font-mono text-[10px] tracking-[0.16em] text-ink-600 uppercase">Nombre de la lente</span>
             <input value={displayForm.label} onChange={(event) => update({ label: event.target.value })} onBlur={commit} className="w-full rounded-lg border border-hairline bg-surface-deep/60 px-3 py-2 text-[13px] text-ink-100 focus:border-sky-core/40 focus:outline-none" />
@@ -418,7 +419,7 @@ function ReferenceLensView({
           </label>
         </div>
 
-        <div className="mt-3 grid grid-cols-2 gap-3">
+        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="block">
             <span className="mb-1.5 block font-mono text-[10px] tracking-[0.16em] text-ink-600 uppercase">Color de acento</span>
             <div className="flex items-center gap-2 pt-1">
@@ -445,7 +446,7 @@ function ReferenceLensView({
               <span className="font-mono text-[9px] tracking-[0.16em] text-ink-600">AJUSTES AVANZADOS DE LA LENTE</span>
               <button type="button" onClick={() => setShowAdvanced(false)} className="font-mono text-[9px] text-ink-600 hover:text-ink-100">OCULTAR</button>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="block"><span className="mb-1 block font-mono text-[9px] tracking-[0.14em] text-ink-600 uppercase">Etiqueta</span><input value={displayForm.badge ?? ''} onChange={(event) => update({ badge: event.target.value })} onBlur={commit} className="w-full rounded-lg border border-hairline bg-surface-deep/60 px-3 py-2 text-[12px] text-ink-100 focus:outline-none" /></label>
               <label className="block"><span className="mb-1 block font-mono text-[9px] tracking-[0.14em] text-ink-600 uppercase">Preset vinculado</span><div className="relative" data-linked-preset-dropdown><button type="button" onClick={onToggleLinkedPreset} className="flex w-full items-center justify-between rounded-lg border border-hairline bg-surface-deep/60 px-3 py-2 text-left text-[12px] text-ink-100"><span className="truncate">{linkedPresetLabel}</span><ChevronDown size={11} /></button>{linkedPresetMenuOpen ? <div className="absolute left-0 right-0 top-[calc(100%+6px)] z-20 overflow-hidden rounded-lg border border-hairline bg-surface-deep shadow-e3">{[{ value: '', label: 'Sin personalizacion' }, ...presetIds.map((id) => ({ value: id, label: id }))].map((option) => <button key={option.label} type="button" onClick={() => onSelectLinkedPreset(option.value)} className="flex h-8 w-full items-center px-3 text-left text-[12px] text-ink-300 hover:bg-white/[0.05]">{option.label}</button>)}</div> : null}</div></label>
             </div>
@@ -601,6 +602,8 @@ export default function ModePresetManagerModal({
   const fieldText = theme.textPrimary
   const fieldTextMuted = theme.textSec
 
+  // Chrome de modal compartido: Escape/Tab apilados (U5).
+  const managerPanelRef = useModalChrome<HTMLDivElement>(open, onClose)
   const [tab, setTab] = useState<ManagerTab>(initialTab)
   const [saveState, setSaveState] = useState<'idle' | 'ok'>('idle')
   const showLegacyModesView = false
@@ -623,16 +626,7 @@ export default function ModePresetManagerModal({
       return
     }
 
-    const onWindowKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose()
-      }
-    }
-
-    window.addEventListener('keydown', onWindowKeyDown)
-    return () => {
-      window.removeEventListener('keydown', onWindowKeyDown)
-    }
+    // Escape/Tab del panel vive en useModalChrome (pila de modales, U5).
   }, [onClose, open])
 
   useEffect(() => {
@@ -808,11 +802,12 @@ export default function ModePresetManagerModal({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       className="absolute inset-0 z-50 overflow-y-auto"
-      style={{ backgroundColor: `${theme.bgDeep}b3`, backdropFilter: 'blur(12px)' }}
+      style={{ backgroundColor: `color-mix(in srgb, ${theme.bgDeep} 70%, transparent)`, backdropFilter: 'blur(12px)' }}
       onClick={onClose}
     >
       <div className="flex min-h-full w-full items-center justify-center">
         <motion.div
+          ref={managerPanelRef}
           initial={{ opacity: 0, scale: 0.97, y: 14 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.97 }}
@@ -821,7 +816,7 @@ export default function ModePresetManagerModal({
           className="relative my-auto flex w-full max-w-[900px] flex-col overflow-hidden rounded-2xl border shadow-e4 backdrop-blur-2xl"
           style={{
             maxHeight: 'min(90vh, calc(100svh - 32px))',
-            backgroundColor: `${theme.bgCard}e6`,
+            backgroundColor: `color-mix(in srgb, ${theme.bgCard} 90%, transparent)`,
             borderColor: theme.border,
           }}
         >
@@ -858,7 +853,7 @@ export default function ModePresetManagerModal({
                 >
                   <Icon size={12} style={{ color: active ? theme.primary : theme.textGhost }} />
                   {item.label}
-                  <span className="rounded px-1.5 py-0.5 text-[8px]" style={{ backgroundColor: `${theme.primary}12`, color: theme.primary }}>
+                  <span className="rounded px-1.5 py-0.5 text-[8px]" style={{ backgroundColor: `color-mix(in srgb, ${theme.primary} 7%, transparent)`, color: theme.primary }}>
                     {item.count}
                   </span>
                 </button>
@@ -905,7 +900,7 @@ export default function ModePresetManagerModal({
                       style={{ backgroundColor: activeModeId === 'general' ? 'rgba(56,189,248,0.10)' : '#ffffff05', borderColor: activeModeId === 'general' ? 'rgba(56,189,248,0.30)' : '#ffffff10' }}
                     >
                       <span className="absolute top-2 bottom-2 left-0 w-0.5 rounded-full" style={{ backgroundColor: activeModeId === 'general' ? theme.primary : 'transparent', boxShadow: activeModeId === 'general' ? `0 0 8px ${theme.primary}` : 'none' }} />
-                      <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md border" style={{ borderColor: `${theme.primary}40`, color: theme.primary }}><AdaptiveGlyph /></span>
+                      <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md border" style={{ borderColor: `color-mix(in srgb, ${theme.primary} 25%, transparent)`, color: theme.primary }}><AdaptiveGlyph /></span>
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-1.5">
                           <span className="truncate text-[10px]" style={{ color: theme.primary }}>Adaptativo · KIVA decide</span>
@@ -935,7 +930,7 @@ export default function ModePresetManagerModal({
                           }}
                         >
                           <div className="flex items-center gap-2">
-                            <span className="flex h-6 w-6 items-center justify-center rounded-md border" style={{ borderColor: `${color}40` }}>
+                            <span className="flex h-6 w-6 items-center justify-center rounded-md border" style={{ borderColor: `color-mix(in srgb, ${color} 25%, transparent)` }}>
                               <ReferenceModeGlyph id={mode.id} size={11} />
                             </span>
                             <div className="min-w-0 flex-1">
@@ -977,7 +972,7 @@ export default function ModePresetManagerModal({
                 <section className="flex min-h-0 flex-1 flex-col overflow-y-auto p-5">
                   {modePlaceholder ? (
                     <div className="flex flex-1 flex-col items-center justify-center text-center">
-                      <div className="mb-5 flex h-[62px] w-[62px] items-center justify-center rounded-[20px] border" style={{ borderColor: `${theme.primary}22`, backgroundColor: `${theme.primary}0a` }}>
+                      <div className="mb-5 flex h-[62px] w-[62px] items-center justify-center rounded-[20px] border" style={{ borderColor: `color-mix(in srgb, ${theme.primary} 13%, transparent)`, backgroundColor: `color-mix(in srgb, ${theme.primary} 4%, transparent)` }}>
                         <Layers size={20} style={{ color: theme.primary }} />
                       </div>
                       <p className="text-[16px] leading-[22px]" style={{ color: theme.primary, fontWeight: 400 }}>
@@ -990,7 +985,7 @@ export default function ModePresetManagerModal({
                         type="button"
                         onClick={startCreateMode}
                         className="mt-5 flex h-[44px] items-center gap-2 rounded-[14px] border px-5 text-[16px]"
-                        style={{ borderColor: `${theme.primary}33`, color: theme.primary, backgroundColor: `${theme.primary}0a` }}
+                        style={{ borderColor: `color-mix(in srgb, ${theme.primary} 20%, transparent)`, color: theme.primary, backgroundColor: `color-mix(in srgb, ${theme.primary} 4%, transparent)` }}
                       >
                         <Plus size={16} />
                         Nuevo modo
@@ -1021,7 +1016,7 @@ export default function ModePresetManagerModal({
                           style={{
                             background:
                               saveState === 'ok'
-                                ? `linear-gradient(135deg, ${theme.success}22, ${theme.success}16)`
+                                ? `linear-gradient(135deg, color-mix(in srgb, ${theme.success} 13%, transparent), color-mix(in srgb, ${theme.success} 9%, transparent))`
                                 : `linear-gradient(135deg, ${theme.primary}18, ${theme.primaryDeep}18)`,
                             borderColor: saveState === 'ok' ? `${theme.success}35` : `${theme.primary}35`,
                             color: saveState === 'ok' ? theme.success : theme.primary,
@@ -1038,7 +1033,7 @@ export default function ModePresetManagerModal({
                             <span className="font-mono text-[10px] tracking-[0.18em]" style={{ color: theme.textVGhost }}>
                               Informacion
                             </span>
-                            <div className="h-px flex-1" style={{ backgroundColor: `${theme.primary}12` }} />
+                            <div className="h-px flex-1" style={{ backgroundColor: `color-mix(in srgb, ${theme.primary} 7%, transparent)` }} />
                           </div>
                           <div className="space-y-3">
                             <div className="space-y-1">
@@ -1075,7 +1070,7 @@ export default function ModePresetManagerModal({
                                     onClick={() => setModeForm((prev) => ({ ...prev, lang }))}
                                     className="h-[27px] rounded-[8px] px-4 text-[10px]"
                                     style={{
-                                      backgroundColor: modeForm.lang === lang ? `${theme.primary}16` : 'transparent',
+                                      backgroundColor: modeForm.lang === lang ? `color-mix(in srgb, ${theme.primary} 9%, transparent)` : 'transparent',
                                       color: modeForm.lang === lang ? theme.primary : theme.textVGhost,
                                     }}
                                   >
@@ -1092,14 +1087,14 @@ export default function ModePresetManagerModal({
                             <span className="font-mono text-[10px] tracking-[0.18em]" style={{ color: theme.textVGhost }}>
                               Apariencia
                             </span>
-                            <div className="h-px flex-1" style={{ backgroundColor: `${theme.primary}12` }} />
+                            <div className="h-px flex-1" style={{ backgroundColor: `color-mix(in srgb, ${theme.primary} 7%, transparent)` }} />
                           </div>
                           <div className="space-y-3">
                             <div className="space-y-1">
                               <label className="font-mono text-[9px] tracking-[0.16em]" style={{ color: theme.textVGhost }}>
                                 Icono
                               </label>
-                              <div className="grid grid-cols-7 gap-2">
+                              <div className="grid grid-cols-5 sm:grid-cols-7 gap-2">
                                 {ICONS.map((item) => {
                                   const Icon = item.icon
                                   const active = modeForm.iconKey === item.key
@@ -1110,7 +1105,7 @@ export default function ModePresetManagerModal({
                                       onClick={() => setModeForm((prev) => ({ ...prev, iconKey: item.key }))}
                                       className="flex h-8 w-8 items-center justify-center rounded-md border"
                                       style={{
-                                        backgroundColor: active ? `${theme.primary}12` : '#ffffff05',
+                                        backgroundColor: active ? `color-mix(in srgb, ${theme.primary} 7%, transparent)` : '#ffffff05',
                                         borderColor: active ? `${theme.primary}30` : theme.borderDim,
                                         color: active ? theme.primary : theme.textGhost,
                                       }}
@@ -1156,7 +1151,7 @@ export default function ModePresetManagerModal({
                             <span className="font-mono text-[10px] tracking-[0.18em]" style={{ color: theme.textVGhost }}>
                               Etiqueta
                             </span>
-                            <div className="h-px flex-1" style={{ backgroundColor: `${theme.primary}12` }} />
+                            <div className="h-px flex-1" style={{ backgroundColor: `color-mix(in srgb, ${theme.primary} 7%, transparent)` }} />
                           </div>
                           <div className="overflow-hidden rounded-[10px] border" style={{ borderColor: theme.borderDim }}>
                             {[
@@ -1220,7 +1215,7 @@ export default function ModePresetManagerModal({
                             <span className="font-mono text-[10px] tracking-[0.18em]" style={{ color: theme.textVGhost }}>
                               Prompt del sistema
                             </span>
-                            <div className="h-px flex-1" style={{ backgroundColor: `${theme.primary}12` }} />
+                            <div className="h-px flex-1" style={{ backgroundColor: `color-mix(in srgb, ${theme.primary} 7%, transparent)` }} />
                           </div>
                           <textarea
                             rows={5}
@@ -1245,7 +1240,7 @@ export default function ModePresetManagerModal({
                             <span className="font-mono text-[10px] tracking-[0.18em]" style={{ color: theme.textVGhost }}>
                               Personalizacion vinculada
                             </span>
-                            <div className="h-px flex-1" style={{ backgroundColor: `${theme.primary}12` }} />
+                            <div className="h-px flex-1" style={{ backgroundColor: `color-mix(in srgb, ${theme.primary} 7%, transparent)` }} />
                           </div>
                           <div className="relative" data-linked-preset-dropdown>
                             <button
@@ -1369,7 +1364,7 @@ export default function ModePresetManagerModal({
                 <section className="flex min-h-0 flex-1 flex-col overflow-y-auto p-5">
                   {presetPlaceholder ? (
                     <div className="flex flex-1 flex-col items-center justify-center text-center">
-                      <div className="mb-5 flex h-[62px] w-[62px] items-center justify-center rounded-[20px] border" style={{ borderColor: `${theme.primary}22`, backgroundColor: `${theme.primary}0a` }}>
+                      <div className="mb-5 flex h-[62px] w-[62px] items-center justify-center rounded-[20px] border" style={{ borderColor: `color-mix(in srgb, ${theme.primary} 13%, transparent)`, backgroundColor: `color-mix(in srgb, ${theme.primary} 4%, transparent)` }}>
                         <Sparkles size={20} style={{ color: theme.primary }} />
                       </div>
                       <p className="text-[16px] leading-[22px]" style={{ color: theme.primary, fontWeight: 400 }}>
@@ -1382,7 +1377,7 @@ export default function ModePresetManagerModal({
                         type="button"
                         onClick={startCreatePreset}
                         className="mt-5 flex h-[44px] items-center gap-2 rounded-[14px] border px-5 text-[16px]"
-                        style={{ borderColor: `${theme.primary}33`, color: theme.primary, backgroundColor: `${theme.primary}0a` }}
+                        style={{ borderColor: `color-mix(in srgb, ${theme.primary} 20%, transparent)`, color: theme.primary, backgroundColor: `color-mix(in srgb, ${theme.primary} 4%, transparent)` }}
                       >
                         <Plus size={16} />
                         Nuevo preset
@@ -1420,7 +1415,7 @@ export default function ModePresetManagerModal({
                             style={{
                               background:
                                 saveState === 'ok'
-                                  ? `linear-gradient(135deg, ${theme.success}22, ${theme.success}16)`
+                                  ? `linear-gradient(135deg, color-mix(in srgb, ${theme.success} 13%, transparent), color-mix(in srgb, ${theme.success} 9%, transparent))`
                                   : `linear-gradient(135deg, ${theme.primary}18, ${theme.primaryDeep}18)`,
                               borderColor: saveState === 'ok' ? `${theme.success}35` : `${theme.primary}35`,
                               color: saveState === 'ok' ? theme.success : theme.primary,
@@ -1451,7 +1446,7 @@ export default function ModePresetManagerModal({
                             <span className="font-mono text-[10px] tracking-[0.18em]" style={{ color: theme.textVGhost }}>
                               Contexto opcional
                             </span>
-                            <div className="h-px flex-1" style={{ backgroundColor: `${theme.primary}12` }} />
+                            <div className="h-px flex-1" style={{ backgroundColor: `color-mix(in srgb, ${theme.primary} 7%, transparent)` }} />
                           </div>
                           <div className="grid grid-cols-1 gap-3">
                             <div className="space-y-1">
@@ -1484,7 +1479,7 @@ export default function ModePresetManagerModal({
                             <span className="font-mono text-[10px] tracking-[0.18em]" style={{ color: theme.textVGhost }}>
                               Contexto
                             </span>
-                            <div className="h-px flex-1" style={{ backgroundColor: `${theme.primary}12` }} />
+                            <div className="h-px flex-1" style={{ backgroundColor: `color-mix(in srgb, ${theme.primary} 7%, transparent)` }} />
                           </div>
                           <div className="space-y-3">
                             <div className="space-y-1">

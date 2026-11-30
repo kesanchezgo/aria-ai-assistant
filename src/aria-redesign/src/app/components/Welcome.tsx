@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react'
+
 import { KivaMark } from './KivaMark'
+import { useModalChrome } from '../../lib/useModalChrome'
 
 /** Bespoke gesture glyphs — no icon library. */
 const g = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const }
@@ -30,13 +31,8 @@ const GESTURES = [
  * visits. Esc or the button closes it.
  */
 export function Welcome({ onClose }: { onClose: () => void }) {
-  const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    ref.current?.focus()
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  // Escape/Tab viven en useModalChrome (pila de modales, U5) — enfoca al abrir.
+  const ref = useModalChrome<HTMLDivElement>(true, onClose)
 
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center p-4 sm:p-8">

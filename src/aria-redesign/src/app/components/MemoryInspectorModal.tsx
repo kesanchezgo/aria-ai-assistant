@@ -361,7 +361,7 @@ export const MemoryInspectorModal = ({ open, onClose, operatorLabel = 'owner' }:
               </span>
               <span
                 className="ml-auto flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[9.5px] tracking-[0.12em]"
-                style={{ borderColor: `${operatorMeta.accent}55`, color: operatorMeta.accent }}
+                style={{ borderColor: `color-mix(in srgb, ${operatorMeta.accent} 33%, transparent)`, color: operatorMeta.accent }}
                 title="El inspector lee solo lo que este interlocutor puede alcanzar"
               >
                 <span className="size-1.5 rounded-full" style={{ backgroundColor: operatorMeta.accent, boxShadow: `0 0 6px ${operatorMeta.accent}` }} />

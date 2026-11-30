@@ -44,7 +44,7 @@ export function LiveAssist({
     <div className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--composer-height,6rem)+0.5rem)] z-30 flex justify-center px-4">
       <div
         className="pointer-events-auto flex max-h-[46vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border bg-surface/80 shadow-e3 backdrop-blur-2xl"
-        style={{ borderColor: `${lensAccent}40`, animation: 'rise-in 280ms cubic-bezier(0.22,1,0.36,1) both' }}
+        style={{ borderColor: `color-mix(in srgb, ${lensAccent} 25%, transparent)`, animation: 'rise-in 280ms cubic-bezier(0.22,1,0.36,1) both' }}
       >
         {/* accent sheen keyed to the active lens */}
         <div className="h-px w-full shrink-0" style={{ background: `linear-gradient(90deg, transparent, ${lensAccent}, transparent)`, opacity: 0.7 }} />
@@ -105,7 +105,7 @@ export function LiveAssist({
                       <button
                         onClick={() => onUse(note.text)}
                         className="mt-2 rounded-lg border px-2.5 py-1 font-mono text-[9px] tracking-[0.16em] transition-all duration-200 hover:brightness-110 active:scale-95"
-                        style={{ color: kind.color, borderColor: `${kind.color}55` }}
+                        style={{ color: kind.color, borderColor: `color-mix(in srgb, ${kind.color} 33%, transparent)` }}
                       >
                         USAR ESTO
                       </button>

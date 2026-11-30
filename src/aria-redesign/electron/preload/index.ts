@@ -135,7 +135,7 @@ contextBridge.exposeInMainWorld('ariaDesktop', {
     ipcRenderer.invoke('aria:transcribe-audio-bridge', waveBytes, sessionId),
   voiceProbe: () => ipcRenderer.invoke('aria:voice-probe'),
   voiceStop: () => ipcRenderer.invoke('aria:voice-stop'),
-  voiceSynthesize: (payload: { text?: string; engine?: string; style?: string }) =>
+  voiceSynthesize: (payload: { text?: string; engine?: string; style?: string; allowWhenDisabled?: boolean }) =>
     ipcRenderer.invoke('aria:voice-synthesize', payload),
   voiceEnvStatus: () => ipcRenderer.invoke('aria:voice-env-status') as Promise<VoiceEngineEnvStatus[]>,
   voiceEnvInstall: (engine: string) =>

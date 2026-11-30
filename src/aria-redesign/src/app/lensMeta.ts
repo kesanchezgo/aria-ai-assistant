@@ -20,37 +20,37 @@ export interface LensMeta {
 export const LENS_META: Record<Exclude<FocusId, 'auto'>, LensMeta> = {
   interview: {
     id: 'interview', name: 'Interview Assistant', label: 'Entrevista',
-    subtitle: 'Respuestas técnicas en tiempo real', lang: 'ES', accent: '#38bdf8',
+    subtitle: 'Respuestas técnicas en tiempo real', lang: 'ES', accent: 'var(--color-sky-core)',
     listen: 'assist',
     brief: '1–3 frases naturales y accionables; sugiere un follow-up si no hay pregunta explícita.',
   },
   english: {
     id: 'english', name: 'English Practice', label: 'Inglés',
-    subtitle: 'Fluidez y coaching gramatical', lang: 'EN', accent: '#10b981',
+    subtitle: 'Fluidez y coaching gramatical', lang: 'EN', accent: 'var(--color-emerald-ok)',
     listen: 'coach',
     brief: 'Responde en inglés B1 simple, 1–3 frases, y añade una línea "Fix:" con la corrección.',
   },
   meeting: {
     id: 'meeting', name: 'Meeting Notes', label: 'Reunión',
-    subtitle: 'Resumen y action items', lang: 'ES', accent: '#f59e0b',
+    subtitle: 'Resumen y action items', lang: 'ES', accent: 'var(--color-amber-tac)',
     listen: 'assist',
     brief: 'Extrae Decisiones · Riesgos · Action items (responsable + fecha).',
   },
   code: {
     id: 'code', name: 'Code Review', label: 'Code Review',
-    subtitle: 'Bugs, riesgos y mejoras', lang: 'EN', accent: '#38bdf8',
+    subtitle: 'Bugs, riesgos y mejoras', lang: 'EN', accent: 'var(--color-sky-core)',
     listen: 'dictate',
     brief: 'Revisión de código: bugs → riesgos → mejoras. Inglés salvo que el usuario escriba en español.',
   },
   debug: {
     id: 'debug', name: 'Debug Hunter', label: 'Debug',
-    subtitle: 'Causa raíz y fix mínimo', lang: 'EN', accent: '#f87171',
+    subtitle: 'Causa raíz y fix mínimo', lang: 'EN', accent: 'var(--color-rose-warn)',
     listen: 'dictate',
     brief: 'Causa raíz, evidencia, fix mínimo y cómo verificarlo.',
   },
   writing: {
     id: 'writing', name: 'Writing Assistant', label: 'Escritura',
-    subtitle: 'Mejora textos sin perder tu voz', lang: 'ES', accent: '#10b981',
+    subtitle: 'Mejora textos sin perder tu voz', lang: 'ES', accent: 'var(--color-emerald-ok)',
     listen: 'dictate',
     brief: 'Mejora el texto conservando la voz del autor, luego lista los cambios.',
   },
@@ -65,7 +65,7 @@ export const LENS_META: Record<Exclude<FocusId, 'auto'>, LensMeta> = {
 export const FOCUS_AUTO = {
   label: 'Adaptativo',
   subtitle: 'KIVA razona libre y ajusta su registro; si nada encaja, responde pleno desde su ADN',
-  accent: '#38bdf8',
+  accent: 'var(--color-sky-core)',
 } as const
 
 /** Razón en primera persona que KIVA "dice" al asentarse en un registro (AUTO). */
@@ -148,11 +148,11 @@ export function sourceListenCta(sys: boolean, mic: boolean): { idle: string; liv
 export type NoteKind = 'answer' | 'follow' | 'decision' | 'risk' | 'action' | 'fix' | 'note'
 
 export const NOTE_KIND: Record<NoteKind, { label: string; color: string; usable: boolean }> = {
-  answer: { label: 'RESPUESTA', color: '#38bdf8', usable: true },
+  answer: { label: 'RESPUESTA', color: 'var(--color-sky-core)', usable: true },
   follow: { label: 'FOLLOW-UP', color: '#818cf8', usable: true },
-  decision: { label: 'DECISIÓN', color: '#10b981', usable: true },
-  risk: { label: 'RIESGO', color: '#f87171', usable: false },
-  action: { label: 'ACTION ITEM', color: '#f59e0b', usable: true },
-  fix: { label: 'FIX', color: '#10b981', usable: true },
+  decision: { label: 'DECISIÓN', color: 'var(--color-emerald-ok)', usable: true },
+  risk: { label: 'RIESGO', color: 'var(--color-rose-warn)', usable: false },
+  action: { label: 'ACTION ITEM', color: 'var(--color-amber-tac)', usable: true },
+  fix: { label: 'FIX', color: 'var(--color-emerald-ok)', usable: true },
   note: { label: 'NOTA', color: '#9d9da7', usable: false },
 }

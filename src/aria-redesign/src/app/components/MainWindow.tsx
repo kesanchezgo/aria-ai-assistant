@@ -4,7 +4,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
 } from 'react'
 import {
   Briefcase,
@@ -1966,12 +1965,6 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     setCapture(null)
   }
 
-  const onInputKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault()
-      sendManualMessage()
-    }
-  }
 
   const exportConversation = (format: 'JSON' | 'CSV' | 'TXT') => {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
@@ -2057,6 +2050,7 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
     fault,
     autoRecover: sessionAutoRecoverCfg.enabled,
     intervalSeconds: sessionAutoRecoverCfg.intervalSeconds,
+    recovering: faultRecovering,
     onRecover: recoverFault,
   })
 
@@ -2223,6 +2217,12 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
 
   const handleRuntimeSaved = useCallback((runtime: RuntimeConfigResult) => {
     resetCachedBackendSession()
+
+    // S4: el auto-recover sigue la config GUARDADA, no solo la de arranque.
+    setSessionAutoRecoverCfg({
+      enabled: runtime.sessionHealth?.autoRecover === true,
+      intervalSeconds: runtime.sessionHealth?.checkIntervalSeconds ?? 30,
+    })
 
     setAudioRuntime(runtime.audio)
     setTranscriptionRuntime(runtime.transcription)
@@ -2526,7 +2526,6 @@ export default function MainWindow({ onSwitchToOverlay }: MainWindowProps) {
               value={inputText}
               onChange={setInputText}
               onSubmit={handleOmniSubmit}
-              onKeyDown={onInputKeyDown}
               processing={thinking}
               listening={listening}
               speaking={speakingMessageId !== null}

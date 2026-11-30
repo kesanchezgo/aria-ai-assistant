@@ -15,7 +15,7 @@ export type BootLine = { t: string; label: string; ok: string }
 
 const DEFAULT_LINES: BootLine[] = [
   { t: 'INIT', label: 'Cognitive core', ok: 'ONLINE' },
-  { t: 'MOUNT', label: 'HOCMA v6 · memoria inmutable', ok: '121 PASS' },
+  { t: 'MOUNT', label: 'HOCMA v6 · memoria inmutable', ok: 'SCHEMA OK' },
   { t: 'GATE', label: 'Aislamiento dual-tenant', ok: 'SEALED' },
   { t: 'VOICE', label: 'TTS / STT en dispositivo', ok: 'LOCAL' },
   { t: 'GRAPH', label: 'Resolución causal', ok: 'READY' },

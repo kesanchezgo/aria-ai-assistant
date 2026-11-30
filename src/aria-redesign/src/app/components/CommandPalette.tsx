@@ -126,7 +126,7 @@ export default function CommandPalette({ open, onClose, commands }: CommandPalet
         exit={{ opacity: 0, y: 10, scale: 0.98 }}
         className="relative flex max-h-[62vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border shadow-e4 backdrop-blur-2xl"
         style={{
-          backgroundColor: `${theme.bgCard}e6`,
+          backgroundColor: `color-mix(in srgb, ${theme.bgCard} 90%, transparent)`,
           borderColor: theme.border,
         }}
       >
@@ -184,7 +184,7 @@ export default function CommandPalette({ open, onClose, commands }: CommandPalet
                     style={{ backgroundColor: selected ? theme.bgHover : 'transparent' }}
                   >
                     <span className="absolute inset-y-1.5 left-0 w-0.5 rounded-full" style={{ backgroundColor: selected ? accent : 'transparent', boxShadow: selected ? `0 0 7px ${accent}` : 'none' }} />
-                    <span className="flex size-6 shrink-0 items-center justify-center rounded-md border font-mono text-[13px]" style={{ color: selected || command.active ? accent : theme.textMuted, borderColor: selected ? `color-mix(in srgb, ${accent} 45%, transparent)` : theme.borderDim, backgroundColor: selected ? `${accent}12` : 'transparent' }}>
+                    <span className="flex size-6 shrink-0 items-center justify-center rounded-md border font-mono text-[13px]" style={{ color: selected || command.active ? accent : theme.textMuted, borderColor: selected ? `color-mix(in srgb, ${accent} 45%, transparent)` : theme.borderDim, backgroundColor: selected ? `color-mix(in srgb, ${accent} 7%, transparent)` : 'transparent' }}>
                       <GroupGlyph group={group} />
                     </span>
                     <span className="flex-1 truncate text-[12.5px] tracking-[0.01em]" style={{ color: selected ? theme.textPrimary : theme.textSec }}>{command.label}</span>
